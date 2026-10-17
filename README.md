@@ -2,6 +2,8 @@
 
 An intelligent, sensor-fused automotive co-pilot designed specifically for the **1st-Gen Honda Amaze (2013 Petrol Manual, L12B3 1.2L i-VTEC)**, bridging **OBD2 engine telemetry**, **inertial/optical/radar cabin sensors**, a dedicated **HUD OLED**, and the **aftermarket Android Head Unit + Car Speakers**.
 
+> 📌 **Full Wiring, Bluetooth, Wi-Fi & Android Auto Connection Guide:** See [**WIRING_AND_CONNECTIONS.md**](WIRING_AND_CONNECTIONS.md) for the exact pairing matrix and pin-by-pin circuits.
+
 ---
 
 ## 1. Vehicle Profile & Why This Project Exists
