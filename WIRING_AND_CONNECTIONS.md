@@ -82,7 +82,47 @@ flowchart LR
 1. **ESP32 Power (`5V`):** Powered directly via the **USB cable connected to the Android Head Unit's rear USB port**. When you take the key out of the ignition, the Head Unit cuts USB 5V power, shutting down the ESP32, OLED, and sensors cleanly.
 2. **3.3V Logic Sensors (`I2C OLED`, `MPU-6050`, `VL53L0X`):** Connect their `VCC` pins to the **ESP32's `3V3` pin** and their `GND` pins to **ESP32 `GND`**.
 3. **5V Modules (`Microwave Radar RCWL-0516`, `433 MHz RF TX`):** Connect their `VIN`/`VCC` pins to the **ESP32's `VIN` (`5V`) pin** (which receives 5V from the USB cable).
-4. **Mini ELM327 OBD2 Tip:** The Amaze's OBD2 port (under the driver knee bolster above the hood release lever) supplies permanent 12V on Pin 16. If you leave the car parked for more than 4–5 days, unplug the Mini ELM327 (or use a ₹150 OBD2 extension cable with an inline ON/OFF switch).
+4. **Solving the Mini ELM327 Battery Drain Permanently (See 3 Automatic Solutions Below):**
+   * OBD2 **Pin 16** is wired to the Amaze's permanent $+12\text{V}$ battery rail. Left directly connected, a Mini ELM327 draws $35\text{--}65\text{ mA}$ nonstop and will drain the Amaze's small 35Ah battery in 5–7 days.
+   * **Never switch the Ground pins (Pin 4/5)** of an OBD2 dongle (current can back-feed through the CAN bus pins). Always switch the **$+12\text{V}$ High-Side (Pin 16)** using one of the three automatic methods below!
+
+### 3 Automatic Fixes for ELM327 Battery Drain (Set & Forget)
+
+#### Method A: Use Your NPN + PNP Transistors as an Automatic High-Side Power Switch (Cost: ₹0)
+Since your Mini ELM327 only draws $\sim 45\text{ mA}$ at $12\text{V}$, you can use **1 PNP transistor** (e.g., `BC557`, `2N2907`, `S8550`) + **1 NPN transistor** (e.g., `BC547`, `2N2222`, `S8050`) to automatically turn the ELM327 ON only when the **ESP32 has 5V USB power from the Android Head Unit**!
+
+```text
+OBD2 Pin 16 (+12V Permanent Battery)
+        │
+        ├───────────────────────────► Emitter (E)
+        │                                │
+  [ 10kΩ Pull-up ]                     [ PNP Transistor: BC557 / 2N2907 / S8550 ]
+        │                                │
+        ├──────[ 2.2kΩ Resistor ]───► Base (B)
+        │                                │
+        │                             Collector (C) ──► To Mini ELM327 Pin 16 (+12V Input)
+        ▼
+  Collector (C)
+        │
+ESP32 5V (VIN) or GPIO ──[ 4.7kΩ ]──► Base (B)         [ NPN Transistor: BC547 / 2N2222 ]
+        │
+  Emitter (E)
+        │
+       GND (Common Ground: ESP32 GND + OBD2 Pin 4/5)
+```
+* **How it works automatically:**
+  * **Car Key OFF:** ESP32 has $0\text{V}$ $\rightarrow$ NPN is OFF $\rightarrow$ the $10\text{ k}\Omega$ resistor holds the PNP Base at $+12\text{V}$ $\rightarrow$ PNP is **100% OFF ($0.00\text{ mA}$ battery drain!)**.
+  * **Car Key ON (`ACC`):** Head Unit USB powers ESP32 (`5V`) $\rightarrow$ NPN turns ON $\rightarrow$ pulls PNP Base current through the $2.2\text{ k}\Omega$ resistor $\rightarrow$ PNP switches ON and delivers $+12\text{V}$ to the Mini ELM327!
+
+#### Method B: The 5-Inch "Fuse Box ACC Tap" on Pin 16 (Cleanest 1-Wire Mod)
+In the 2013 Honda Amaze, the **interior under-dash fuse box** is located right beside the OBD2 port (above the driver's right shin).
+1. Snap open the plastic shell of the Mini ELM327 (or use a cheap OBD2 male-to-female extension cable).
+2. Disconnect/cut the internal pin going to **OBD2 Pin 16** (so it no longer touches permanent battery $+12\text{V}$).
+3. Solder a short $15\text{ cm}$ wire from the ELM327's $+12\text{V}$ PCB pad to a **switched `12V ACC` fuse** (such as the Accessory Socket fuse) in the adjacent fuse box (or to the $+12\text{V}$ wire of the cigarette lighter socket).
+4. **Result:** The ELM327 turns ON and OFF directly with your car key—zero transistors, zero relays, zero battery drain.
+
+#### Method C: Tiny 5V Relay Module on an OBD2 Extension Cable
+Wire a standard 5V relay module's coil to the ESP32's **`VIN` (`5V`)** and **`GND`**, and route **OBD2 Pin 16 ($+12\text{V}$)** through the relay's **Normally Open (`NO`)** and **Common (`COM`)** contacts. When the Android Head Unit powers the ESP32 over USB, the relay clicks ON and powers the ELM327.
 
 ---
 
