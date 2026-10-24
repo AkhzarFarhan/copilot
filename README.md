@@ -4,6 +4,7 @@ An intelligent, sensor-fused automotive co-pilot designed specifically for the *
 
 > 📌 **Full Wiring, Bluetooth, Wi-Fi & Android Auto Connection Guide:** See [**WIRING_AND_CONNECTIONS.md**](WIRING_AND_CONNECTIONS.md) for the exact pairing matrix and pin-by-pin circuits.
 > 🔬 **External Sensor Physics, Multi-Sensor Arrays & New Sensor Ideas:** See [**SENSOR_ASSESSMENT_AND_EXPANSION.md**](SENSOR_ASSESSMENT_AND_EXPANSION.md) for the engineering evaluation of external `VL53L0X` ranging, multi-sensor setups, and recommended automotive upgrades.
+> 📊 **Deep Research & Sensor Justification Matrix:** See [**SENSORS_RESEARCH_AND_JUSTIFICATION.md**](SENSORS_RESEARCH_AND_JUSTIFICATION.md) for the complete engineering breakdown, real-world utility justifications, costs, and 3-stage implementation plan.
 > 🔋 **ELM327 Battery Drain Fix (1-Wire ACC Reroute):** See [**ELM327_BATTERY_DRAIN_FIX.md**](ELM327_BATTERY_DRAIN_FIX.md) for the step-by-step guide to stop the OBD2 adapter from draining the 35Ah car battery when parked.
 
 ---
