@@ -2,7 +2,7 @@
 
 A phased, step-by-step master roadmap for building and deploying the **Honda Amaze (2013 1.2L i-VTEC Manual) Smart Telemetry & Audio Co-Pilot**.
 
-This roadmap is ordered chronologically from **immediate bench testing with parts already in hand** to **in-car integration**, **software audio coaching**, and **future modular sensor expansions**.
+This plan follows the conclusions of [**IDEA_REVIEW_AND_SHORTLIST.md**](IDEA_REVIEW_AND_SHORTLIST.md): the co-pilot is an **ignition-on system**, the foundation (data rate, logging, correct incline math) comes first, and the features with the most value need **almost no new hardware**: the ELM327, the MPU-6050, the head unit's GPS and memory over time.
 
 ---
 
@@ -10,160 +10,192 @@ This roadmap is ordered chronologically from **immediate bench testing with part
 
 ```mermaid
 flowchart TD
-    P0["Phase 0: Bench Validation & Safe Power Prep\n(ELM327 ACC Mod + Shared I2C Desk Test)"]
-    P1["Phase 1: Core Engine Telemetry & Steering OLED HUD\n(ESP32 + ELM327 BT + 5-Speed Gear Math)"]
-    P2["Phase 2: Android Audio Coach & Floating Cockpit\n(USB Serial + Audio Ducking + Speaker Chimes)"]
-    P3["Phase 3: Incline Assist, Cabin Sentry & Ambient Control\n(MPU-6050 Hill-Hold + Radar + 433MHz + Transistors)"]
-    P4["Phase 4: Low-Cost Critical Additions (< ₹500)\n(Hall Shifter/Handbrake + DS18B20 Temps + BH1750 Lux)"]
-    P5["Phase 5: High-End ADAS & Predictive Diagnostics\n(24GHz FMCW Radar + INA226 Battery Cranking + Direct CAN)"]
+    P0["Phase 0: Bench Validation & Safe Power\n(ELM327 ACC Mod + I2C Desk Test + Crank Survival Test)"]
+    P1["Phase 1: Data Foundation\n(PID Discovery + Fast ELM327 Scheduler + Logger & Replay + Corrected Grade)"]
+    P2["Phase 2: In-Car MVP & Daily Wins\n(OLED + Gear + Floating Pill + Audio Engine + Lugging + Fan Check + Knob)"]
+    P3["Phase 3: Engine Doctor\n(Codes in Plain Language + Misfire Counters + Fuel-Trim & Thermostat Trends)"]
+    P4["Phase 4: Memory Features\n(Speed-Breaker Memory + Clutch Heat Meter + Ghat Descent Coach)"]
+    P5["Phase 5: Small Purchases\n(BLE TPMS Slow-Leak + BLE Battery Monitor + Cheap Wins)"]
+    P6["Phase 6: Experimental\n(Listen-Only CAN + Low-Speed Radar + Cabin Air Balance)"]
 
-    P0 --> P1 --> P2 --> P3 --> P4 --> P5
+    P0 --> P1 --> P2 --> P3 --> P4 --> P5 --> P6
 ```
 
 ---
 
-## Phase 0: Bench Validation & Safe Power Prep (Day 1 — Desk Setup)
-> **Goal:** Validate all in-hand components on the workbench and eliminate battery drain risks before installing anything into the car.  
-> **Parts Required:** ESP32, Mini ELM327, I2C OLED, MPU-6050, VL53L0X, NPN/PNP transistors, USB cable, Breadboard.  
+## Phase 0: Bench Validation & Safe Power (Day 1 — Desk Setup)
+> **Goal:** Validate in-hand components on the bench and remove battery-drain risk before installing anything.  
+> **Parts Required:** ESP32, Mini ELM327, I2C OLED, MPU-6050, NPN/PNP transistors, USB cable, breadboard.  
 > **Estimated Time:** 2 – 3 hours.
 
 ### Tasks & Milestones:
 - [ ] **0.1 Apply the ELM327 Battery Drain Fix:**
-  - Follow [**ELM327_BATTERY_DRAIN_FIX.md**](ELM327_BATTERY_DRAIN_FIX.md).
-  - Open the Mini ELM327 casing, isolate/cut male **Pin 16**, and solder a 1-meter external lead to the `+12V` board pad (or prepare an OBD2 extension cable with an ACC tap).
-  - *Verification:* Connect to a 12V bench power supply. Confirm 0.00 mA draw when ACC line is disconnected, and normal boot when connected to +12V.
-- [ ] **0.2 Validate Shared I2C Bus on ESP32:**
-  - Wire `I2C OLED (0x3C)`, `MPU-6050 (0x68)`, and `VL53L0X (0x29)` in parallel to `GPIO 21 (SDA)` and `GPIO 22 (SCL)` at 3.3V.
-  - Flash an I2C scanner sketch to confirm all 3 distinct device addresses appear without bus lockups.
-- [ ] **0.3 Fire-Boltt Smartwatch Screen Inspection:**
-  - Examine the flex ribbon cable (FPC) under magnification.
-  - Check for SPI controller markings (`ST7789` / `GC9A01`). If standard SPI pinout exists, order a ₹30 FPC breakout board for Phase 3. If proprietary MIPI-DSI, shelve it and rely on the primary I2C OLED.
-- [ ] **0.4 Breadboard Transistor Drivers:**
-  - Build Circuit 1 from [**WIRING_AND_CONNECTIONS.md**](WIRING_AND_CONNECTIONS.md) using an NPN transistor (`2N2222`/`BC547`) with a 1kΩ base resistor on `GPIO 26` to test PWM dimming on an LED/buzzer.
+  - Follow [**ELM327_BATTERY_DRAIN_FIX.md**](ELM327_BATTERY_DRAIN_FIX.md) (Pin 16 to switched ACC).
+  - *Verification:* 0.00 mA with ACC disconnected; normal boot on +12V.
+- [ ] **0.2 Validate the Shared I2C Bus:**
+  - Wire `I2C OLED (0x3C)` and `MPU-6050 (0x68)` to `GPIO 21 (SDA)` / `GPIO 22 (SCL)` at 3.3V and confirm both addresses with an I2C scanner.
+- [ ] **0.3 Crank Survival Test (in the car):**
+  - Power the ESP32 from the head unit's USB and log `millis()` to the OLED across an engine start.
+  - If it resets, the ESP32 loses power while cranking (ACC is cut during START on most cars): cranking analysis then belongs to the BLE battery monitor in Phase 5, not the ESP32.
+- [ ] **0.4 Confirm the Design Boundary:**
+  - The ESP32 is off whenever the car is parked. No parked features (sentry, bump alerts, welcome lights, anti-ding) are in scope. See Part 1 of [**IDEA_REVIEW_AND_SHORTLIST.md**](IDEA_REVIEW_AND_SHORTLIST.md).
 
 ---
 
-## Phase 1: Core Telemetry & Steering Column OLED (Week 1 — In-Car MVP)
-> **Goal:** Get live gear indication (1–5, N), real coolant temperature, and alternator voltage displayed on the physical OLED in the car.  
-> **Parts Required:** ESP32, Modified ELM327, I2C OLED.  
-> **Estimated Time:** 1 weekend.
+## Phase 1: Data Foundation (Weekend 1)
+> **Goal:** Know exactly what the ECU supports, get the fastest possible data out of the ELM327, record real drives, and compute the road grade correctly. Every later feature is an algorithm over this data.  
+> **Parts Required:** ESP32, modified ELM327, MPU-6050, Android head unit.  
+> **Estimated Time:** 1 – 2 weekends.
 
 ### Tasks & Milestones:
-- [ ] **1.1 Establish ESP32 $\leftrightarrow$ ELM327 Bluetooth Link:**
-  - Use `BluetoothSerial` (Classic SPP Master mode) with the `ELMduino` library on ESP32 Core 0.
-  - Auto-connect using the ELM327 MAC address and PIN `1234` or `0000`.
-- [ ] **1.2 In-Car OBD2 Calibration Run:**
-  - Query standard PIDs: `RPM` (010C), `Vehicle Speed` (010D), `Coolant Temp` (0105), `Engine Load` (0104), `Throttle %` (0111).
-  - Log ratio $R = \frac{\text{RPM}}{\text{Speed}}$ on a 10-minute drive across all 5 gears:
-    - 1st Gear: $R \approx 125 - 145$
-    - 2nd Gear: $R \approx 68 - 78$
-    - 3rd Gear: $R \approx 45 - 52$
-    - 4th Gear: $R \approx 34 - 39$
-    - 5th Gear: $R \approx 27 - 31$
-    - Neutral / Clutch Disengaged: $R$ out of fixed bands.
-- [ ] **1.3 OLED HUD Display Layout:**
-  - Render high-contrast, large-font UI on the steering column OLED:
-    - Giant Current Gear (`1`, `2`, `3`, `4`, `5`, `N`).
-    - Numeric Coolant Temperature (`88°C`) with alert icon if $>102^\circ\text{C}$.
-    - System Voltage (`14.1V`).
-- [ ] **1.4 Vehicle Power Integration:**
-  - Plug the modified ELM327 into the OBD2 port. Connect its ACC wire to the driver-side under-dash fuse box via an Add-A-Circuit fuse tap into the 15A Accessory Socket fuse.
-  - Power the ESP32 from a 5V USB adapter connected to the ignition-switched 12V socket.
+- [ ] **1.1 ESP32 $\leftrightarrow$ ELM327 Bluetooth Link:**
+  - `BluetoothSerial` (Classic SPP master) on ESP32 Core 0; auto-connect by MAC address, PIN `1234` or `0000`.
+- [ ] **1.2 ECU Capability Discovery:**
+  - Send and save the answers to: `ATDP`, `ATRV`, `0100`, `0120`, `0140` (supported PIDs), `0600` (Mode 06 self-test support), `03` / `07` (stored / pending codes).
+  - Note whether PID `10` (MAF) is supported; if not, fuel flow is estimated by speed-density (MAP, IAT, RPM).
+- [ ] **1.3 Two-Lane ELM327 Scheduler:**
+  - **Fast lane (every cycle):** RPM `0C`, speed `0D`, throttle `11`, load `04`.
+  - **Slow lane:** coolant `05`, IAT `0F`, MAP `0B` once a second; fuel trims `06`/`07` every few seconds; voltage via `ATRV`.
+  - Append the response count (`010C1` instead of `010C`) so the ELM327 returns without waiting for its timeout.
+  - Test multi-PID requests (`010C0D1104`); use them if the clone and ECU support them.
+  - *Target:* measure and record the real fast-lane update rate (expect roughly 5–20 replies per second in total).
+- [ ] **1.4 Logger & Replay Harness:**
+  - Record raw OBD values, MPU-6050 data (~200 Hz from its FIFO) and head-unit GPS, all timestamped, to the head unit's storage.
+  - Log a week of normal driving, then develop every algorithm at the desk by replaying these logs.
+- [ ] **1.5 Corrected Road Grade:**
+  - Compute grade from the accelerometer minus the car's real acceleration from OBD speed:
+    $$\theta_{\text{road}} = \arcsin\left(\frac{f_x - \dot v}{g}\right) - \varphi_{\text{mount}}$$
+  - Self-calibrate $\varphi_{\text{mount}}$ as the distance-weighted average of $(f_x - \dot v)/g$ over round trips (net climb is zero).
+  - Keep $m \cdot f_x$ available as a signal: it is the net non-gravity force on the car, reused by Phase 4.
+- [ ] **1.6 Gear Calibration:**
+  - Log $R = \frac{\text{RPM}}{\text{Speed}}$ across all 5 gears (expected bands: 1st 125–145, 2nd 68–78, 3rd 45–52, 4th 34–39, 5th 27–31).
+  - Trust the gear only above ~10 km/h (OBD speed is whole km/h); recalibrate against GPS speed every few months as tyres wear.
 
 ---
 
-## Phase 2: Android Audio Coach & Floating Cockpit (Week 2 — Software Layer)
-> **Goal:** Connect the ESP32 to the Android Head Unit via USB, display a floating telemetry pill over Google Maps, and play ducked audio shift cues over the car speakers.  
-> **Parts Required:** ESP32, Android Head Unit, USB cable, VL53L0X.  
-> **Estimated Time:** 1 weekend.
+## Phase 2: In-Car MVP & Daily Wins (Weekend 2–3)
+> **Goal:** Gear and coolant always visible, a floating pill over Android Auto, a quiet and disciplined audio coach, the overheat early warning, and a tactile volume knob.  
+> **Parts Required:** ESP32, I2C OLED, Android head unit, EC11 rotary encoder + 1 button (~₹100), 3–4 NPN transistors + resistors.  
+> **Estimated Time:** 2 weekends.
 
 ### Tasks & Milestones:
-- [ ] **2.1 USB Serial Telemetry Stream:**
-  - Implement JSON streaming from ESP32 to the Android Head Unit over rear USB at `115200` baud (10Hz telemetry + instant event frames) as specified in [**AUDIO_EVENT_ENGINE_ARCHITECTURE.md**](AUDIO_EVENT_ENGINE_ARCHITECTURE.md).
-- [ ] **2.2 Android Background Companion Service:**
-  - Create a lightweight native Kotlin Android service (`AudioCoachService`) using `usb-serial-for-android`.
-  - Configure `BOOT_COMPLETED` and `USB_DEVICE_ATTACHED` broadcast receivers so the app starts automatically when turning the ignition key.
+- [ ] **2.1 Steering-Column OLED:**
+  - Mount in the instrument binnacle (no windshield reflection: unreadable in daylight).
+  - Giant gear (`1–5`, `N`), numeric coolant (`°C`), voltage. Shift the image by a pixel occasionally to avoid burn-in.
+- [ ] **2.2 USB Serial Telemetry & Companion Service:**
+  - JSON over USB at `115200` baud per [**AUDIO_EVENT_ENGINE_ARCHITECTURE.md**](AUDIO_EVENT_ENGINE_ARCHITECTURE.md); send fields at the rate they really update, not repeated stale values.
+  - Kotlin service with `usb-serial-for-android`; start on `USB_DEVICE_ATTACHED` (many head units resume from sleep instead of rebooting, so `BOOT_COMPLETED` alone is unreliable).
 - [ ] **2.3 Floating Telemetry Pill Over Android Auto:**
-  - Create a draggable floating overlay window (`TYPE_APPLICATION_OVERLAY`) displaying:
-    `[ 3rd Gear | 88°C | 17.2 km/L | +1° ]`
-  - Ensure it stays visible on top of Wireless Android Auto (Google Maps / ZLink).
-- [ ] **2.4 Audio Focus Ducking & Speaker Speech:**
-  - Implement `AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK`.
-  - Integrate `SoundPool` for micro-chimes (Eco-upshift, lugging double-bong).
-  - Integrate Android's native offline `TextToSpeech` (Indian English locale) for spoken warnings:
-    - *"Downshift to 2nd"* (on lugging).
-    - *"Engine cold, keep under 2500 RPM"* (if revved while coolant $<50^\circ\text{C}$).
-- [ ] **2.5 Touchless Air-Gesture Bar (VL53L0X):**
-  - Mount the VL53L0X under the Android screen bezel.
-  - Quick wave ($<15\text{ cm}$): Next track.
-  - Close palm ($<4\text{ cm}$): Mute / Pause.
+  - `TYPE_APPLICATION_OVERLAY`: `[ 3rd Gear | 88°C | 17.2 km/L | +1° ]`.
+- [ ] **2.4 Audio Engine with a Strict Cue Budget:**
+  - Audio focus ducking, `SoundPool` chimes, offline Indian-English `TextToSpeech`, priority queue and debounce as specified.
+  - **Audible:** lugging downshift warning, cold-engine rev guard, overheat warnings.
+  - **Visual only:** eco-upshift arrow (an audio nag gets the whole system muted).
+  - **Removed:** "engine at optimal temperature" chime (the factory blue `C` lamp already does this).
+  - Shift/redline beep only with RPM prediction (current RPM + rate × latency).
+- [ ] **2.5 Overheat Early Warning (learned fan check):**
+  - Learn the idle sawtooth of coolant temperature (e.g. 92 → 97 → 92°C) over the first weeks.
+  - Stationary, above learned peak +3°C and still rising → *"Radiator fan may not be running."*
+  - Rising at highway speed → *"Pull over safely and switch off."*
+  - Spoken mitigation: *"AC off, heater full hot, blower full."*
+- [ ] **2.6 Tactile Control Knob:**
+  - EC11 encoder + push switch + 1 button beside the gear lever.
+  - ESP32 drives 3–4 NPN transistors with different resistors onto the head unit's steering-wheel-control `KEY1` wire; teach them in the head unit's steering-key learning menu.
+  - Rotate = volume, press = mute/pause, double-press = next track, long-press = spoken status summary.
+- [ ] **2.7 Speed-Sensitive Volume:**
+  - Raise volume with speed; treat any manual change as a new offset so it never fights the driver.
+- [ ] **2.8 Battery Voltage Baseline:**
+  - Log a week of normal charging voltage before setting alarms: Hondas of this era can lower alternator voltage to save fuel, so 12.6–13.2V while cruising may be normal.
 
 ---
 
-## Phase 3: Incline Assist, Cabin Sentry & Ambient Lighting (Week 3 — In-Hand Sensors)
-> **Goal:** Add hill-hold assistance, footwell lighting automation, and microwave sentry monitoring using remaining components.  
-> **Parts Required:** MPU-6050, Microwave Radar (RCWL-0516), 433 MHz RF TX/RX, NPN/PNP transistors, 12V LED strip.  
+## Phase 3: Engine Doctor (Weekend 4)
+> **Goal:** The car notices when it drifts from its own normal, and explains codes in plain language.  
+> **Parts Required:** None.  
 > **Estimated Time:** 1 weekend.
 
 ### Tasks & Milestones:
-- [ ] **3.1 MPU-6050 Hill-Hold & Rollback Sonar:**
-  - Mount MPU-6050 flat on the floor of the center console.
-  - Implement complementary filter for road pitch angle ($\theta$).
-  - When `Speed == 0` and incline $>+5^\circ$:
-    - Display Hill Assist graphic on OLED/Android.
-    - If backward longitudinal acceleration is detected before throttle input, trigger rapid warning chimes through speakers to prevent rollback.
-- [ ] **3.2 Footwell Welcome Lighting via Transistor PWM:**
-  - Wire an NPN transistor (`GPIO 26`) to the ground side of a warm-white 12V footwell LED strip.
-  - Fade LEDs smoothly to 100% on door open / entry, and dim to 15% once `Speed > 5 km/h`.
-- [ ] **3.3 Microwave Radar Cabin Presence & Sentry:**
-  - Conceal RCWL-0516 behind the center console plastic trim.
-  - When parked with ignition off, keep ESP32 in light sleep; wake on radar motion or MPU-6050 bump interrupt.
-- [ ] **3.4 433 MHz Home/Gate Automation:**
-  - Connect 433 MHz RF transmitter (`GPIO 25`) with a 17.3cm wire antenna.
-  - Program a gesture or UI button to transmit codes for your home gate or driveway lighting upon arrival.
+- [ ] **3.1 Codes in Plain Language:**
+  - Read stored (`03`), pending (`07`) and freeze-frame (`02`) data at every key-on; announce new pending codes with likely causes and a next step.
+  - Save freeze frames before any clear (`04`); require a long press to clear.
+- [ ] **3.2 Per-Cylinder Misfire Counters (if `0600` shows support):**
+  - Track Mode 06 MIDs `A2`–`A5` per drive; warn when one cylinder's count trends up.
+- [ ] **3.3 Fuel-Trim Fingerprint:**
+  - Daily: long + short-term trims at warm idle and at steady 60–80 km/h.
+  - Lean at idle only → vacuum leak; lean everywhere → fuel delivery / MAP; drifting rich → injector / O2 sensor. Flag a ~5% move of the 7-day average from baseline.
+- [ ] **3.4 Thermostat Check:**
+  - Log warm-up time to 80°C against outside temperature; flag slow warm-up or highway temperature sag.
+- [ ] **3.5 ELM327 Pass-Through:**
+  - When the ESP32 is on the head unit's Wi-Fi, expose a TCP port bridging to the ELM327 (pausing own polling) so Car Scanner / Torque work without unpairing.
 
 ---
 
-## Phase 4: Low-Cost Critical Additions (< ₹500 Enhancements)
-> **Goal:** Fill OBD2 blind spots (Reverse gear, Handbrake status), add AC diagnostics, and install a bumper ground scraper guard.  
-> **Parts to Source:** 2x A3144 Hall sensors + magnets (~₹50), 3x DS18B20 temp probes (~₹240), 1x BH1750 Lux sensor (~₹60).  
-> **Estimated Time:** 1 weekend.
+## Phase 4: Memory Features (Weekends 5–7)
+> **Goal:** Features that learn your roads and habits — built and tuned on Phase 1 replays.  
+> **Parts Required:** None (optional ₹30 linear Hall sensor + magnet for the clutch pedal).  
+> **Estimated Time:** 3 weekends.
 
 ### Tasks & Milestones:
-- [ ] **4.1 Hall-Effect Reverse & Handbrake Detectors (A3144):**
-  - Install Magnet + Hall Sensor 1 under the handbrake ratchet lever: Sounds a speaker alarm if `Speed > 3 km/h` with handbrake engaged.
-  - Install Magnet + Hall Sensor 2 beside the gear lever `R` gate: Automatically switches Android display to reverse camera/sonar mode.
-- [ ] **4.2 Triple 1-Wire Temperature Monitoring (DS18B20):**
-  - Probe 1 (Center AC Duct): Warns if AC vent discharge temp exceeds $12^\circ\text{C}$ (detects low refrigerant).
-  - Probe 2 (Front Lower Grille): Displays real ambient outside temperature on dash.
-  - Probe 3 (Radiator Upper Neck): Secondary hardware coolant temperature sanity check.
-- [ ] **4.3 Ambient Light Auto-Dimming & Headlight Reminder (BH1750):**
-  - Mount BH1750 on top of the dashboard.
-  - Auto-dim OLED and Android screen in tunnels or at dusk.
-  - Announce *"Headlights are OFF"* if `Lux < 50` while driving at `Speed > 10 km/h`.
-- [ ] **4.4 Front Bumper & Sump Scraper Guard:**
-  - Relocate/mount a secondary VL53L0X under the front bumper lip pointing $45^\circ$ down into the bumper shadow.
-  - Trigger rapid sonar beeps if road clearance drops abruptly ($\frac{dd}{dt} < -15\text{ cm/s}$) at crawl speeds ($<15\text{ km/h}$) to prevent cracking the oil sump or front lip.
+- [ ] **4.1 Speed-Breaker & Pothole Memory:**
+  - Detect breakers by the double vertical hit spaced *wheelbase ÷ speed* (2.405 m); potholes by a one-sided roll spike; scrapes by a high-frequency burst.
+  - Geotag with head-unit GPS; cluster within ~15 m and ±30° heading; confidence grows on repeat hits and decays on clean passes; speed-adaptive thresholds.
+  - Warn ~5 s ahead only if faster than the speed you previously crossed it comfortably; *"Scraper ahead — crawl"* for scrape-marked ones.
+- [ ] **4.2 Clutch Heat Meter:**
+  - Slip speed = engine RPM − wheel-implied RPM for the gear identified after lock-up (computed retroactively).
+  - Clutch torque from tyre force $m f_x + F_{\text{roll}} + F_{\text{drag}}$ × wheel radius ÷ overall ratio.
+  - Report kJ per km, per-trip totals and the geotagged places that heat the clutch most.
+  - Worn-clutch check: ratio creeping 3–5% above its band at full throttle in a locked gear.
+  - *Optional:* SS49E linear Hall + magnet on the pedal arm for clutch-riding alerts and clean neutral detection.
+- [ ] **4.3 Ghat Descent Coach:**
+  - **v1:** grade below −4% for 30+ s + throttle 0 + frequent braking + neutral or 4th/5th → *"Use 3rd gear."*
+  - **v2:** brake power from $-m f_x$ minus drag, rolling and estimated engine braking → thermal model → brake heat index (60% lower gear, 80% pull over). Calibrate once with an IR thermometer.
+  - After a hot descent: leave the car in gear rather than pulling the handbrake hard on hot drums.
+- [ ] **4.4 Hill-Start Rollback Alarm:**
+  - Rollback detection with the corrected grade; no RPM-based stall predictor (too slow at ELM327 rates).
 
 ---
 
-## Phase 5: High-End ADAS & Mechanical Telemetry (Future Upgrades)
-> **Goal:** Add 24GHz blind-spot radar, high-speed starter battery health impedance analysis, and direct hardware CAN bus connectivity.  
-> **Parts to Source:** HLK-LD2450 24GHz Radar (~₹550), INA226 monitor (~₹120), SN65HVD230 CAN transceiver (~₹120), SCD40 CO2 sensor (~₹1,400).
+## Phase 5: Small Purchases & Cheap Wins (When Budget Allows)
+> **Goal:** Add the few things worth buying, plus ₹0–₹100 improvements.  
+> **Parts to Source:** 4x BLE TPMS sensors (~₹2,000–4,000, internal valve-type preferred), BLE battery monitor (BM2/BM6-style), 2x DS18B20 (~₹160).
 
 ### Tasks & Milestones:
-- [ ] **5.1 24GHz FMCW Radar Blind-Spot Monitoring (`HLK-LD2450`):**
-  - Mount inside the left and right rear plastic bumper corners.
-  - Track approaching vehicles/two-wheelers up to 6m; output directional audio alerts panned to the Front-Left or Front-Right car speaker.
-- [ ] **5.2 1000Hz Cranking Battery Health Diagnostics (`INA226`):**
-  - Install across a 100A/75mV shunt on the 35Ah battery negative terminal.
-  - Measure voltage sag during starter motor cranking ($<9.5\text{V}$ = degraded battery). Warn weeks before total failure.
-- [ ] **5.3 Cabin Anti-Fatigue NDIR $CO_2$ Monitor (`SCD40`):**
-  - Monitor cabin $CO_2$ levels during long highway drives on AC recirculation mode.
-  - Alert driver when $CO_2 > 1600\text{ ppm}$ to open fresh air vents and prevent highway drowsiness.
-- [ ] **5.4 Direct CAN Bus Integration (`SN65HVD230`):**
-  - Replace Bluetooth ELM327 with direct hardware connection to OBD2 Pins 6 (CAN-H) and 14 (CAN-L) using ESP32 TWAI.
-  - Increase telemetry update rate from 15Hz to 100+Hz with zero Bluetooth pairing delay.
+- [ ] **5.1 Tyre Slow-Leak Detection:**
+  - The head unit app scans and decodes the sensors' BLE broadcasts (keeps the ESP32 radio free); choose a model with an open-source decoder.
+  - Compare each tyre with the average of the other three; > ~1 psi/day drift = slow puncture; several psi/min while driving = P1 alert.
+- [ ] **5.2 Battery Health via BLE Battery Monitor:**
+  - Always-on monitor records crank dips and overnight drain; the app reads its history at each start and shows trends. (Replaces the INA226 plan, whose 100A shunt also saturates on starter inrush.)
+- [ ] **5.3 Fuel Cost & Fuel-Cut Coaching:**
+  - Speed-density fuel estimate corrected by 2–3 full-tank fill-ups → ₹ per trip / ₹ per km.
+  - "Fuel cut" indicator while engine braking in gear (`0103` decel fuel cut).
+- [ ] **5.4 Usage-Based Service Reminders:** engine hours, idle hours, cold starts, short trips.
+- [ ] **5.5 Handbrake-On Alarm:** read the existing handbrake switch wire with Circuit 2 of [**WIRING_AND_CONNECTIONS.md**](WIRING_AND_CONNECTIONS.md), using a 47–100 kΩ series resistor so the `BRAKE` lamp doesn't glow.
+- [ ] **5.6 AC Health & Outside Temperature (DS18B20):**
+  - Vent probe compared only under fixed conditions (recirc, max blower, after 5 minutes).
+  - Outside probe updated only above ~30 km/h.
+- [ ] **5.7 Fatigue Reminder:** suggest a break after ~2 hours of continuous driving or any driving between 1 and 5 AM.
+- [ ] **5.8 Virtual Dyno Trend:** log wheel power during natural full-throttle moments in 2nd/3rd; flag an 8–10% drop over months.
+- [ ] **5.9 Home Gate on Arrival (433 MHz, optional):** only if the gate remote is fixed-code; trigger from a head-unit GPS geofence.
+
+---
+
+## Phase 6: Experimental (Only After Everything Above Works)
+> **Goal:** Explore upgrades whose feasibility is unknown until tested on this car.
+
+### Tasks & Milestones:
+- [ ] **6.1 Listen-Only CAN (`SN65HVD230` + ESP32 TWAI):**
+  - `TWAI_MODE_LISTEN_ONLY` on OBD pins 6/14; **remove the breakout's 120 Ω terminator**.
+  - Log the bus for an evening; if broadcast frames exist, decode 50–100 Hz data. If ABS wheel speeds appear, prototype indirect TPMS.
+- [ ] **6.2 Low-Speed Left-Side Squeeze Guard (`HLK-LD2450`):**
+  - Test through the bumper below 10 km/h only. Fit a ₹150 convex blind-spot mirror first.
+- [ ] **6.3 Cabin Air Balance (`SCD40` + `PMS5003`):**
+  - Recirculation off when CO₂ rises, on when PM2.5 rises. Mount low, away from dashboard heat.
+
+---
+
+## Removed from the Plan
+
+Dropped after the feasibility review (reasons in Part 5 of [**IDEA_REVIEW_AND_SHORTLIST.md**](IDEA_REVIEW_AND_SHORTLIST.md)): active engine sound, rev-match harmony, VL53L0X air gestures and scraper guard, RCWL-0516 bumper radars, TF-Luna collision LiDAR, parked sentry / bump alerts / welcome fade / door anti-ding, dual-IMU engine-mount analysis, oil pressure transducer, BH1750, reverse-gear Hall sensor, second OLED and I2C multiplexer, smartwatch screen salvage. Buy off the shelf instead: parking sensors, GPS tracker, dashcam.
 
 ---
 
@@ -171,9 +203,10 @@ flowchart TD
 
 | Phase | Core Deliverable | Acceptance Test |
 | :---: | :--- | :--- |
-| **Phase 0** | ELM327 Battery Protection | Current draw across Pin 16 is **0.00 mA** when ignition key is removed. |
-| **Phase 1** | Steering Column OLED HUD | Live gear (1–5, N) and exact coolant temperature displayed accurately while driving. |
-| **Phase 2** | Android Audio Coaching | Spotify volume smoothly ducks by 60% and speaker announces *"Downshift to 2nd"* when engine lugs below 1400 RPM under load. |
-| **Phase 3** | Incline Assist & Sentry | Car sounds rapid warning chimes if rollback is detected on a $>5^\circ$ hill; footwell LEDs fade on upon entry. |
-| **Phase 4** | Reverse, Handbrake & Temps | Speaker alarm sounds if driving with handbrake up; AC vent and outside ambient temperatures display live. |
-| **Phase 5** | Radar BSM & Battery Health | Directional audio pulse sounds in left speaker when a scooter approaches left blind spot; battery cranking voltage report generated on startup. |
+| **Phase 0** | Safe Power | ELM327 draw is **0.00 mA** with the key out; crank survival result recorded. |
+| **Phase 1** | Data Foundation | Supported-PID list saved; fast-lane rate measured; a week of drives logged and replayable; grade reads ~0° while accelerating on a flat road. |
+| **Phase 2** | In-Car MVP | Gear and coolant correct while driving; *"Downshift to 2nd"* plays with music ducked when lugging; knob changes volume in any app; simulated fan failure on a replay triggers the fan warning. |
+| **Phase 3** | Engine Doctor | A pending code is announced at key-on in plain language; fuel-trim fingerprint logged daily. |
+| **Phase 4** | Memory Features | A known breaker on your commute is announced ~5 s ahead; per-trip clutch kJ reported; descent coach fires on a replayed ghat log. |
+| **Phase 5** | Purchases & Wins | Deflating one tyre by 3 psi is flagged against the other three; battery crank history visible on the head unit. |
+| **Phase 6** | Experimental | Go / no-go decision recorded for each experiment. |
