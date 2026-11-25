@@ -229,17 +229,12 @@ The Android app parses this stream and triggers:
 
 ## 8. Phased Implementation Roadmap
 
-- [ ] **Phase 1: ESP32 $\leftrightarrow$ Mini ELM327 + I2C OLED Core**
-  - Pair ESP32 with Mini ELM327 over Bluetooth Classic (`ELMduino`).
-  - Calibrate the 2013 Amaze's 5-speed $\text{RPM}/\text{Speed}$ ratios.
-  - Display live **Gear (`N, 1–5`)**, **Coolant Temp (`°C`)**, **RPM**, and **Battery Voltage** on the I2C OLED.
-- [ ] **Phase 2: MPU-6050 Incline & Context-Aware Shift Math**
-  - Add MPU-6050 on the shared I2C bus with Complementary/Kalman pitch filtering.
-  - Implement the **Lugging / Eco Upshift / Uphill Hold** state machine and **Hill Rollback detector**.
-- [ ] **Phase 3: Android Head Unit App & Speaker Audio Coach**
-  - Build the Android receiver (Flutter / Kotlin / Local Web App) connected via USB Serial or Wi-Fi WebSocket.
-  - Implement `AudioFocus` ducking + synthesized shift chimes, voice alerts, and speed-sensitive volume control.
-  - Add the floating overlay pill so telemetry stays visible over Google Maps.
-- [ ] **Phase 4: VL53L0X Air Gestures (or Clutch Telemetry) + Ambient/Sentry Features**
-  - Integrate VL53L0X for touchless volume/track/page gestures (or clutch pedal travel sensing).
-  - Add Microwave Radar + NPN transistor footwell fade-in lighting and 433 MHz home trigger.
+The roadmap lives in [**MASTER_PLAN.md**](MASTER_PLAN.md), updated after the feasibility review in [**IDEA_REVIEW_AND_SHORTLIST.md**](IDEA_REVIEW_AND_SHORTLIST.md):
+
+- [ ] **Phase 0:** Bench validation & safe power (ELM327 ACC mod, crank survival test)
+- [ ] **Phase 1:** Data foundation (PID discovery, fast ELM327 scheduler, logger & replay, corrected grade)
+- [ ] **Phase 2:** In-car MVP & daily wins (OLED, floating pill, audio coach, fan check, tactile knob)
+- [ ] **Phase 3:** Engine Doctor (plain-language codes, misfire counters, fuel-trim & thermostat trends)
+- [ ] **Phase 4:** Memory features (speed-breaker memory, clutch heat meter, ghat descent coach)
+- [ ] **Phase 5:** Small purchases & cheap wins (BLE TPMS, BLE battery monitor, fuel cost)
+- [ ] **Phase 6:** Experimental (listen-only CAN, low-speed radar, cabin air balance)
