@@ -8,6 +8,7 @@ An intelligent, sensor-fused automotive co-pilot designed specifically for the *
 > 📊 **Deep Research & Sensor Justification Matrix:** See [**SENSORS_RESEARCH_AND_JUSTIFICATION.md**](SENSORS_RESEARCH_AND_JUSTIFICATION.md) for the complete engineering breakdown, real-world utility justifications, costs, and 3-stage implementation plan.
 > 🔊 **Audio Event Engine & Protocol:** See [**AUDIO_EVENT_ENGINE_ARCHITECTURE.md**](AUDIO_EVENT_ENGINE_ARCHITECTURE.md) for the real-time JSON protocol, audio ducking flow, priority queuing, and code blueprints.
 > 🔋 **ELM327 Battery Drain Fix (1-Wire ACC Reroute):** See [**ELM327_BATTERY_DRAIN_FIX.md**](ELM327_BATTERY_DRAIN_FIX.md) for the step-by-step guide to stop the OBD2 adapter from draining the 35Ah car battery when parked.
+> 🧭 **Idea Review & Shortlist:** See [**IDEA_REVIEW_AND_SHORTLIST.md**](IDEA_REVIEW_AND_SHORTLIST.md) for a feasibility check of every idea in this repo, three design problems to fix first, and the seven features most worth building.
 
 ---
 
