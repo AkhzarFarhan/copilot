@@ -6,6 +6,20 @@ This plan follows the conclusions of [**IDEA_REVIEW_AND_SHORTLIST.md**](IDEA_REV
 
 ---
 
+## Starter Shopping List (Buy Now — ~₹460)
+
+> **In-Hand Core Parts:** `ESP32`, `Mini ELM327 BT`, `I2C OLED (0.96"/1.3")`, `MPU-6050`, `NPN/PNP Transistors + Resistors`, `Android Head Unit + Car Speakers`.
+
+| Item | Approx. Cost | Purpose |
+| :--- | :---: | :--- |
+| **10m Flat Shielded 100% Bare Copper CAT6 Cable** | ~₹279 | EMI-shielded 8-core harness for I2C, OLED, MPU-6050, and the ELM327 ACC run. |
+| **Mini Add-A-Circuit Fuse Tap + 2A Fuse** | ~₹100 | Reversible under-dash 15A Accessory fuse tap for zero-drain ELM327 power. |
+| **Heat-Shrink Tubing, Cloth Tape & Zip Ties** | ~₹80 | Strain relief for thin flat CAT6 solder joints and rattle-free dash routing. |
+
+*(Phase 2 add-on: `EC11` rotary encoder + 1 tactile button, ~₹100.)*
+
+---
+
 ## Roadmap Overview & Dependency Flow
 
 ```mermaid
@@ -32,11 +46,12 @@ flowchart TD
 - [ ] **0.1 Apply the ELM327 Battery Drain Fix:**
   - Follow [**ELM327_BATTERY_DRAIN_FIX.md**](ELM327_BATTERY_DRAIN_FIX.md) (Pin 16 to switched ACC).
   - *Verification:* 0.00 mA with ACC disconnected; normal boot on +12V.
-- [ ] **0.2 Validate the Shared I2C Bus:**
-  - Wire `I2C OLED (0x3C)` and `MPU-6050 (0x68)` to `GPIO 21 (SDA)` / `GPIO 22 (SCL)` at 3.3V and confirm both addresses with an I2C scanner.
+- [ ] **0.2 Validate the Shared I2C Bus (Flat Shielded CAT6 Rules):**
+  - Wire `I2C OLED (0x3C)` and `MPU-6050 (0x68)` to `GPIO 21 (SDA)` / `GPIO 22 (SCL)` at `3.3V` and confirm both addresses with an I2C scanner.
+  - Use the flat shielded 100% bare copper CAT6 cable with `SDA` (`Blue` + `GND`) and `SCL` (`Orange` + `3.3V`) on **separate twisted pairs**, ground the foil shield at the **ESP32 end only**, run `Wire.setClock(100000);`, and add heat-shrink strain relief over soldered joints.
 - [ ] **0.3 Crank Survival Test (in the car):**
   - Power the ESP32 from the head unit's USB and log `millis()` to the OLED across an engine start.
-  - If it resets, the ESP32 loses power while cranking (ACC is cut during START on most cars): cranking analysis then belongs to the BLE battery monitor in Phase 5, not the ESP32.
+  - If it survives cranking without resetting, an `INA226` module's `VBUS` pin inside the cabin can track starter cranking voltage dips (`<9.5V` = dying 35Ah battery) and alternator voltage (`13.8–14.4V`). If it resets (ACC cut during `START`), use an always-on BLE battery monitor in Phase 5 instead.
 - [ ] **0.4 Confirm the Design Boundary:**
   - The ESP32 is off whenever the car is parked. No parked features (sentry, bump alerts, welcome lights, anti-ding) are in scope. See Part 1 of [**IDEA_REVIEW_AND_SHORTLIST.md**](IDEA_REVIEW_AND_SHORTLIST.md).
 
@@ -157,14 +172,16 @@ flowchart TD
 
 ## Phase 5: Small Purchases & Cheap Wins (When Budget Allows)
 > **Goal:** Add the few things worth buying, plus ₹0–₹100 improvements.  
-> **Parts to Source:** 4x BLE TPMS sensors (~₹2,000–4,000, internal valve-type preferred), BLE battery monitor (BM2/BM6-style), 2x DS18B20 (~₹160).
+> **Parts to Source:** 4x BLE TPMS sensors (~₹2,000–4,000, internal valve-type preferred), BLE battery monitor (BM2/BM6-style) *or* `INA226` module (~₹120, cabin `VBUS` pin only — no 100A shunt), 2x DS18B20 (~₹160).
 
 ### Tasks & Milestones:
 - [ ] **5.1 Tyre Slow-Leak Detection:**
   - The head unit app scans and decodes the sensors' BLE broadcasts (keeps the ESP32 radio free); choose a model with an open-source decoder.
   - Compare each tyre with the average of the other three; > ~1 psi/day drift = slow puncture; several psi/min while driving = P1 alert.
-- [ ] **5.2 Battery Health via BLE Battery Monitor:**
-  - Always-on monitor records crank dips and overnight drain; the app reads its history at each start and shows trends. (Replaces the INA226 plan, whose 100A shunt also saturates on starter inrush.)
+- [ ] **5.2 Battery Health (Cabin-Only `INA226` `VBUS` or BLE Battery Monitor — Skip the 100A Shunt):**
+  - **Skip the 100A under-hood shunt:** installing it means unbolting and extending the thick negative battery cable under the hood, and a 100A shunt saturates on starter inrush anyway.
+  - **Option A (`INA226` `VBUS` pin inside the cabin, if Phase 0.3 survives cranking):** wire only the `INA226` module's `VBUS` pin inside the cabin to track starter cranking voltage dip (`<9.5V` = dying 35Ah battery) and alternator voltage (`13.8–14.4V`) with zero heavy-cable work.
+  - **Option B (BLE battery monitor, BM2/BM6-style, if ACC cuts during cranking):** always-on monitor records crank dips and overnight drain; the app reads its history over BLE at each start and shows trends.
 - [ ] **5.3 Fuel Cost & Fuel-Cut Coaching:**
   - Speed-density fuel estimate corrected by 2–3 full-tank fill-ups → ₹ per trip / ₹ per km.
   - "Fuel cut" indicator while engine braking in gear (`0103` decel fuel cut).
