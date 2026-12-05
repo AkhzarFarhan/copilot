@@ -53,17 +53,33 @@ Car Key ACC/IGN (+12V Switched) ────────────────
 3. The shell will separate into two halves, exposing the circuit board(s).
 
 #### Step 2: Locate Pin 16 on the Connector
-Inspect the connector pins (male side):
+Hold the dongle with the **wider row on top**. Where pin 16 appears depends on which side you look at:
+
+![OBD2 pin 16 orientation](diagrams/obd2_pin16_orientation.svg)
+
+**Looking from the circuit-board side (opened dongle), or at the car's socket:**
 ```text
           Wide Top Edge
     ┌───┬───┬───┬───┬───┬───┬───┬───┐
     │ 1 │ 2 │ 3 │ 4 │ 5 │ 6 │ 7 │ 8 │
     ├───┼───┼───┼───┼───┼───┼───┼───┤
-    │ 9 │ 10│ 11│ 12│ 13│ 14│ 15│ 16│ ◄── PIN 16 (Corner Pin)
+    │ 9 │ 10│ 11│ 12│ 13│ 14│ 15│ 16│ ◄── PIN 16 (bottom-right)
     └───┴───┴───┴───┴───┴───┴───┴───┘
          Narrow Bottom Edge
 ```
-* **Pin 16** is the bottom corner pin. Look for the pin number molded into the connector face.
+
+**Looking straight at the dongle's metal prongs (mirror image):**
+```text
+          Wide Top Edge
+    ┌───┬───┬───┬───┬───┬───┬───┬───┐
+    │ 8 │ 7 │ 6 │ 5 │ 4 │ 3 │ 2 │ 1 │
+    ├───┼───┼───┼───┼───┼───┼───┼───┤
+    │ 16│ 15│ 14│ 13│ 12│ 11│ 10│ 9 │
+    └───┴───┴───┴───┴───┴───┴───┴───┘
+      ▲ PIN 16 (bottom-left)
+```
+* **Orientation-proof rule:** pin 16 is the corner pin of the narrow row, at the same end as the vertically stacked CAN pair (6 above 14). On a mini ELM327 the narrow row usually has only 14, 15, 16 fitted; 16 is the outermost.
+* **Confirm with a multimeter before cutting:** pins 4 and 5 beep to each other; pin 16 does not beep to them and leads to a diode. See [PHASE_1_WIRING_GUIDE.md](PHASE_1_WIRING_GUIDE.md) §1.
 
 #### Step 3: Disconnect Pin 16 Prong from the PCB
 1. Trace the metal prong of Pin 16 to where it solders onto the PCB pad.

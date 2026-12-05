@@ -1,0 +1,98 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="900" viewBox="0 0 1240 900" font-family="Arial, Helvetica, sans-serif">
+<defs><marker id="a" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto"><path d="M0,0 L10,4 L0,8 Z" fill="#333"/></marker></defs>
+<rect width="1240" height="900" fill="#fff"/>
+<text x="620" y="38" text-anchor="middle" font-size="24" font-weight="bold" fill="#111">Phase 0–1 wiring — 2013 Honda Amaze 1.2 i-VTEC co-pilot</text>
+<text x="620" y="62" text-anchor="middle" font-size="14" fill="#555">Car-side details from the owner's-manual fuse chart and the OBD2 standard; confirm fuse 13 on your fuse-box lid before tapping it.</text>
+<rect x="40" y="95" width="250" height="75" rx="8" fill="#fff3e0" stroke="#e65100" stroke-width="2"/>
+<text x="52" y="119" font-size="16" font-weight="bold" fill="#111">12 V battery (35 Ah)</text>
+<text x="52" y="141" font-size="13" fill="#333">Under the hood</text>
+<rect x="40" y="215" width="250" height="75" rx="8" fill="#fff3e0" stroke="#e65100" stroke-width="2"/>
+<text x="52" y="239" font-size="16" font-weight="bold" fill="#111">Ignition switch</text>
+<text x="52" y="261" font-size="13" fill="#333">ACC is ON in ACC and ON;</text>
+<text x="52" y="280" font-size="13" fill="#333">usually OFF while cranking</text>
+<rect x="40" y="340" width="300" height="140" rx="8" fill="#fffde7" stroke="#f9a825" stroke-width="2"/>
+<text x="52" y="364" font-size="16" font-weight="bold" fill="#111">Driver under-dash fuse box</text>
+<text x="52" y="386" font-size="13" fill="#333">Fuse 13 · accessory socket · 15 A</text>
+<text x="52" y="405" font-size="13" fill="#333">(owner's-manual chart — verify on lid)</text>
+<text x="52" y="424" font-size="13" fill="#333">Add-a-circuit tap:</text>
+<text x="52" y="443" font-size="13" fill="#333">  lower slot = original 15 A</text>
+<text x="52" y="462" font-size="13" fill="#333">  upper slot = new 2 A for ELM327</text>
+<rect x="400" y="95" width="250" height="140" rx="8" fill="#eceff1" stroke="#37474f" stroke-width="2"/>
+<text x="412" y="119" font-size="16" font-weight="bold" fill="#111">OBD2 socket (J1962)</text>
+<text x="412" y="141" font-size="13" fill="#333">Under dash, near hood release</text>
+<text x="412" y="160" font-size="13" fill="#333">16 = +12 V permanent</text>
+<text x="412" y="179" font-size="13" fill="#333">4 / 5 = ground</text>
+<text x="412" y="198" font-size="13" fill="#333">6 / 14 = CAN-H / CAN-L to ECU</text>
+<text x="412" y="217" font-size="13" fill="#333">(500 kbit/s, 11-bit)</text>
+<rect x="400" y="340" width="250" height="140" rx="8" fill="#e3f2fd" stroke="#1565c0" stroke-width="2"/>
+<text x="412" y="364" font-size="16" font-weight="bold" fill="#111">Mini ELM327 (modified)</text>
+<text x="412" y="386" font-size="13" fill="#333">Pin 16 prong cut / isolated</text>
+<text x="412" y="405" font-size="13" fill="#333">+12 V pad ← new ACC wire</text>
+<text x="412" y="424" font-size="13" fill="#333">Pins 4, 5, 6, 14 plug in</text>
+<text x="412" y="443" font-size="13" fill="#333">normally</text>
+<rect x="400" y="560" width="250" height="150" rx="8" fill="#f5f5f5" stroke="#757575" stroke-width="2" stroke-dasharray="8 5"/>
+<text x="412" y="584" font-size="16" font-weight="bold" fill="#111">OBD2 extension (optional)</text>
+<text x="412" y="606" font-size="13" fill="#333">Male–female flat lead</text>
+<text x="412" y="625" font-size="13" fill="#333">Use it instead of opening</text>
+<text x="412" y="644" font-size="13" fill="#333">the dongle, and as the</text>
+<text x="412" y="663" font-size="13" fill="#333">tap point for INA226</text>
+<text x="412" y="682" font-size="13" fill="#333">(splice wire 16 only)</text>
+<rect x="760" y="95" width="260" height="95" rx="8" fill="#ede7f6" stroke="#4527a0" stroke-width="2"/>
+<text x="772" y="119" font-size="16" font-weight="bold" fill="#111">Android head unit</text>
+<text x="772" y="141" font-size="13" fill="#333">Powered from ACC</text>
+<text x="772" y="160" font-size="13" fill="#333">Rear USB: 5 V + data (host)</text>
+<rect x="760" y="330" width="260" height="175" rx="8" fill="#e8f5e9" stroke="#2e7d32" stroke-width="2"/>
+<text x="772" y="354" font-size="16" font-weight="bold" fill="#111">ESP32 DevKit</text>
+<text x="772" y="376" font-size="13" fill="#333">USB ← head unit (power + JSON)</text>
+<text x="772" y="395" font-size="13" fill="#333">GPIO 21 = SDA</text>
+<text x="772" y="414" font-size="13" fill="#333">GPIO 22 = SCL</text>
+<text x="772" y="433" font-size="13" fill="#333">GPIO 19 = MPU INT (optional)</text>
+<text x="772" y="452" font-size="13" fill="#333">3V3 / GND → sensors</text>
+<text x="772" y="471" font-size="13" fill="#333">Behind glovebox / console</text>
+<rect x="760" y="600" width="260" height="140" rx="8" fill="#fbe9e7" stroke="#bf360c" stroke-width="2" stroke-dasharray="8 5"/>
+<text x="772" y="624" font-size="16" font-weight="bold" fill="#111">INA226 module (optional)</text>
+<text x="772" y="646" font-size="13" fill="#333">Only if Phase 0.3 passes</text>
+<text x="772" y="665" font-size="13" fill="#333">VBUS ← permanent +12 V</text>
+<text x="772" y="684" font-size="13" fill="#333">IN+ and IN− tied to VBUS</text>
+<text x="772" y="703" font-size="13" fill="#333">VS 3V3, GND, SDA, SCL</text>
+<text x="772" y="722" font-size="13" fill="#333">I2C address 0x40</text>
+<rect x="1060" y="260" width="160" height="95" rx="8" fill="#e8f5e9" stroke="#2e7d32" stroke-width="2"/>
+<text x="1072" y="284" font-size="16" font-weight="bold" fill="#111">I2C OLED</text>
+<text x="1072" y="306" font-size="13" fill="#333">0x3C</text>
+<text x="1072" y="325" font-size="13" fill="#333">Instrument</text>
+<text x="1072" y="344" font-size="13" fill="#333">binnacle</text>
+<rect x="1060" y="400" width="160" height="95" rx="8" fill="#e8f5e9" stroke="#2e7d32" stroke-width="2"/>
+<text x="1072" y="424" font-size="16" font-weight="bold" fill="#111">MPU-6050</text>
+<text x="1072" y="446" font-size="13" fill="#333">0x68</text>
+<text x="1072" y="465" font-size="13" fill="#333">Flat in centre</text>
+<text x="1072" y="484" font-size="13" fill="#333">console</text>
+<polyline points="165,170 165,215" fill="none" stroke="#c62828" stroke-width="3" marker-end="url(#a)"/>
+<text x="172" y="197" font-size="13" font-weight="bold" fill="#c62828" text-anchor="start">+12 V</text>
+<polyline points="290,120 345,120 345,150 400,150" fill="none" stroke="#c62828" stroke-width="3" marker-end="url(#a)"/>
+<text x="296" y="112" font-size="13" font-weight="bold" fill="#c62828" text-anchor="start">+12 V permanent</text>
+<polyline points="165,290 165,340" fill="none" stroke="#e65100" stroke-width="3" marker-end="url(#a)"/>
+<text x="172" y="320" font-size="13" font-weight="bold" fill="#e65100" text-anchor="start">ACC</text>
+<polyline points="340,420 400,420" fill="none" stroke="#e65100" stroke-width="3" marker-end="url(#a)"/>
+<text x="40" y="505" font-size="13" font-weight="bold" fill="#e65100">2 A fused ACC lead → ELM327 +12 V pad</text>
+<text x="40" y="523" font-size="12" fill="#e65100">use stranded 22–24 AWG, not solid CAT6</text>
+<polyline points="525,235 525,340" fill="none" stroke="#333" stroke-width="3" marker-end="url(#a)"/>
+<text x="532" y="290" font-size="13" font-weight="bold" fill="#333" text-anchor="start">4, 5, 6, 14</text>
+<polyline points="650,640 760,660" fill="none" stroke="#c62828" stroke-width="3" stroke-dasharray="9 6" marker-end="url(#a)"/>
+<text x="658" y="612" font-size="13" font-weight="bold" fill="#c62828" text-anchor="start">pin 16 →</text>
+<text x="658" y="629" font-size="13" font-weight="bold" fill="#c62828">1 A fuse</text>
+<polyline points="890,190 890,330" fill="none" stroke="#4527a0" stroke-width="3" marker-end="url(#a)"/>
+<text x="898" y="262" font-size="13" font-weight="bold" fill="#4527a0" text-anchor="start">USB 5 V + data</text>
+<polyline points="760,400 650,400" fill="none" stroke="#1565c0" stroke-width="2" stroke-dasharray="9 6" marker-end="url(#a)"/>
+<text x="662" y="392" font-size="13" font-weight="bold" fill="#1565c0" text-anchor="start">Bluetooth SPP</text>
+<polyline points="1020,360 1040,360 1040,307 1060,307" fill="none" stroke="#2e7d32" stroke-width="3" marker-end="url(#a)"/>
+<polyline points="1020,440 1060,447" fill="none" stroke="#2e7d32" stroke-width="3" marker-end="url(#a)"/>
+<polyline points="890,505 890,600" fill="none" stroke="#2e7d32" stroke-width="3" marker-end="url(#a)"/>
+<text x="898" y="560" font-size="13" font-weight="bold" fill="#2e7d32" text-anchor="start">I2C (short)</text>
+<text x="1030" y="525" font-size="13" font-weight="bold" fill="#2e7d32">Shielded CAT6 harness</text>
+<text x="1030" y="543" font-size="12" fill="#2e7d32">see pair table in the guide</text>
+<rect x="40" y="770" width="1160" height="110" rx="8" fill="#fafafa" stroke="#bbb"/>
+<text x="58" y="798" font-size="13" fill="#222">• Grounds: ELM327 grounds through OBD pins 4/5; ESP32, sensors and INA226 ground through the head unit's USB. Shield drains to ESP32 GND only.</text>
+<text x="58" y="820" font-size="13" fill="#222">• Never switch the ELM327 ground; always switch its +12 V (pin 16). Never add a 120 Ω terminator anywhere on the OBD bus.</text>
+<text x="58" y="842" font-size="13" fill="#222">• Key out: head unit, ESP32, ELM327 and sensors are all off. Only the INA226 VBUS input stays connected (≈15 µA leakage).</text>
+<text x="58" y="864" font-size="13" fill="#222">• Exact wire colours behind the fuse box come from Honda's service manual, which isn't public; identify every wire with a multimeter.</text>
+</svg>
