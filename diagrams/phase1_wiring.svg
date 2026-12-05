@@ -74,7 +74,7 @@
 <text x="172" y="320" font-size="13" font-weight="bold" fill="#e65100" text-anchor="start">ACC</text>
 <polyline points="340,420 400,420" fill="none" stroke="#e65100" stroke-width="3" marker-end="url(#a)"/>
 <text x="40" y="505" font-size="13" font-weight="bold" fill="#e65100">2 A fused ACC lead → ELM327 +12 V pad</text>
-<text x="40" y="523" font-size="12" fill="#e65100">use stranded 22–24 AWG, not solid CAT6</text>
+<text x="40" y="523" font-size="12" fill="#e65100">separate run (Run C) — never inside the I2C cable</text>
 <polyline points="525,235 525,340" fill="none" stroke="#333" stroke-width="3" marker-end="url(#a)"/>
 <text x="532" y="290" font-size="13" font-weight="bold" fill="#333" text-anchor="start">4, 5, 6, 14</text>
 <polyline points="650,640 760,660" fill="none" stroke="#c62828" stroke-width="3" stroke-dasharray="9 6" marker-end="url(#a)"/>

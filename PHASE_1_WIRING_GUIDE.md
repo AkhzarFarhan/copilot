@@ -60,12 +60,12 @@ Each signal shares a pair with a supply or ground return, as MASTER_PLAN 0.2 spe
 | :--- | :--- | :--- | :--- | :--- |
 | **Blue** | `SDA` | `GND` | `GPIO 21` / `GND` | OLED + MPU-6050 `SDA` / `GND` |
 | **Orange** | `SCL` | `3V3` | `GPIO 22` / `3V3` | OLED + MPU-6050 `SCL` / `VCC` |
-| **Green** | MPU `INT` (optional) | `GND` | `GPIO 19` / `GND` | MPU-6050 `INT` / `GND` |
-| **Brown** | Spare | Spare | — | Reserve for the Phase 2 knob |
+| **Brown** | MPU `INT` (optional) | `GND` | `GPIO 19` / `GND` | MPU-6050 `INT` / `GND` |
+| **Green** | Spare in Runs A/B | Spare | — | A separate 0.5 m piece is **Run C** (ELM327 12V); see [PHASE_1_EXECUTION_GUIDE.md](PHASE_1_EXECUTION_GUIDE.md) Step 1.2 |
 | **Foil shield** | — | — | `GND` only | Cut back and insulate |
 
 * Run the bus at `Wire.setClock(100000);`. The OLED and MPU-6050 modules each carry pull-up resistors; together they should come to roughly 2.2–4.7 kΩ. If you see I2C errors on a long run, add 4.7 kΩ pull-ups at the ESP32 end.
-* Keep the **12 V ELM327 feed out of this cable** (see section 5).
+* Keep the **12 V ELM327 feed out of the I2C runs**: it goes in its own separately cut piece of cable (Run C), never as spare cores alongside `SDA`/`SCL` (see section 5).
 
 ---
 
@@ -90,7 +90,7 @@ On the add-a-circuit tap, the side of the fuse slot that reads 12 V with the fus
 The starter shopping list, the CAT6 rules and the cabin-only INA226 option are good additions. Four refinements:
 
 1. **Flat CAT6 is usually solid-core.** Solid copper cracks at solder joints under constant vibration. Heat-shrink helps; also anchor the cable with a zip tie 2–3 cm from every joint so the joint itself never flexes. If you can, use a stranded patch cable instead. Many cheap "flat CAT6" cables also have untwisted, parallel conductors; at 100 kHz over 1–2 m that's still fine.
-2. **Don't run the ELM327's 12 V feed inside the I2C harness.** If the cable chafes, 12 V touching `SDA`/`SCL` destroys the ESP32 and both sensors. Use a separate stranded 22–24 AWG wire for the 12 V run.
+2. **Don't run the ELM327's 12 V feed inside the I2C harness.** If the cable chafes, 12 V touching `SDA`/`SCL` destroys the ESP32 and both sensors. Use a separate wire for the 12 V run: either stranded 22–24 AWG or a separately cut piece of the CAT6 (Run C in the execution guide), strain-relieved at every joint.
 3. **The INA226 needs a permanent +12 V source, not just "inside the cabin".** Phase 0.3 passing means the ESP32 survives cranking, but `VBUS` must also be on a feed that stays live while cranking: the OBD extension's wire 16 through a 1 A fuse, as drawn above. Tie `IN+` and `IN−` to `VBUS` so no current flows through the module's on-board shunt. `VBUS` is rated to 36 V, so the fuse plus the car's own transient suppression is normally enough; add a 24 V TVS diode to ground if you want extra margin.
 4. **The 13.8–14.4 V alternator range conflicts with Phase 2.8.** Hondas of this era can lower charging voltage to save fuel, so 12.6–13.2 V while cruising may be normal. Use the baseline logged in Phase 2.8 instead of a fixed range.
 
