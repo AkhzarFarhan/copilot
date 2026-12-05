@@ -40,7 +40,8 @@ flowchart TD
 ## Phase 0: Bench Validation & Safe Power (Day 1 — Desk Setup)
 > **Goal:** Validate in-hand components on the bench and remove battery-drain risk before installing anything.  
 > **Parts Required:** ESP32, Mini ELM327, I2C OLED, MPU-6050, NPN/PNP transistors, USB cable, breadboard.  
-> **Estimated Time:** 2 – 3 hours.
+> **Estimated Time:** 2 – 3 hours.  
+> 🛠️ **Step-by-Step Execution Manual (Phase 0 & Phase 1):** Follow [**PHASE_1_EXECUTION_GUIDE.md**](PHASE_1_EXECUTION_GUIDE.md) for the start-to-end bench, wiring, and in-car execution checklist.
 
 ### Tasks & Milestones:
 - [ ] **0.1 Apply the ELM327 Battery Drain Fix:**
@@ -61,7 +62,8 @@ flowchart TD
 ## Phase 1: Data Foundation (Weekend 1)
 > **Goal:** Know exactly what the ECU supports, get the fastest possible data out of the ELM327, record real drives, and compute the road grade correctly. Every later feature is an algorithm over this data.  
 > **Parts Required:** ESP32, modified ELM327, MPU-6050, Android head unit.  
-> **Estimated Time:** 1 – 2 weekends.
+> **Estimated Time:** 1 – 2 weekends.  
+> 🛠️ **Step-by-Step Execution Manual:** See Stages 4–7 of [**PHASE_1_EXECUTION_GUIDE.md**](PHASE_1_EXECUTION_GUIDE.md) for BT pairing, ECU discovery, 200 Hz IMU + OBD logging, and gear/grade calibration.
 
 ### Tasks & Milestones:
 - [ ] **1.1 ESP32 $\leftrightarrow$ ELM327 Bluetooth Link:**
