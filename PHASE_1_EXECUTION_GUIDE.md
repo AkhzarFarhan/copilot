@@ -2,9 +2,10 @@
 
 A complete, start-to-end field manual to build, wire, install, benchmark, and calibrate **Phase 0 (Bench Validation & Safe Power)** and **Phase 1 (Data Foundation)** for your **2013 Honda Amaze 1.2L i-VTEC Petrol Manual (L12B3)**.
 
-> **Upstream References:** Built strictly around [**MASTER_PLAN.md**](MASTER_PLAN.md), [**IDEA_REVIEW_AND_SHORTLIST.md**](IDEA_REVIEW_AND_SHORTLIST.md), [**WIRING_AND_CONNECTIONS.md**](WIRING_AND_CONNECTIONS.md), and [**ELM327_BATTERY_DRAIN_FIX.md**](ELM327_BATTERY_DRAIN_FIX.md). Wiring diagram and pin 16 orientation: [**PHASE_1_WIRING_GUIDE.md**](PHASE_1_WIRING_GUIDE.md).  
+> **Upstream References:** Built strictly around [**MASTER_PLAN.md**](MASTER_PLAN.md), [**IDEA_REVIEW_AND_SHORTLIST.md**](IDEA_REVIEW_AND_SHORTLIST.md), [**WIRING_AND_CONNECTIONS.md**](WIRING_AND_CONNECTIONS.md), and [**ELM327_BATTERY_DRAIN_FIX.md**](ELM327_BATTERY_DRAIN_FIX.md).  
 > **Scope Boundary:** This system is **ignition-on (`ACC/IGN`) only**. Do **not** wire permanent `+12V` battery feeds to the ESP32 or sensors; parked features are explicitly out of scope so the Amaze's 35Ah battery stays protected.  
-> **One allowed exception (Phase 5, optional):** the `INA226` `VBUS` sense pin may take permanent `+12V` from OBD wire 16 through a 1A fuse, because cranking-dip measurement needs a feed that stays live during `START`. It only leaks ~15 µA when parked; the INA226's own power still comes from the ESP32's switched `3V3`.
+> **One allowed exception (Phase 5, optional):** the `INA226` `VBUS` sense pin may take permanent `+12V` from OBD wire 16 through a 1A fuse, because cranking-dip measurement needs a feed that stays live during `START`. It only leaks ~15 µA when parked; the INA226's own power still comes from the ESP32's switched `3V3`.  
+> **What is verified:** OBD2 pin numbering comes from the SAE J1962 standard (true for every OBD2 car). Fuse 13 (accessory socket, 15A) comes from the 2013 Amaze owner's-manual fuse chart as reproduced by [StartMyCar](https://www.startmycar.com/honda/amaze/info/fusebox/2013); confirm it on your fuse-box lid. Wire colours behind the dash are only in Honda's non-public service manual, so identify every wire with a multimeter (Step 3.1).
 
 ---
 
@@ -48,9 +49,22 @@ Verify everything below is on your desk before heating up the soldering iron.
 
 ### B. Tools & Software
 - [ ] Soldering iron, lead/lead-free solder, rosin flux, flush wire cutter, precision flathead screwdriver
-- [ ] Digital multimeter (continuity/beep mode, DC volts, DC mA)
+- [ ] Digital multimeter (continuity/beep mode, DC volts, DC mA) — ~₹300, required for every check in this guide
+- [ ] *Optional:* OBD2 male-to-female extension (~₹150–200) if you'd rather cut wire 16 on a lead than open the ELM327; it also becomes the tap point for the Phase 5 `INA226`
+- [ ] *Optional (Phase 5 `INA226` only):* 1A inline fuse holder
 - [ ] **Data-capable** Micro-USB / USB-C cable (test on your laptop first—many charging cables lack `D+`/`D-` data wires!)
 - [ ] Laptop with **Arduino IDE 2.x** or **PlatformIO** (VS Code) and ESP32 board package installed
+
+---
+
+## Complete Wiring Diagram
+
+![Phase 0–1 wiring diagram](diagrams/phase1_wiring.svg)
+
+**Power paths:**
+* **ELM327:** pin 16 prong isolated; its `+12V` pad is fed from fuse 13 (accessory socket, `ACC`) through the **2A** upper slot of an add-a-circuit tap (Run C). Grounds and CAN still come through pins 4, 5, 6 and 14.
+* **ESP32 + sensors:** powered by the head unit's rear USB, which follows `ACC`. Shield drains to ESP32 `GND` only.
+* **`INA226` (optional, Phase 5, only if Step 3.3 passes):** `VBUS` must see the **permanent** `+12V` to capture the cranking dip. Take it from wire 16 of an OBD2 extension lead through a **1A inline fuse**; an `ACC` feed goes dead exactly while cranking.
 
 ---
 
@@ -60,7 +74,23 @@ Verify everything below is on your desk before heating up the soldering iron.
 The Amaze's OBD2 **Pin 16** stays at $+12\text{V}$ permanently—even with the key removed—draining a 35Ah battery within 5–7 days. Follow [**ELM327_BATTERY_DRAIN_FIX.md**](ELM327_BATTERY_DRAIN_FIX.md):
 
 1. Pop open the Mini ELM327 shell along the seam with a small flathead screwdriver.
-2. Locate **Pin 16**, looking at the opened dongle from the **circuit-board side** with the wide row on top (looking at the metal prong tips instead, the chart is mirrored and pin 16 is bottom-**left**; see [PHASE_1_WIRING_GUIDE.md](PHASE_1_WIRING_GUIDE.md) §1):
+2. Locate **Pin 16**. Where it appears depends on which side you look at:
+
+   ![OBD2 pin 16 orientation](diagrams/obd2_pin16_orientation.svg)
+
+   Always hold the connector with the **wider row on top**:
+
+   | What you are looking at | Pin 1 | Pin 16 |
+   | :--- | :---: | :---: |
+   | **Car's socket** (female), face-on under the dash | Top-left | **Bottom-right** |
+   | **ELM327 plug, looking at the metal prongs** (a photo of the pins) | Top-right | **Bottom-left** |
+   | **ELM327 opened, looking at the circuit board / solder side** | Top-left | **Bottom-right** |
+
+   The prong face is a mirror image of the car's socket because the two faces meet each other; the circuit side flips it back.
+
+   **Orientation-proof rule** (works on any photo, any angle): find the **CAN pair** (6 stacked above 14). **Pins 4 and 5** are the side-by-side pair in the wide row, on the other side of pin 6. **Pin 16** is the **corner pin of the narrow row, at the same end as the CAN pair**; on a mini ELM327 the narrow row usually has only 14, 15, 16 fitted, and 16 is the outermost.
+
+   With the dongle open, you are on the **circuit-board side**:
    ```text
              Wide Top Edge
        ┌───┬───┬───┬───┬───┬───┬───┬───┐
@@ -85,7 +115,10 @@ Because flat shielded CAT6 uses thin bare copper conductors (`28–30 AWG`), tre
 1. **Never put `SDA` and `SCL` on the same twisted pair** (causes capacitive crosstalk and hangs the bus).
 2. **Pair `SDA` with `GND` (Blue pair)** and **`SCL` with `3V3` (Orange pair)**.
 3. **Ground the aluminum foil shield at the ESP32 end ONLY.** Tape/insulate the foil at the OLED and MPU-6050 ends to avoid ground loops.
-4. **Add heat-shrink tubing + a tiny strain-relief loop** at every solder joint so road vibration cannot flex the bare copper strands.
+4. **Add heat-shrink tubing + a tiny strain-relief loop** at every solder joint so road vibration cannot flex the bare copper strands. Flat CAT6 is often solid-core even when sold as stranded, so also zip-tie the cable 2–3 cm from every joint so the joint itself never flexes.
+
+* **Pull-ups:** the OLED and MPU-6050 modules each carry pull-up resistors; together they should come to roughly 2.2–4.7 kΩ. If you see I2C errors over the full run, add 4.7 kΩ pull-ups at the ESP32 end.
+* **Never put 12V in the I2C runs:** the ELM327 feed (Run C) is a **separately cut** piece of cable. If a chafed cable let 12V touch `SDA`/`SCL`, it would destroy the ESP32 and both sensors.
 
 Cut two lengths of your flat CAT6 cable:
 * **Run A (~1.2 m):** ESP32 enclosure (behind glovebox) $\rightarrow$ Instrument Binnacle (`I2C OLED 0x3C`).
@@ -221,6 +254,18 @@ flowchart LR
 ```
 
 ### Step 3.1 — Fuse Tap & ELM327 Power Test (Key OFF vs Key ACC)
+
+**Multimeter checks first** (key out unless stated):
+
+| # | Check | Expected |
+| :---: | :--- | :--- |
+| 1 | OBD socket pin 16 to pin 4, key OFF | ~12.5V (permanent battery). Other pins read near 0V (CAN pins 6/14 may show up to ~2.5V if a module is awake). |
+| 2 | Fuse 13 test points, key OFF | 0V on both sides |
+| 3 | Fuse 13 test points, key in `ACC` | ~12V on both sides → this is an `ACC` fuse |
+| 4 | Fuse 13 while a helper cranks the engine | Note whether it drops to 0V: tells you if `ACC` is cut during `START` |
+| 5 | After the ELM327 mod, current draw with key OUT | 0.00 mA (meter in series on Run C) |
+| 6 | After the ELM327 mod, key in `ACC` | ELM327 LED on; ESP32 connects within a few seconds |
+
 1. Locate the **driver-side under-dash fuse box** (pull down the coin/storage flap above your right knee; check the fuse map printed on the back of the lid).
 2. Identify the **15A `ACCESSORY` / `ACC` (Cigarette Lighter Socket)** fuse: **fuse 13** on the 2013 Amaze owner's-manual chart. Confirm it on the lid label, and with a multimeter: 0V on both test points with the key out, ~12V with the key in `ACC`.
 3. Pull that 15A fuse out and insert it into the **lower slot** of your Mini Add-A-Circuit tap (keeps the factory circuit protected).
@@ -252,7 +297,8 @@ flowchart LR
     CHECK -->|"Yes, screen blanked & restarted at 0.0 s"| CUT["ACC cuts during START\n(Normal Honda behavior)\nUse BLE Battery Monitor in Phase 5"]
 ```
 
-4. **Record your result** in Stage 7! Also confirm **Phase 0.4**: pull the key out and verify within 10–30 seconds (once the Head Unit shuts down) that both the ESP32 OLED and the ELM327 LEDs are completely dark.
+4. **If it survived and you plan the Phase 5 `INA226`:** surviving the crank is necessary but not enough. `VBUS` must sit on the permanent feed drawn in the wiring diagram (OBD wire 16 → 1A fuse), and `IN+`/`IN−` must be tied to `VBUS` so no current flows through the module's on-board shunt. `VBUS` is rated to 36V; the fuse plus the car's own suppression is normally enough, and a 24V TVS diode to ground adds margin. Judge charging voltage against your Phase 2.8 baseline, not a fixed 13.8–14.4V range: Hondas of this era can run at 12.6–13.2V while cruising.
+5. **Record your result** in Stage 7! Also confirm **Phase 0.4**: pull the key out and verify within 10–30 seconds (once the Head Unit shuts down) that both the ESP32 OLED and the ELM327 LEDs are completely dark.
 
 ---
 
