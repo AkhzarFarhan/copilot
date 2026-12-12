@@ -146,7 +146,7 @@ flowchart TD
   - Stationary, above learned peak +3°C and still rising → *"Radiator fan may not be running."*
   - Rising at highway speed → *"Pull over safely and switch off."*
   - Spoken mitigation: *"AC off, heater full hot, blower full."*
-- [ ] ~~**2.6 Tactile Control Knob:**~~ **Skipped** — the head unit has physical volume knobs. The firmware support stays in `main.cpp` (pins `D32`, `D33`, `D25`, `D26`, `D13`, `D23`, `RX2`, `TX2` sit idle); the spoken status summary moves to a button in the app.
+- [ ] ~~**2.6 Tactile Control Knob:**~~ **Skipped** — the head unit has physical volume knobs. The knob code has been removed from `main.cpp`, freeing pins `D32`, `D33`, `D25`, `D26`, `D13`, `D23`, `RX2` and `TX2`. The spoken status summary moves to a button in the app, and OLED pages switch with `{"cmd":"oled_page","page":0-2}`.
   - *(Original plan)* EC11 encoder + push switch + 1 button beside the gear lever.
   - ESP32 drives 3–4 NPN transistors with different resistors onto the head unit's steering-wheel-control `KEY1` wire; teach them in the head unit's steering-key learning menu.
   - Rotate = volume, press = mute/pause, double-press = next track, long-press = spoken status summary.

@@ -8,8 +8,7 @@
  *            OBD-corrected road grade (+ mount self-calibration), gear calibration.
  *   Phase 2  OLED (gear / coolant / volts, pixel shift), telemetry + event lines
  *            for the head-unit app, lugging / cold-rev / redline-prediction cues,
- *            learned radiator-fan overheat warning, EC11 knob driving the head
- *            unit's steering-wheel-control (SWC) input, voltage baseline.
+ *            learned radiator-fan overheat warning, voltage baseline.
  *   Phase 3  Engine Doctor: stored + pending DTCs, freeze frame, Mode 06 misfire
  *            counters, fuel-trim fingerprint, thermostat warm-up timing, clear-DTC.
  *   Phase 4  Road-feature detector (breaker / pothole / scrape) for the app's
@@ -44,17 +43,13 @@
  *   cal_mount_stop | cal_gear_start | cal_gear_stop |
  *   ds_list | ds_role {"role":"vent"|"outside"|"cabin","idx":<n from ds_list>} |
  *   set {"key":"<cfg key>","val":<number>} | elm_mac {"mac":"AA:BB:CC:DD:EE:FF"} |
- *   reset_trip
+ *   reset_trip | oled_page {"page":0-2} (0 gauges, 1 trip, 2 diagnostics)
  * ---------------------------------------------------------------------------
  * PIN MAP (ESP32-WROOM DevKit V1 / esp32dev)
  *   21 SDA, 22 SCL ........ I2C: OLED 0x3C, MPU-6050 0x68, INA226 0x40 (optional)
  *   19 ..................... MPU-6050 INT (wired, not required: FIFO is polled)
  *   18 ..................... DS18B20 1-Wire bus, up to 3 probes: AC vent, outside,
  *                            cabin (4.7 kΩ pull-up to 3V3)
- *   32, 33 ................. EC11 encoder A, B (INPUT_PULLUP)
- *   25 ..................... EC11 push switch (to GND)
- *   26 ..................... Extra button (to GND): OLED page / dismiss alert
- *   13, 23, 16, 17 ......... SWC outputs → NPN bases (1 kΩ): VOL+, VOL−, PLAY/MUTE, NEXT
  *   27 ..................... Handbrake switch reader (Circuit 2 NPN, INPUT_PULLUP)
  *    4, 5 .................. CAN TX, RX → SN65HVD230 (only if sniffer enabled)
  * ---------------------------------------------------------------------------
@@ -83,8 +78,6 @@
 // =============================================================================
 static const int PIN_SDA = 21, PIN_SCL = 22;
 static const int PIN_ONEWIRE = 18;
-static const int PIN_ENC_A = 32, PIN_ENC_B = 33, PIN_ENC_SW = 25, PIN_BTN2 = 26;
-static const int PIN_SWC_VOLUP = 13, PIN_SWC_VOLDN = 23, PIN_SWC_PLAY = 16, PIN_SWC_NEXT = 17;
 static const int PIN_HANDBRAKE = 27;
 static const int PIN_CAN_TX = 4, PIN_CAN_RX = 5;
 
@@ -115,8 +108,6 @@ struct Config {
   float redlineRpm = 5700;
   float fanPeakC = 0;           // learned idle sawtooth peak (0 = not learned)
   int axisFwd = 0, axisLeft = 2, axisUp = 4;   // 0:+X 1:-X 2:+Y 3:-Y 4:+Z 5:-Z
-  int knobMode = 0;             // 0 = SWC transistors, 1 = app (K lines) only
-  int encStepsPerDetent = 4;
   int handbrakeEnabled = 0;     // 1 only after Circuit 2 is fitted
   int canSniff = 0;             // 1 only with SN65HVD230 fitted (Phase 6)
   uint8_t dsRole[3][8] = {};    // ROM address per role: 0 vent, 1 outside, 2 cabin
@@ -948,92 +939,8 @@ void pollCan() {
   emitJson(d);
 }
 
-// =============================================================================
-// Knob (EC11) + extra button → SWC transistors or app
-// =============================================================================
-volatile int32_t encCount = 0;
-volatile uint8_t encState = 0;
-void IRAM_ATTR encIsr() {
-  static const int8_t tbl[16] = {0, -1, 1, 0, 1, 0, 0, -1, -1, 0, 0, 1, 0, 1, -1, 0};
-  encState = ((encState << 2) | (digitalRead(PIN_ENC_A) << 1) | digitalRead(PIN_ENC_B)) & 0x0F;
-  encCount += tbl[encState];
-}
-
-enum SwcAct { SWC_VOLUP, SWC_VOLDN, SWC_PLAY, SWC_NEXT };
-const int swcPins[4] = {PIN_SWC_VOLUP, PIN_SWC_VOLDN, PIN_SWC_PLAY, PIN_SWC_NEXT};
-const char* swcNames[4] = {"VOL_UP", "VOL_DOWN", "PLAY_PAUSE", "NEXT"};
-uint8_t swcQueue[16];
-int swcHead = 0, swcTail = 0;
-
-void knobAction(int act) {
-  if (cfg.knobMode == 1) {
-    JsonDocument d;
-    d["k"] = "K"; d["t"] = millis(); d["act"] = swcNames[act];
-    emitJson(d);
-    return;
-  }
-  int next = (swcTail + 1) % 16;
-  if (next != swcHead) { swcQueue[swcTail] = act; swcTail = next; }
-}
-
-void serviceSwc() {
-  // Each press: 150 ms transistor ON, then 150 ms gap (head units sample the ladder slowly)
-  static int active = -1;
-  static bool on = false;
-  static uint32_t t0 = 0;
-  uint32_t now = millis();
-  if (active >= 0) {
-    if (on && now - t0 >= 150) { digitalWrite(swcPins[active], LOW); on = false; t0 = now; }
-    else if (!on && now - t0 >= 150) active = -1;
-    return;
-  }
-  if (swcHead != swcTail) {
-    active = swcQueue[swcHead];
-    swcHead = (swcHead + 1) % 16;
-    digitalWrite(swcPins[active], HIGH);
-    on = true;
-    t0 = now;
-  }
-}
-
 int oledPage = 0;
 uint32_t alertUntil = 0;
-void serviceKnob() {
-  // Rotation
-  int32_t c;
-  noInterrupts(); c = encCount; interrupts();
-  static int32_t lastDetent = 0;
-  int32_t det = c / max(1, cfg.encStepsPerDetent);
-  while (det > lastDetent) { knobAction(SWC_VOLUP); lastDetent++; }
-  while (det < lastDetent) { knobAction(SWC_VOLDN); lastDetent--; }
-
-  // Push switch: single / double / long
-  static bool down = false;
-  static uint32_t tDown = 0, tUp = 0;
-  static int clicks = 0;
-  static bool longDone = false;
-  uint32_t now = millis();
-  bool pressed = digitalRead(PIN_ENC_SW) == LOW;
-  if (pressed && !down && now - tUp > 30) { down = true; tDown = now; longDone = false; }
-  if (pressed && down && !longDone && now - tDown > 800) {
-    longDone = true; clicks = 0;
-    emitEvent("STATUS_REQUEST", 3, "", "", 1000, false);   // app speaks the summary
-  }
-  if (!pressed && down && now - tDown > 30) { down = false; tUp = now; if (!longDone) clicks++; }
-  if (!down && clicks > 0 && now - tUp > 350) {
-    knobAction(clicks >= 2 ? SWC_NEXT : SWC_PLAY);
-    clicks = 0;
-  }
-
-  // Extra button: dismiss alert, else next OLED page
-  static bool b2 = false;
-  bool p2 = digitalRead(PIN_BTN2) == LOW;
-  if (p2 && !b2) {
-    if (now < alertUntil) alertUntil = 0;
-    else oledPage = (oledPage + 1) % 3;
-  }
-  b2 = p2;
-}
 
 // =============================================================================
 // Derived signals: grade, gear, forces (core 1)
@@ -1634,7 +1541,7 @@ void emitConfig() {
   d["axis"][0] = cfg.axisFwd; d["axis"][1] = cfg.axisLeft; d["axis"][2] = cfg.axisUp;
   d["acc_lsb_g"] = 8192; d["gyro_lsb_dps"] = 65.5;
   for (int i = 0; i < 5; i++) { d["bands"][i][0] = cfg.bandLo[i]; d["bands"][i][1] = cfg.bandHi[i]; }
-  d["fan_peak"] = cfg.fanPeakC; d["knob_mode"] = cfg.knobMode; d["hb"] = cfg.handbrakeEnabled;
+  d["fan_peak"] = cfg.fanPeakC; d["hb"] = cfg.handbrakeEnabled;
   d["can"] = cfg.canSniff; d["elm_mac"] = cfg.elmMac; d["elm_name"] = cfg.elmName;
   d["ina"] = inaOk; d["ds"] = dsCount; d["mpu"] = mpuOk; d["oled"] = oledOk;
   d["eng_h"] = ctr.engineSec / 3600.0f; d["idle_h"] = ctr.idleSec / 3600.0f;
@@ -1686,6 +1593,7 @@ void handleCommand(const char* line) {
     strncpy(cfg.elmMac, d["mac"] | "", sizeof(cfg.elmMac) - 1);
     saveConfig();
   } else if (!strcmp(cmd, "reset_trip")) { trip = Trip(); tripClutchKJ = 0; }
+  else if (!strcmp(cmd, "oled_page")) { oledPage = constrain((int)(d["page"] | 0), 0, 2); alertUntil = 0; }
   else if (!strcmp(cmd, "set")) {
     const char* k = d["key"] | "";
     float v = d["val"] | NAN;
@@ -1699,8 +1607,6 @@ void handleCommand(const char* line) {
     else if (!strcmp(k, "axis_fwd")) cfg.axisFwd = (int)v;
     else if (!strcmp(k, "axis_left")) cfg.axisLeft = (int)v;
     else if (!strcmp(k, "axis_up")) cfg.axisUp = (int)v;
-    else if (!strcmp(k, "knob_mode")) cfg.knobMode = (int)v;
-    else if (!strcmp(k, "enc_steps")) cfg.encStepsPerDetent = (int)v;
     else if (!strcmp(k, "handbrake")) cfg.handbrakeEnabled = (int)v;
     else if (!strcmp(k, "can_sniff")) cfg.canSniff = (int)v;      // applies after reboot
     else if (!strcmp(k, "wheel_r")) cfg.wheelRadius = v;
@@ -1736,14 +1642,7 @@ void setup() {
   ctr.lastTripKm = 0;
   saveCounters();
 
-  for (int p : swcPins) { pinMode(p, OUTPUT); digitalWrite(p, LOW); }
-  pinMode(PIN_ENC_A, INPUT_PULLUP);
-  pinMode(PIN_ENC_B, INPUT_PULLUP);
-  pinMode(PIN_ENC_SW, INPUT_PULLUP);
-  pinMode(PIN_BTN2, INPUT_PULLUP);
   pinMode(PIN_HANDBRAKE, INPUT_PULLUP);
-  attachInterrupt(digitalPinToInterrupt(PIN_ENC_A), encIsr, CHANGE);
-  attachInterrupt(digitalPinToInterrupt(PIN_ENC_B), encIsr, CHANGE);
 
   Wire.begin(PIN_SDA, PIN_SCL);
   Wire.setClock(100000);                    // long flat-CAT6 runs
@@ -1792,8 +1691,6 @@ void loop() {
   pollIna();
   pollCan();
   readCommands();
-  serviceKnob();
-  serviceSwc();
 
   // 3. Fresh OBD sample → per-sample logic
   ObdState o = obdSnapshot();
