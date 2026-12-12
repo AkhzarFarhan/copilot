@@ -15,7 +15,7 @@ The single reference for every message the firmware ([`copilot/src/main.cpp`](co
 | Framing | One message per line, terminated by `\n` (the firmware sends `\r\n`; strip both) |
 | Direction | ESP32 → app: all line types below. App → ESP32: JSON commands (section 4). |
 | Clock | Every `t` field is the ESP32's `millis()` (ms since boot). It restarts at 0 on every key-on. |
-| Line length | ≤ 383 characters |
+| Line length | ≤ 767 characters (CONFIG is ~680) |
 
 **Parsing rule:** a line starting with `I,` is an IMU sample (CSV). A line starting with `{` is JSON; its `"k"` field gives the type. Ignore anything else (boot noise from the ESP32 ROM).
 
@@ -151,7 +151,7 @@ The firmware already applies the cooldown listed; the app may add its own deboun
 | `DISCOVERY` | Each ELM327 connect | `elm_ver`, `proto`, `volt`, `pids` (3 hex bitmaps for PIDs 01–20, 21–40, 41–60), `m06` (raw `0600` reply), `m06_misfire` (bool), `maf` (bool), `ms_plain5`, `ms_suffix5` (ms for 5 requests), `suffix` (bool), `multi` (bool) |
 | `DS18B20` | Boot, `ds_list`, `ds_role` | `probes`: `[{idx, rom, c, role}]` (`role` = `vent` / `outside` / `cabin` when assigned) |
 
-**`CONFIG` fields:** `mass`, `ve`, `fuel_cal`, `price`, `latency_ms`, `phi_deg` (mount offset), `axis` (`[fwd,left,up]` codes), `acc_lsb_g` (8192), `gyro_lsb_dps` (65.5), `bands` (5 × `[lo,hi]` rpm per km/h), `fan_peak` (learned °C, 0 = not learned), `hb`, `can`, `elm_mac`, `elm_name`, `speed_cal`, `wheel_r`, `redline`, `buzzer`, `app_alive`, `thr` (object of detector thresholds, section 4), `ina`, `ds` (probe count), `mpu`, `oled`, `eng_h`, `idle_h`, `cold_starts`, `short_trips`, `total_km`, `clutch_kj_life`.
+**`CONFIG` fields:** `mass`, `ve`, `fuel_cal`, `price`, `latency_ms`, `phi_deg` (mount offset), `axis` (`[fwd,left,up]` codes), `acc_lsb_g` (8192), `gyro_lsb_dps` (65.5), `bands` (5 × `[lo,hi]` rpm per km/h), `fan_peak` (learned °C, 0 = not learned), `hb`, `can`, `elm_mac`, `elm_name`, `speed_cal`, `wheel_r`, `redline`, `buzzer`, `app_alive`, `ill` (ILL-dim enabled), `ill_on` (headlight circuit live now), `thr` (object of detector thresholds, section 4), `ina`, `ds` (probe count), `mpu`, `oled`, `eng_h`, `idle_h`, `cold_starts`, `short_trips`, `total_km`, `clutch_kj_life`.
 
 ### 2.6 `S` — summaries
 
@@ -223,6 +223,7 @@ One JSON object per line. Unknown commands are ignored. `set`, `status`, `cal_mo
 | `handbrake` | 0 | 1 once the Circuit 2 reader is fitted and its polarity checked |
 | `can_sniff` | 0 | 1 to enable the CAN sniffer (after reboot) |
 | `buzzer` | 1 | 0 to silence the local buzzer |
+| `ill_dim` | 0 | 1 once the Circuit 2 ILL-wire reader is fitted on D25 (dims OLED when headlights are on) |
 | `road_thr` | 0.18 | g, road-feature spike threshold at standstill |
 | `road_thr_kmh` | 0.004 | g added per km/h |
 | `scrape_thr` | 0.5 | High-frequency energy that marks a scrape |

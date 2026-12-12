@@ -167,7 +167,7 @@ All three I2C devices have different hardware addresses (`0x3C`, `0x68`, `0x29`)
 Never connect a 12V car wire, buzzer, or LED strip directly to an ESP32 pin ($3.3\text{V}$, max $20\text{ mA}$). Use your **NPN** (e.g., `BC547`, `2N2222`, `S8050`) and **PNP** (e.g., `BC557`, `2N3906`, `S8550`) transistors as shown below:
 
 #### Circuit 1: NPN Low-Side Switch (Drives 5V/12V Buzzer or Footwell LED Strip)
-Use this on **`GPIO 26`** (Footwell Welcome LEDs with PWM dimming) and **`GPIO 18`** (Backup Hardware Piezo Buzzer):
+Use this on **`GPIO 26`** for the **5 V active buzzer** (P1 alarms; boot chirp confirms wiring — note `GPIO 18` is the DS18B20 bus, do not use it):
 
 ```text
    +5V or +12V (Accessory Socket)
@@ -186,7 +186,7 @@ ESP32 GPIO 26 ──[ 1kΩ Resistor ]──► Base (B)   [ NPN Transistor: 2N22
 * **How it works:** When `GPIO 26` outputs $3.3\text{V}$ (or PWM), the NPN transistor switches ON and connects the negative lead of the LED strip/buzzer to Ground.
 
 #### Circuit 2: Safe 12V Car Signal Reader (Optional — Reads Door Switch, Reverse Gear Lamp, or Parking Lights)
-If you ever want the ESP32 to detect when you shift into **Reverse** ($+12\text{V}$ on reverse lamp wire) or turn on **Headlights/Parking Lights** ($+12\text{V}$ illumination wire behind the Android stereo) without risking $14.4\text{V}$ spikes reaching the ESP32:
+For the **ILL dimming** reader (headlight illumination wire behind the Android stereo → `GPIO 25`, dims the OLED) and the handbrake reader (`GPIO 27`), without risking $14.4\text{V}$ spikes reaching the ESP32:
 
 ```text
 Car 12V Wire (e.g., Reverse / Illumination Wire behind Head Unit)

@@ -55,6 +55,7 @@
  *                            cabin (4.7 kΩ pull-up to 3V3)
  *   27 ..................... Handbrake switch reader (Circuit 2 NPN, INPUT_PULLUP)
  *   26 ..................... 5 V active buzzer via NPN low-side switch (1 kΩ base)
+ *   25 ..................... ILL-wire reader (Circuit 2 NPN, INPUT_PULLUP); dims OLED
  *    4, 5 .................. CAN TX, RX → SN65HVD230 (only if sniffer enabled)
  * ---------------------------------------------------------------------------
  * Thresholds marked TUNE are starting points: tune them on replayed logs.
@@ -84,6 +85,7 @@ static const int PIN_SDA = 21, PIN_SCL = 22;
 static const int PIN_ONEWIRE = 18;
 static const int PIN_HANDBRAKE = 27;
 static const int PIN_BUZZER = 26;
+static const int PIN_ILL = 25;
 static const int PIN_CAN_TX = 4, PIN_CAN_RX = 5;
 
 static const uint8_t OLED_ADDR = 0x3C, MPU_ADDR = 0x68, INA_ADDR = 0x40;
@@ -123,6 +125,7 @@ struct Config {
   // Applies to distance, fuel economy, grade and force maths — never to gear ratios.
   float speedCal = 1.0f;
   int buzzerEnabled = 1;
+  int illEnabled = 0;           // 1 once the Circuit 2 ILL-wire reader is fitted on D25
   // Detector thresholds (TUNE on replays; change with "set", no reflash needed)
   float roadThrBase = 0.18f;    // g, vertical spike threshold at 0 km/h
   float roadThrPerKmh = 0.004f; // g added per km/h
@@ -145,7 +148,31 @@ void saveConfig() {
 }
 void loadConfig() {
   prefs.begin("cfg", true);
-  if (prefs.getBytesLength("c") == sizeof(cfg)) prefs.getBytes("c", &cfg, sizeof(cfg));
+  size_t n = prefs.getBytesLength("c");
+  if (n > 0) {
+    Config fresh;                       // defaults; a shorter old blob keeps the new tail at defaults
+    size_t got = prefs.getBytes("c", &fresh, min(n, sizeof(fresh)));
+    bool shortBlob = got < sizeof(fresh);
+    if (got == sizeof(fresh) || shortBlob) cfg = fresh;
+    // Range-check fields that may be zero/uninitialised after migration or corruption
+    if (!(cfg.speedCal >= 0.8f && cfg.speedCal <= 1.2f)) cfg.speedCal = 1.0f;
+    if (cfg.buzzerEnabled != 0 && cfg.buzzerEnabled != 1) cfg.buzzerEnabled = 1;
+    if (cfg.illEnabled != 0 && cfg.illEnabled != 1) cfg.illEnabled = 0;
+    if (cfg.massKg < 500 || cfg.massKg > 3000) cfg.massKg = 1050;
+    if (cfg.wheelRadius < 0.2f || cfg.wheelRadius > 0.45f) cfg.wheelRadius = 0.29f;
+    if (cfg.roadThrBase <= 0 || cfg.roadThrBase > 1.0f) cfg.roadThrBase = 0.18f;
+    if (cfg.roadThrPerKmh < 0 || cfg.roadThrPerKmh > 0.05f) cfg.roadThrPerKmh = 0.004f;
+    if (cfg.scrapeThr <= 0) cfg.scrapeThr = 0.5f;
+    if (cfg.rbDropG <= 0 || cfg.rbDropG > 0.5f) cfg.rbDropG = 0.06f;
+    if (cfg.rbHoldMs < 0 || cfg.rbHoldMs > 5000) cfg.rbHoldMs = 150;
+    if (cfg.acDelta <= 0) cfg.acDelta = 4;
+    if (cfg.acVentMax <= 0) cfg.acVentMax = 14;
+    if (cfg.acCabinMin <= 0) cfg.acCabinMin = 27;
+    if (cfg.brakeK1 <= 0) cfg.brakeK1 = 1.9e-4f;
+    if (cfg.brakeK2 < 0) cfg.brakeK2 = 0.004f;
+    if (cfg.elmName[0] == 0) strcpy(cfg.elmName, "OBDII");
+    if (shortBlob) { prefs.end(); saveConfig(); return; }  // persist migrated config
+  }
   prefs.end();
 }
 
@@ -165,7 +192,7 @@ void loadCounters() {
 // =============================================================================
 // Output: every line goes through one queue → written by loop() on core 1
 // =============================================================================
-static const int OUT_LINE_MAX = 384;
+static const int OUT_LINE_MAX = 768;   // CONFIG line alone is ~680 chars
 QueueHandle_t outQ;
 struct Line { char s[OUT_LINE_MAX]; };
 
@@ -223,7 +250,7 @@ int buzzStep = 0, buzzRep = 0;
 uint32_t buzzT0 = 0;
 
 void buzzStart(const BuzzPattern* p) {
-  if (!cfg.buzzerEnabled) return;
+  if (!cfg.buzzerEnabled || buzzCur) return;   // don't restart a pattern still sounding
   buzzCur = p; buzzStep = 0; buzzRep = 0; buzzT0 = millis();
   digitalWrite(PIN_BUZZER, HIGH);
 }
@@ -1539,6 +1566,7 @@ void oledAlert(const char* txt) {
 }
 void drawOled(const ObdState& o) {
   if (!oledOk) return;
+  if (cfg.illEnabled) display.dim(digitalRead(PIN_ILL) == LOW);  // ILL on (headlights) → dim
   static uint32_t last = 0;
   if (millis() - last < 500) return;        // 2 Hz: a full frame costs ~95 ms at 100 kHz I2C
   last = millis();
@@ -1617,6 +1645,7 @@ void emitConfig() {
   d["can"] = cfg.canSniff;
   d["speed_cal"] = cfg.speedCal; d["wheel_r"] = cfg.wheelRadius; d["redline"] = cfg.redlineRpm;
   d["buzzer"] = cfg.buzzerEnabled; d["app_alive"] = appAlive();
+  d["ill"] = cfg.illEnabled; d["ill_on"] = cfg.illEnabled && digitalRead(PIN_ILL) == LOW;
   JsonObject th = d["thr"].to<JsonObject>();
   th["road_thr"] = cfg.roadThrBase; th["road_thr_kmh"] = cfg.roadThrPerKmh; th["scrape_thr"] = cfg.scrapeThr;
   th["rb_drop"] = cfg.rbDropG; th["rb_hold_ms"] = cfg.rbHoldMs;
@@ -1692,6 +1721,7 @@ void handleCommand(const char* line) {
     else if (!strcmp(k, "wheel_r")) cfg.wheelRadius = v;
     else if (!strcmp(k, "speed_cal")) cfg.speedCal = constrain(v, 0.8f, 1.2f);
     else if (!strcmp(k, "buzzer")) cfg.buzzerEnabled = (int)v;
+    else if (!strcmp(k, "ill_dim")) cfg.illEnabled = (int)v;
     else if (!strcmp(k, "road_thr")) cfg.roadThrBase = v;
     else if (!strcmp(k, "road_thr_kmh")) cfg.roadThrPerKmh = v;
     else if (!strcmp(k, "scrape_thr")) cfg.scrapeThr = v;
@@ -1735,6 +1765,7 @@ void setup() {
   saveCounters();
 
   pinMode(PIN_HANDBRAKE, INPUT_PULLUP);
+  pinMode(PIN_ILL, INPUT_PULLUP);       // Circuit 2: ILL high (12 V) → pin pulled LOW
   pinMode(PIN_BUZZER, OUTPUT);
   digitalWrite(PIN_BUZZER, LOW);
 
