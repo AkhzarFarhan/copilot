@@ -41,14 +41,16 @@
  *   {"k":"C",...}                  CAN sniffer summary (Phase 6, optional)
  * Commands from the app (JSON line):  {"cmd":"<name>", ...}
  *   status | read_dtc | clear_dtc (needs "confirm":true) | cal_mount_start |
- *   cal_mount_stop | cal_gear_start | cal_gear_stop | swap_ds |
+ *   cal_mount_stop | cal_gear_start | cal_gear_stop |
+ *   ds_list | ds_role {"role":"vent"|"outside"|"cabin","idx":<n from ds_list>} |
  *   set {"key":"<cfg key>","val":<number>} | elm_mac {"mac":"AA:BB:CC:DD:EE:FF"} |
  *   reset_trip
  * ---------------------------------------------------------------------------
  * PIN MAP (ESP32-WROOM DevKit V1 / esp32dev)
  *   21 SDA, 22 SCL ........ I2C: OLED 0x3C, MPU-6050 0x68, INA226 0x40 (optional)
  *   19 ..................... MPU-6050 INT (wired, not required: FIFO is polled)
- *   18 ..................... DS18B20 1-Wire bus (4.7 kΩ pull-up to 3V3)
+ *   18 ..................... DS18B20 1-Wire bus, up to 3 probes: AC vent, outside,
+ *                            cabin (4.7 kΩ pull-up to 3V3)
  *   32, 33 ................. EC11 encoder A, B (INPUT_PULLUP)
  *   25 ..................... EC11 push switch (to GND)
  *   26 ..................... Extra button (to GND): OLED page / dismiss alert
@@ -117,7 +119,7 @@ struct Config {
   int encStepsPerDetent = 4;
   int handbrakeEnabled = 0;     // 1 only after Circuit 2 is fitted
   int canSniff = 0;             // 1 only with SN65HVD230 fitted (Phase 6)
-  int dsSwap = 0;               // swap DS18B20 roles (vent/outside)
+  uint8_t dsRole[3][8] = {};    // ROM address per role: 0 vent, 1 outside, 2 cabin
   int protoKnown = 0;           // 1 → use ATSP6 directly
   char elmMac[18] = "";         // "" → connect by name
   char elmName[16] = "OBDII";
@@ -833,27 +835,77 @@ void pollIna() {
 
 OneWire oneWire(PIN_ONEWIRE);
 DallasTemperature ds(&oneWire);
+static const int DS_MAX = 4;
+static const char* DS_ROLES[3] = {"vent", "outside", "cabin"};
 int dsCount = 0;
-DeviceAddress dsAddr[2];
-float ventC = NAN, outsideC = NAN;
+DeviceAddress dsAddr[DS_MAX];
+float dsLast[DS_MAX] = {NAN, NAN, NAN, NAN};
+int dsRoleIdx[3] = {-1, -1, -1};      // role → index in dsAddr
+float ventC = NAN, outsideC = NAN, cabinC = NAN;
+
+bool romEmpty(const uint8_t* a) { for (int i = 0; i < 8; i++) if (a[i]) return false; return true; }
+
+// Map saved role addresses to the probes found on the bus. Roles never
+// assigned fall back to bus order (0 vent, 1 outside, 2 cabin).
+void dsResolveRoles() {
+  bool used[DS_MAX] = {false, false, false, false};
+  for (int r = 0; r < 3; r++) {
+    dsRoleIdx[r] = -1;
+    if (romEmpty(cfg.dsRole[r])) continue;
+    for (int i = 0; i < dsCount; i++)
+      if (!memcmp(cfg.dsRole[r], dsAddr[i], 8)) { dsRoleIdx[r] = i; used[i] = true; }
+  }
+  for (int r = 0; r < 3; r++) {
+    if (dsRoleIdx[r] >= 0 || !romEmpty(cfg.dsRole[r])) continue;
+    for (int i = 0; i < dsCount; i++) if (!used[i]) { dsRoleIdx[r] = i; used[i] = true; break; }
+  }
+}
+
+void dsList() {
+  JsonDocument d;
+  d["k"] = "D"; d["type"] = "DS18B20"; d["t"] = millis();
+  JsonArray a = d["probes"].to<JsonArray>();
+  for (int i = 0; i < dsCount; i++) {
+    char rom[17];
+    for (int k = 0; k < 8; k++) sprintf(rom + k * 2, "%02X", dsAddr[i][k]);
+    JsonObject o = a.add<JsonObject>();
+    o["idx"] = i; o["rom"] = rom;
+    if (!isnan(dsLast[i])) o["c"] = roundf(dsLast[i] * 10) / 10;
+    for (int r = 0; r < 3; r++) if (dsRoleIdx[r] == i) o["role"] = DS_ROLES[r];
+  }
+  emitJson(d);
+}
+
 void pollDs(float speedKmh) {
   if (dsCount == 0) return;
   static uint32_t last = 0, fastSince = 0;
   uint32_t now = millis();
   if (now - last < 1000) return;
   last = now;
-  float v[2] = {NAN, NAN};
-  for (int i = 0; i < dsCount && i < 2; i++) {
+  for (int i = 0; i < dsCount; i++) {
     float c = ds.getTempC(dsAddr[i]);
-    if (c > -50 && c < 125 && c != 85.0f) v[i] = c;   // 85.0 = power-on value
+    dsLast[i] = (c > -50 && c < 125 && c != 85.0f) ? c : NAN;   // 85.0 = power-on value
   }
   ds.requestTemperatures();                     // non-blocking; read next second
-  int iv = cfg.dsSwap ? 1 : 0, io = 1 - iv;
-  ventC = v[iv];
+  float v[3];
+  for (int r = 0; r < 3; r++) v[r] = dsRoleIdx[r] >= 0 ? dsLast[dsRoleIdx[r]] : NAN;
+  ventC = v[0];
+  cabinC = v[2];
   // Outside probe heat-soaks in traffic: update only after 60 s above 30 km/h
   if (speedKmh > 30) { if (!fastSince) fastSince = now; } else fastSince = 0;
-  if (dsCount > 1 && !isnan(v[io]) && (isnan(outsideC) || (fastSince && now - fastSince > 60000)))
-    outsideC = v[io];
+  if (!isnan(v[1]) && (isnan(outsideC) || (fastSince && now - fastSince > 60000))) outsideC = v[1];
+
+  // AC health: while the AC is clearly cooling (vent ≥4 °C below cabin) for 5 min,
+  // a healthy Amaze AC delivers well under 14 °C at the centre vent.  TUNE
+  static uint32_t coolingSince = 0, weakSince = 0;
+  bool cooling = !isnan(ventC) && !isnan(cabinC) && ventC < cabinC - 4;
+  if (cooling) { if (!coolingSince) coolingSince = now; } else coolingSince = 0;
+  bool weak = cooling && now - coolingSince > 300000 && ventC > 14 && cabinC > 27;
+  if (weak) { if (!weakSince) weakSince = now; } else weakSince = 0;
+  if (weakSince && now - weakSince > 120000) {
+    JsonDocument x; x["vent_c"] = ventC; x["cabin_c"] = cabinC;
+    emitEvent("AC_WEAK", 3, "AC is not cooling well. Check the refrigerant gas and cabin filter.", "soft_bell", 1800000, true, &x);
+  }
 }
 
 bool handbrakeOn() { return cfg.handbrakeEnabled && digitalRead(PIN_HANDBRAKE) == HIGH; }
@@ -1449,6 +1501,7 @@ void emitTelemetry(const ObdState& o) {
   d["clutch_kj"] = roundf(tripClutchKJ);
   if (!isnan(ventC)) d["vent_c"] = roundf(ventC * 10) / 10;
   if (!isnan(outsideC)) d["amb_c"] = roundf(outsideC * 10) / 10;
+  if (!isnan(cabinC)) d["cabin_c"] = roundf(cabinC * 10) / 10;
   if (inaOk) d["vbat"] = roundf(inaVolt * 100) / 100;
   if (cfg.handbrakeEnabled) d["hb"] = handbrakeOn();
   d["obd_hz"] = roundf(o.fastHz * 10) / 10;
@@ -1553,8 +1606,9 @@ void drawOled(const ObdState& o) {
     if (!isnan(dv.kml)) display.printf("Now %.1f km/L\n", dv.kml); else display.println("Now --");
     display.printf("Clutch %.0f kJ\n", tripClutchKJ);
     display.printf("Brake heat %.0f%%\n", dv.brakeIdx);
-    if (!isnan(ventC)) display.printf("Vent %.1fC ", ventC);
-    if (!isnan(outsideC)) display.printf("Out %.1fC", outsideC);
+    if (!isnan(ventC)) display.printf("Vent%.0f ", ventC);
+    if (!isnan(cabinC)) display.printf("Cab%.0f ", cabinC);
+    if (!isnan(outsideC)) display.printf("Out%.0f", outsideC);
   } else {
     display.setTextSize(1);
     display.setCursor(sx, sy);
@@ -1615,7 +1669,19 @@ void handleCommand(const char* line) {
     }
     saveConfig();
     emitConfig();
-  } else if (!strcmp(cmd, "swap_ds")) { cfg.dsSwap = !cfg.dsSwap; saveConfig(); }
+  } else if (!strcmp(cmd, "ds_list")) dsList();
+  else if (!strcmp(cmd, "ds_role")) {
+    const char* role = d["role"] | "";
+    int idx = d["idx"] | -1;
+    int r = -1;
+    for (int i = 0; i < 3; i++) if (!strcmp(role, DS_ROLES[i])) r = i;
+    if (r < 0 || idx < 0 || idx >= dsCount) return;
+    for (int i = 0; i < 3; i++) if (i != r && !memcmp(cfg.dsRole[i], dsAddr[idx], 8)) memset(cfg.dsRole[i], 0, 8);
+    memcpy(cfg.dsRole[r], dsAddr[idx], 8);
+    saveConfig();
+    dsResolveRoles();
+    dsList();
+  }
   else if (!strcmp(cmd, "elm_mac")) {
     strncpy(cfg.elmMac, d["mac"] | "", sizeof(cfg.elmMac) - 1);
     saveConfig();
@@ -1699,8 +1765,9 @@ void setup() {
 
   ds.begin();
   ds.setWaitForConversion(false);
-  dsCount = min(2, (int)ds.getDeviceCount());
+  dsCount = min(DS_MAX, (int)ds.getDeviceCount());
   for (int i = 0; i < dsCount; i++) ds.getAddress(dsAddr[i], i);
+  dsResolveRoles();
   if (dsCount) ds.requestTemperatures();
 
   if (cfg.canSniff) canStart();
@@ -1710,6 +1777,7 @@ void setup() {
   d["fw"] = "copilot-1.0"; d["boots"] = ctr.boots;
   emitJson(d);
   emitConfig();
+  if (dsCount) dsList();
 
   xTaskCreatePinnedToCore(obdTask, "obd", 12288, nullptr, 2, nullptr, 0);
 }
