@@ -447,7 +447,7 @@ Find a quiet, flat, open stretch of road (morning/late evening) and cruise stead
 | **5th** | $65\text{--}85\text{ km/h}$ | `27 – 31` | `_____ – _____` |
 | **Neutral / Clutch In** | Any speed | $R$ outside all 5 bands (or drops toward idle) | Verified? `[ ]` |
 
-* **Rule for Phase 2+:** Never trust the calculated gear below `10 km/h` (OBD speed is reported in coarse $1\text{ km/h}$ integer steps, making $R$ noisy at crawling speeds). Also log `GPS Speed / OBD Speed` on a steady highway cruise to check tyre calibration.
+* **Rule for Phase 2+:** Never trust the calculated gear below `10 km/h` (OBD speed is reported in coarse $1\text{ km/h}$ integer steps, making $R$ noisy at crawling speeds). Gear bands never need recalibrating for tyre wear (the ratio depends only on gear ratios). Do log `GPS Speed / OBD Speed` on a steady highway cruise: that ratio is `speed_cal`, which corrects distance, fuel economy and force maths (`{"cmd":"set","key":"speed_cal","val":1.03}`).
 
 ---
 

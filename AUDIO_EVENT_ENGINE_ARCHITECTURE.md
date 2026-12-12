@@ -1,5 +1,7 @@
 # Audio Event Engine Architecture & JSON Protocol
 
+> ⚠️ **Message format replaced by [PROTOCOL.md](PROTOCOL.md) — do not build against the JSON examples in this file.** The firmware sends `"k":"E"` / `"k":"T"` lines, not `"type":"EVENT"` / `"type":"TELEMETRY"`. The audio design here (ducking, priorities, debounce, chime-first) still applies.
+
 This document specifies the end-to-end design for the **ESP32 $\rightarrow$ Android Head Unit Audio Event Engine**. It details how real-time sensor events detected by the ESP32 trigger natural voice instructions, spatial warnings, and synthesized chimes through the car's 4 speakers with automatic music ducking.
 
 ---

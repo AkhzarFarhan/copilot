@@ -184,7 +184,7 @@ The smart part is comparing each tyre with **the average of the other three**. W
 ## Part 5 — Verdict on Every Existing Idea
 
 ### Keep (as planned)
-* **Gear indicator from RPM/speed:** the core feature. Only trust it above ~10 km/h (OBD speed is whole km/h, so ratios are noisy when slow), and recalibrate it against head-unit GPS speed every few months as the tyres wear.
+* **Gear indicator from RPM/speed:** the core feature. Only trust it above ~10 km/h (OBD speed is whole km/h, so ratios are noisy when slow), No tyre-wear recalibration is needed for gear detection (RPM ÷ OBD speed depends only on gear ratios); GPS speed corrects true speed and distance instead (`speed_cal`).
 * **Lugging (downshift) warning:** the most useful coaching cue in the plan. Needs the grade fix (Part 1).
 * **Uphill smart hold:** keep; it also depends on the grade fix.
 * **Cold-engine rev guard:** keep.

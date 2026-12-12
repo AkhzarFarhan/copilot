@@ -1,0 +1,250 @@
+# ESP32 ↔ Head Unit Serial Protocol
+
+The single reference for every message the firmware ([`copilot/src/main.cpp`](copilot/src/main.cpp)) sends and accepts. The Android app, the replay tools and future firmware changes must all follow this file.
+
+> Replaces the message format in [AUDIO_EVENT_ENGINE_ARCHITECTURE.md](AUDIO_EVENT_ENGINE_ARCHITECTURE.md) (`"type":"EVENT"` / `"type":"TELEMETRY"`). That document's audio design (ducking, priorities, debounce) still applies; its message format does not.
+
+---
+
+## 1. Transport
+
+| Property | Value |
+| :--- | :--- |
+| Link | USB cable, ESP32 DevKit's USB-UART chip (CP2102 / CH340) |
+| Baud | **921600**, 8N1 |
+| Framing | One message per line, terminated by `\n` (the firmware sends `\r\n`; strip both) |
+| Direction | ESP32 → app: all line types below. App → ESP32: JSON commands (section 4). |
+| Clock | Every `t` field is the ESP32's `millis()` (ms since boot). It restarts at 0 on every key-on. |
+| Line length | ≤ 383 characters |
+
+**Parsing rule:** a line starting with `I,` is an IMU sample (CSV). A line starting with `{` is JSON; its `"k"` field gives the type. Ignore anything else (boot noise from the ESP32 ROM).
+
+**Clock alignment for GPS:** for every received line, compute `offset = android_elapsedRealtime_ms − t` and keep the **smallest** offset seen over the last few seconds (USB delay only ever adds time). Stamp each GPS fix as `t = location.getElapsedRealtimeNanos() / 1e6 − offset`. Reset the offset whenever a `BOOT` line arrives.
+
+---
+
+## 2. Line types (ESP32 → app)
+
+| `k` | Name | Rate | Purpose |
+| :---: | :--- | :--- | :--- |
+| `I` (CSV) | IMU sample | 200 Hz | Raw MPU-6050 data for logging and replay |
+| `O` | OBD reply | When each reply arrives | Fresh engine values only, never repeated |
+| `T` | Telemetry | 5 Hz while the ELM327 is connected | Derived state for the dashboard and pill |
+| `E` | Event | When triggered | Alerts, cues, and detector outputs |
+| `D` | Discovery / config / status | Boot, on change, on request | Capabilities and settings |
+| `S` | Summary | Occasional | Fault codes, freeze frame, misfires, trims, dyno |
+| `C` | CAN sniffer | Every 5 s, only if enabled | Phase 6 experiment |
+
+### 2.1 `I` — IMU sample (CSV)
+
+```
+I,<t>,<ax>,<ay>,<az>,<gx>,<gy>,<gz>
+I,10452,172,-66,8143,8,-23,3
+```
+
+| Field | Unit | Notes |
+| :--- | :--- | :--- |
+| `t` | ms | Synthesised at exact 5 ms spacing from the FIFO |
+| `ax ay az` | raw counts | **±4 g range: 8192 counts = 1 g.** Sensor axes, not car axes. |
+| `gx gy gz` | raw counts | **±500 °/s range: 65.5 counts = 1 °/s.** Sensor axes. |
+
+Car axes come from the `axis` setting in the `CONFIG` line (section 2.5): `[forward, left, up]`, each coded `0:+X 1:−X 2:+Y 3:−Y 4:+Z 5:−Z`. Replays must apply that mapping.
+
+### 2.2 `O` — fresh OBD reply
+
+Only the fields that arrived in that reply are present. Values are rounded to 0.1. **Speed here is raw OBD speed** (not corrected by `speed_cal`).
+
+```json
+{"k":"O","t":10468,"rpm":1840,"spd":38,"thr":19.6,"lod":34.1,"map":48}
+```
+
+| Field | PID | Unit |
+| :--- | :---: | :--- |
+| `rpm` | `0C` | rpm |
+| `spd` | `0D` | km/h (raw, whole numbers) |
+| `thr` | `11` | % throttle |
+| `lod` | `04` | % calculated load |
+| `map` | `0B` | kPa |
+| `ect` | `05` | °C coolant |
+| `iat` | `0F` | °C intake air |
+| `maf` | `10` | g/s (only if supported) |
+| `stft` / `ltft` | `06` / `07` | % short / long-term fuel trim |
+| `baro` | `33` | kPa |
+| `fsys` | `03` | fuel-system status byte (bit `0x04` = decel fuel cut / open loop on load) |
+| `v` | `ATRV` | V, read by the ELM327 at its supply input |
+
+### 2.3 `T` — telemetry (5 Hz)
+
+```json
+{"k":"T","t":10600,"gear":3,"spd":39.9,"grade":1.2,"fx":0.041,"vdot":0.35,"lph":1.84,"kml":21.7,"cut":false,"brake_idx":0,"trip_km":4.12,"trip_l":0.231,"trip_rs":24,"clutch_kj":18,"obd_hz":7.4,"bt":true}
+```
+
+| Field | Unit | Notes |
+| :--- | :--- | :--- |
+| `gear` | — | `1`–`5`; `-1` = neutral / clutch in; `0` = unknown (below 10 km/h or between bands) |
+| `rec_gear`, `shift` | — | Present only when coaching: `shift` = `"UP"` (eco, visual only) or `"DOWN"` (lugging) |
+| `spd` | km/h | **Corrected** speed = raw × `speed_cal` |
+| `grade` | ° | Road grade, OBD-corrected and mount-compensated; + = uphill |
+| `fx` | g | Forward specific force, low-passed and delayed to match OBD timing |
+| `vdot` | m/s² | Acceleration from corrected speed (2 s least-squares slope) |
+| `lph` | L/h | Instant fuel flow (0 during fuel cut) |
+| `kml` | km/L | Instant economy; absent when stopped or at very low flow |
+| `cut` | bool | Decel fuel cut active |
+| `brake_idx` | 0–100 | Brake heat index (60 = use lower gear, 80 = pull over) |
+| `trip_km`, `trip_l`, `trip_rs` | km, L, ₹ | Since key-on or `reset_trip`, using corrected speed and `price` |
+| `clutch_kj` | kJ | Clutch slip heat this trip |
+| `vent_c`, `amb_c`, `cabin_c` | °C | DS18B20 probes, present only if fitted and assigned |
+| `vbat` | V | INA226 battery voltage, present only if fitted |
+| `hb` | bool | Handbrake engaged, present only if `handbrake` is enabled |
+| `obd_hz` | Hz | Measured fast-lane rate |
+| `bt` | bool | ELM327 connected |
+
+### 2.4 `E` — events
+
+Common fields:
+
+| Field | Notes |
+| :--- | :--- |
+| `t` | ms |
+| `event` | Event ID (table below) |
+| `prio` | `1` critical safety, `2` driving, `3` advisory |
+| `msg` | Text to speak / show (absent for silent events) |
+| `chime` | Sound name (absent if none) |
+| `audio` | Present and `false` only for log-only events: the app must **not** play anything |
+| other | Event-specific fields below |
+
+The firmware already applies the cooldown listed; the app may add its own debounce. **P1 events also sound the ESP32's local buzzer unless a `heartbeat` arrived within the last 10 s** (section 4).
+
+| Event | Prio | Chime | Cooldown | Extra fields | Trigger |
+| :--- | :---: | :--- | :---: | :--- | :--- |
+| `HILL_ROLLBACK` | 1 | `radar_beep` | 5 s | — | Stopped on > 3° incline, forward force drops (rolling back) |
+| `HANDBRAKE_DRIVING` | 1 | `alert_urgent` | 5 s | — | Handbrake on above 3 km/h for 1 s |
+| `COOLANT_OVERHEAT` | 1 | `alert_urgent` | 60 s | — | Coolant ≥ 103 °C |
+| `FAN_NOT_RUNNING` | 1 | `alert_urgent` | 120 s | — | Stationary, above learned fan peak + 3 °C and rising |
+| `OVERHEAT_HIGHWAY` | 1 | `alert_urgent` | 120 s | — | Above 60 km/h, above learned peak + 3 °C and rising |
+| `BRAKE_HOT_80` | 1 | `alert_urgent` | 120 s | — | Brake heat index ≥ 80 |
+| `BRAKE_HOT_60` | 2 | `double_marimba` | 180 s | — | Brake heat index ≥ 60 |
+| `USE_LOWER_GEAR` | 2 | `double_marimba` | 120 s | — | Long descent, closed throttle, repeated braking, neutral or 4th/5th |
+| `LUG_DOWNSHIFT` | 2 | `double_marimba` | 30 s | `gear`, `rec_gear` | Gear ≥ 3, < 1,450 rpm under load for 1.2 s |
+| `COLD_ENGINE_REV` | 2 | `gentle` | 60 s | — | Coolant < 50 °C and > 2,600 rpm |
+| `REDLINE_BEEP` | 2 | `redline_beep` | 3 s | — | Throttle > 65% and predicted rpm ≥ `redline` (no `msg`: beep only) |
+| `CHARGING_LOW` | 2 | `soft_bell` | 10 min | — | Engine running, < 12.2 V for 60 s |
+| `CHARGING_HIGH` | 2 | `soft_bell` | 10 min | — | > 15.0 V for 5 s |
+| `DTC_PENDING` | 3 | `soft_bell` | — | `codes` (array) | Pending codes found at connect |
+| `DTC_CLEARED` | 3 | — | — | — | After `clear_dtc` (msg says success or failure) |
+| `CLUTCH_WORN` | 3 | `soft_bell` | 10 min | `gear`, `ratio` | Ratio creeping 3–15% above its band at full throttle |
+| `AC_WEAK` | 3 | `soft_bell` | 30 min | `vent_c`, `cabin_c` | AC cooling for 5 min but vent above `ac_vent_max` with cabin above `ac_cabin_min` |
+| `BATTERY_WEAK` | 3 | `soft_bell` | — | `vmin`, `ms` | INA226 crank dip below 9.5 V |
+| `BREAK_REMINDER` | 3 | `soft_bell` | every 30 min | — | 2 h driving without a 15-min stop |
+| `CRANK` | 3 | — | — | `vmin` (V), `ms` | Every captured engine start (INA226). **`audio:false`** |
+| `ROAD` | 3 | — | — | `type`, `t_hit`, `peak_g`, `spd`, `roll_dps`, `scrape` | Road feature for the app's GPS map. `type` = `BREAKER` / `POTHOLE` / `BUMP`; geotag with `t_hit`. **`audio:false`** |
+| `CLUTCH_SLIP` | 3 | — | — | `kj`, `gear`, `trip_kj` | One clutch engagement's slip heat. **`audio:false`** |
+| `WARMUP` | 3 | — | — | `sec`, `amb_c` | Cold start reached 80 °C. **`audio:false`** |
+
+### 2.5 `D` — discovery, config and status
+
+| `type` | When | Fields |
+| :--- | :--- | :--- |
+| *(none; has `elm`)* | ELM327 state change | `elm`: `connecting`, `connected`, `connect_failed`, `ecu_no_reply`, `lost` |
+| `BOOT` | Every boot | `fw` (version), `boots` (count) |
+| `CONFIG` | Boot, `status`, after any setting change or calibration | See below |
+| `DISCOVERY` | Each ELM327 connect | `elm_ver`, `proto`, `volt`, `pids` (3 hex bitmaps for PIDs 01–20, 21–40, 41–60), `m06` (raw `0600` reply), `m06_misfire` (bool), `maf` (bool), `ms_plain5`, `ms_suffix5` (ms for 5 requests), `suffix` (bool), `multi` (bool) |
+| `DS18B20` | Boot, `ds_list`, `ds_role` | `probes`: `[{idx, rom, c, role}]` (`role` = `vent` / `outside` / `cabin` when assigned) |
+
+**`CONFIG` fields:** `mass`, `ve`, `fuel_cal`, `price`, `latency_ms`, `phi_deg` (mount offset), `axis` (`[fwd,left,up]` codes), `acc_lsb_g` (8192), `gyro_lsb_dps` (65.5), `bands` (5 × `[lo,hi]` rpm per km/h), `fan_peak` (learned °C, 0 = not learned), `hb`, `can`, `elm_mac`, `elm_name`, `speed_cal`, `wheel_r`, `redline`, `buzzer`, `app_alive`, `thr` (object of detector thresholds, section 4), `ina`, `ds` (probe count), `mpu`, `oled`, `eng_h`, `idle_h`, `cold_starts`, `short_trips`, `total_km`, `clutch_kj_life`.
+
+### 2.6 `S` — summaries
+
+| `type` | When | Fields |
+| :--- | :--- | :--- |
+| `DTC` | Each connect, `read_dtc` | `stored` (array of codes, e.g. `"P0302"`), `pending` (array), `ok` (bool: both reads succeeded) |
+| `FREEZE_FRAME` | When codes exist, and before any clear | `dtc` (code that froze it) + any of `lod ect stft ltft map rpm spd thr` |
+| `MISFIRE` | Each connect, only if Mode 06 misfire is supported | `cyl`: `[{n, ewma, cur}]` — per cylinder, `ewma` = average of last 10 drives, `cur` = current/last drive |
+| `TRIM` | Every 5 min once ≥ 10 samples | `idle`, `idle_n`, `cruise`, `cruise_n` (STFT + LTFT %, warm engine) |
+| `DYNO` | After a full-throttle run in 2nd/3rd | `gear`, `cf` (air correction), `kw_by_500rpm_from_2500` (8 values: 2,500–6,000 rpm bins, 0 = no data) |
+
+### 2.7 `C` — CAN sniffer (optional)
+
+Only with `can_sniff` = 1 and an SN65HVD230 fitted. Up to 12 IDs per line.
+
+```json
+{"k":"C","t":30000,"ids":[[344,50,"0000120A00000000"],[380,100,"..."]]}
+```
+
+Each entry: `[id, frames per second, last data as hex]`.
+
+---
+
+## 3. Speed: raw vs corrected
+
+| Uses **raw** OBD speed | Uses **corrected** speed (raw × `speed_cal`) |
+| :--- | :--- |
+| Gear detection and gear calibration (RPM ÷ speed depends only on gear ratios, never on tyre size) | Trip km, L, ₹, km/L |
+| Clutch slip speed (gearbox side) | `vdot`, road grade and mount calibration |
+| `spd` in `O` lines | Clutch / ghat / dyno force and power maths |
+| | Road-feature and rollback detectors, DS18B20 outside-probe gating, `spd` in `T` lines |
+
+Set `speed_cal` from GPS on a steady, straight cruise: `speed_cal = GPS speed ÷ OBD speed`.
+
+---
+
+## 4. Commands (app → ESP32)
+
+One JSON object per line. Unknown commands are ignored. `set`, `status`, `cal_mount_stop` and `cal_gear_stop` reply with a `CONFIG` line; `ds_list` and `ds_role` reply with a `DS18B20` line.
+
+| Command | Fields | Effect |
+| :--- | :--- | :--- |
+| `heartbeat` | — | Marks the app alive. Send every ~3 s. While fresh (< 10 s), P1 alarms are **not** buzzed locally; the app plays them. |
+| `status` | — | Replies with `CONFIG` |
+| `read_dtc` | — | Re-reads codes, freeze frame and misfires (`S` lines) |
+| `clear_dtc` | `"confirm":true` | Saves the freeze frame, clears codes, then re-reads. Ignored without `confirm`. |
+| `cal_mount_start` / `cal_mount_stop` | — | Mount-angle calibration over an out-and-back drive (needs ≥ 0.5 km) |
+| `cal_gear_start` / `cal_gear_stop` | — | Gear-band calibration (≥ 10 samples per gear; others keep defaults) |
+| `ds_list` | — | Replies with the `DS18B20` line |
+| `ds_role` | `role` (`vent`/`outside`/`cabin`), `idx` | Assigns a probe to a role, saved by ROM address |
+| `elm_mac` | `mac` (`"AA:BB:CC:DD:EE:FF"`) | Connect to this ELM327 by address (empty = by name `OBDII`) |
+| `reset_trip` | — | Zeroes trip km, fuel, cost and clutch heat |
+| `oled_page` | `page` (0 gauges, 1 trip, 2 diagnostics) | Switches the OLED page and dismisses any alert |
+| `set` | `key`, `val` (number) | Changes a saved setting (table below) |
+
+**`set` keys** (all saved to flash):
+
+| Key | Default | Meaning |
+| :--- | :---: | :--- |
+| `mass` | 1050 | kg, car + people |
+| `ve` | 0.80 | Volumetric efficiency (speed-density fuel) |
+| `fuel_cal` | 1.00 | Fuel correction from fill-ups: actual litres ÷ estimated litres |
+| `price` | 105 | ₹ per litre |
+| `speed_cal` | 1.00 | GPS ÷ OBD speed (clamped 0.8–1.2) |
+| `wheel_r` | 0.29 | Wheel radius, m |
+| `latency_ms` | 200 | IMU delay to align with OBD |
+| `redline` | 5700 | rpm for `REDLINE_BEEP` |
+| `axis_fwd`, `axis_left`, `axis_up` | 0, 2, 4 | MPU-6050 mounting (codes in 2.1) |
+| `handbrake` | 0 | 1 once the Circuit 2 reader is fitted and its polarity checked |
+| `can_sniff` | 0 | 1 to enable the CAN sniffer (after reboot) |
+| `buzzer` | 1 | 0 to silence the local buzzer |
+| `road_thr` | 0.18 | g, road-feature spike threshold at standstill |
+| `road_thr_kmh` | 0.004 | g added per km/h |
+| `scrape_thr` | 0.5 | High-frequency energy that marks a scrape |
+| `rb_drop` | 0.06 | g, rollback force drop |
+| `rb_hold_ms` | 150 | ms the drop must last |
+| `ac_delta` | 4 | °C vent below cabin = AC cooling |
+| `ac_vent_max` | 14 | °C, weak AC above this vent temperature … |
+| `ac_cabin_min` | 27 | °C … while the cabin is above this |
+| `brake_k1` | 0.00019 | Brake heat model input gain |
+| `brake_k2` | 0.004 | Brake heat model cooling rate |
+
+---
+
+## 5. Local buzzer (GPIO 26)
+
+5 V active buzzer through an NPN low-side switch. A 60 ms chirp at boot confirms the wiring. Only P1 events sound it, and only while no `heartbeat` has arrived in the last 10 s:
+
+| Event | Pattern |
+| :--- | :--- |
+| `HILL_ROLLBACK` | Rapid pips (100 ms on/off × 8) |
+| `COOLANT_OVERHEAT`, `FAN_NOT_RUNNING`, `OVERHEAT_HIGHWAY` | Long tones (800 ms on, 400 ms off × 3) |
+| `HANDBRAKE_DRIVING` | Double beeps × 3 |
+| `BRAKE_HOT_80` | Triple beeps × 2 |
+
+A pattern can stretch by up to ~0.1 s while the OLED redraws; the alarm still sounds.

@@ -30,6 +30,7 @@ This plan follows the conclusions of [**IDEA_REVIEW_AND_SHORTLIST.md**](IDEA_REV
 | **Data-Capable USB Cable** | ~₹100 | ESP32 to head unit (many cheap cables are charge-only). |
 | **Thin 3M VHB Tape** | ~₹80 | Rigid MPU-6050 mount (foam tape shifts in heat). |
 | **Small Plastic Project Box** | ~₹60 | ESP32 enclosure behind the glovebox. |
+| **5V Active Buzzer** (+ an NPN and 1 kΩ in hand) | ~₹20 | Local beep for critical (P1) alarms on `D26` — works before the app exists and if it crashes. Must be *active* (beeps on DC), not passive. |
 
 ### Group 3: Later — once Phases 1–2 work in the car
 | Item | Approx. Cost | Used for |
@@ -117,7 +118,7 @@ flowchart TD
   - Keep $m \cdot f_x$ available as a signal: it is the net non-gravity force on the car, reused by Phase 4.
 - [ ] **1.6 Gear Calibration:**
   - Log $R = \frac{\text{RPM}}{\text{Speed}}$ across all 5 gears (expected bands: 1st 125–145, 2nd 68–78, 3rd 45–52, 4th 34–39, 5th 27–31).
-  - Trust the gear only above ~10 km/h (OBD speed is whole km/h); recalibrate against GPS speed every few months as tyres wear.
+  - Trust the gear only above ~10 km/h (OBD speed is whole km/h). Gear bands never need recalibrating for tyre wear: RPM ÷ OBD speed depends only on the gear ratios. Tyre wear changes *true* speed and distance instead, which `speed_cal` corrects (GPS ÷ OBD speed on a steady cruise; see [PROTOCOL.md](PROTOCOL.md) §3).
 
 ---
 
@@ -154,6 +155,11 @@ flowchart TD
   - Raise volume with speed; treat any manual change as a new offset so it never fights the driver.
 - [ ] **2.8 Battery Voltage Baseline:**
   - Log a week of normal charging voltage before setting alarms: Hondas of this era can lower alternator voltage to save fuel, so 12.6–13.2V while cruising may be normal.
+- [ ] **2.9 Local P1 Buzzer (firmware done):**
+  - 5V active buzzer from `VIN` through an NPN on `D26` (Circuit 1, 1 kΩ base). A 60 ms chirp at boot confirms the wiring.
+  - Beeps only for P1 events, with a distinct pattern each (rollback pips, overheat long tones, handbrake double, brake-heat triple). P2/P3 never beep.
+  - Silent while the app sends `{"cmd":"heartbeat"}` every ~3 s, so alarms aren't doubled; takes over again if heartbeats stop for 10 s.
+- [ ] **2.10 Message Format:** build the app strictly against [**PROTOCOL.md**](PROTOCOL.md).
 
 ---
 
@@ -193,7 +199,7 @@ flowchart TD
   - Clutch torque from tyre force $m f_x + F_{\text{roll}} + F_{\text{drag}}$ × wheel radius ÷ overall ratio.
   - Report kJ per km, per-trip totals and the geotagged places that heat the clutch most.
   - Worn-clutch check: ratio creeping 3–5% above its band at full throttle in a locked gear.
-  - *Optional:* SS49E linear Hall + magnet on the pedal arm for clutch-riding alerts and clean neutral detection.
+  - *Optional:* SS49E linear Hall + magnet on the pedal arm for clutch-riding alerts and clean neutral detection. **No firmware yet**; the clutch meter works without it.
 - [ ] **4.3 Ghat Descent Coach:**
   - **v1:** grade below −4% for 30+ s + throttle 0 + frequent braking + neutral or 4th/5th → *"Use 3rd gear."*
   - **v2:** brake power from $-m f_x$ minus drag, rolling and estimated engine braking → thermal model → brake heat index (60% lower gear, 80% pull over). Calibrate once with an IR thermometer.
@@ -226,7 +232,7 @@ flowchart TD
   - Outside probe updated only above ~30 km/h. Assign probe roles once with `{"cmd":"ds_list"}` and `{"cmd":"ds_role","role":"cabin","idx":2}`.
 - [ ] **5.7 Fatigue Reminder:** suggest a break after ~2 hours of continuous driving or any driving between 1 and 5 AM.
 - [ ] **5.8 Virtual Dyno Trend:** log wheel power during natural full-throttle moments in 2nd/3rd; flag an 8–10% drop over months.
-- [ ] **5.9 Home Gate on Arrival (433 MHz, optional):** only if the gate remote is fixed-code; trigger from a head-unit GPS geofence.
+- [ ] ~~**5.9 Home Gate on Arrival (433 MHz):**~~ **Skipped, no firmware.** Only worth revisiting if the gate remote is fixed-code.
 
 ---
 
