@@ -1,66 +1,65 @@
 /*
- * Honda Amaze (2013 1.2L i-VTEC, L12B3) Smart Co-Pilot — full ESP32 firmware
- * ===========================================================================
- * Covers every ESP32-side task in MASTER_PLAN.md, Phases 0–6:
- *
- *   Phase 1  ELM327 Bluetooth link, ECU discovery, two-lane OBD scheduler with
- *            response-count + multi-PID auto-detect, 200 Hz IMU FIFO logger,
- *            OBD-corrected road grade (+ mount self-calibration), gear calibration.
- *   Phase 2  OLED (gear / coolant / volts, pixel shift), telemetry + event lines
- *            for the head-unit app, lugging / cold-rev / redline-prediction cues,
- *            learned radiator-fan overheat warning, voltage baseline, local
- *            buzzer for P1 alarms (silent while the app sends heartbeats).
- *   Phase 3  Engine Doctor: stored + pending DTCs, freeze frame, Mode 06 misfire
- *            counters, fuel-trim fingerprint, thermostat warm-up timing, clear-DTC.
- *   Phase 4  Road-feature detector (breaker / pothole / scrape) for the app's
- *            GPS memory, clutch heat meter + worn-clutch check, ghat descent coach
- *            with brake-heat model, hill rollback alarm.
- *   Phase 5  Fuel flow (MAF or speed-density) + fuel-cut + trip cost, service
- *            counters, fatigue reminder, virtual dyno, DS18B20 vent/outside temps,
- *            handbrake-on alarm, optional INA226 cranking monitor.
- *   Phase 6  Optional listen-only CAN sniffer (TWAI) — off by default.
- *
- * What is NOT on the ESP32 (it lives in the Android head-unit app): GPS, the
- * speed-breaker map/clustering/warnings, BLE TPMS, BLE battery monitor, audio
- * (chimes, TTS, ducking, debounce), 7-day trend storage, speed-sensitive volume.
- *
- * Optional hardware is auto-detected (INA226, DS18B20) or switched on with the
- * "set" command (handbrake input, CAN sniffer), so the same build runs with only
- * the core parts fitted (ESP32 + ELM327 + OLED + MPU-6050).
- *
- * ---------------------------------------------------------------------------
- * SERIAL PROTOCOL (USB, 921600 baud, one line per message)
- *   I,t,ax,ay,az,gx,gy,gz          IMU, 200 Hz, raw sensor counts (±4 g = 8192/g,
- *                                  ±500 dps = 65.5/dps), sensor axes (see "D" cfg)
- *   {"k":"O",...}                  fresh OBD reply (only when it arrives)
- *   {"k":"T",...}                  derived state, 5 Hz (gear, grade, fuel, ...)
- *   {"k":"E","event":...,"prio":1-3,"msg":...,"chime":...}  event / audio cue
- *                                  ("audio":false = log/app logic only)
- *   {"k":"D",...}                  discovery, config and status
- *   {"k":"S",...}                  summaries (trip, trims, DTCs, Mode 06, dyno)
- *   {"k":"C",...}                  CAN sniffer summary (Phase 6, optional)
- * Commands from the app (JSON line):  {"cmd":"<name>", ...}
- *   status | read_dtc | clear_dtc (needs "confirm":true) | cal_mount_start |
- *   cal_mount_stop | cal_gear_start | cal_gear_stop |
- *   ds_list | ds_role {"role":"vent"|"outside"|"cabin","idx":<n from ds_list>} |
- *   set {"key":"<cfg key>","val":<number>} | elm_mac {"mac":"AA:BB:CC:DD:EE:FF"} |
- *   reset_trip | oled_page {"page":0-2} (0 gauges, 1 trip, 2 diagnostics) |
- *   heartbeat (app sends every ~3 s; buzzer stays silent while it arrives)
- * Full field-by-field reference: PROTOCOL.md in the repository root.
- * ---------------------------------------------------------------------------
- * PIN MAP (ESP32-WROOM DevKit V1 / esp32dev)
- *   21 SDA, 22 SCL ........ I2C: OLED 0x3C, MPU-6050 0x68, INA226 0x40 (optional)
- *   19 ..................... MPU-6050 INT (wired, not required: FIFO is polled)
- *   18 ..................... DS18B20 1-Wire bus, up to 3 probes: AC vent, outside,
- *                            cabin (4.7 kΩ pull-up to 3V3)
- *   27 ..................... Handbrake switch reader (Circuit 2 NPN, INPUT_PULLUP)
- *   26 ..................... 5 V active buzzer via NPN low-side switch (1 kΩ base)
- *   25 ..................... ILL-wire reader (Circuit 2 NPN, INPUT_PULLUP); dims OLED
- *    4, 5 .................. CAN TX, RX → SN65HVD230 (only if sniffer enabled)
- * ---------------------------------------------------------------------------
- * Thresholds marked TUNE are starting points: tune them on replayed logs.
- */
-
+* Honda Amaze (2013 1.2L i-VTEC, L12B3) Smart Co-Pilot — full ESP32 firmware
+* ===========================================================================
+* Covers every ESP32-side task in MASTER_PLAN.md, Phases 0–6:
+*
+*   Phase 1  ELM327 Bluetooth link, ECU discovery, two-lane OBD scheduler with
+*            response-count + multi-PID auto-detect, 200 Hz IMU FIFO logger,
+*            OBD-corrected road grade (+ mount self-calibration), gear calibration.
+*   Phase 2  OLED (gear / coolant / volts, pixel shift), telemetry + event lines
+*            for the head-unit app, lugging / cold-rev / redline-prediction cues,
+*            learned radiator-fan overheat warning, voltage baseline, local
+*            buzzer for P1 alarms (silent while the app sends heartbeats).
+*   Phase 3  Engine Doctor: stored + pending DTCs, freeze frame, Mode 06 misfire
+*            counters, fuel-trim fingerprint, thermostat warm-up timing, clear-DTC.
+*   Phase 4  Road-feature detector (breaker / pothole / scrape) for the app's
+*            GPS memory, clutch heat meter + worn-clutch check, ghat descent coach
+*            with brake-heat model, hill rollback alarm.
+*   Phase 5  Fuel flow (MAF or speed-density) + fuel-cut + trip cost, service
+*            counters, fatigue reminder, virtual dyno, DS18B20 vent/outside temps,
+*            handbrake-on alarm, optional INA226 cranking monitor.
+*   Phase 6  Optional listen-only CAN sniffer (TWAI) — off by default.
+*
+* What is NOT on the ESP32 (it lives in the Android head-unit app): GPS, the
+* speed-breaker map/clustering/warnings, BLE TPMS, BLE battery monitor, audio
+* (chimes, TTS, ducking, debounce), 7-day trend storage, speed-sensitive volume.
+*
+* Optional hardware is auto-detected (INA226, DS18B20) or switched on with the
+* "set" command (handbrake input, CAN sniffer), so the same build runs with only
+* the core parts fitted (ESP32 + ELM327 + OLED + MPU-6050).
+*
+* ---------------------------------------------------------------------------
+* SERIAL PROTOCOL (USB, 921600 baud, one line per message)
+*   I,t,ax,ay,az,gx,gy,gz          IMU, 200 Hz, raw sensor counts (±4 g = 8192/g,
+*                                  ±500 dps = 65.5/dps), sensor axes (see "D" cfg)
+*   {"k":"O",...}                  fresh OBD reply (only when it arrives)
+*   {"k":"T",...}                  derived state, 5 Hz (gear, grade, fuel, ...)
+*   {"k":"E","event":...,"prio":1-3,"msg":...,"chime":...}  event / audio cue
+*                                  ("audio":false = log/app logic only)
+*   {"k":"D",...}                  discovery, config and status
+*   {"k":"S",...}                  summaries (trip, trims, DTCs, Mode 06, dyno)
+*   {"k":"C",...}                  CAN sniffer summary (Phase 6, optional)
+* Commands from the app (JSON line):  {"cmd":"<name>", ...}
+*   status | read_dtc | clear_dtc (needs "confirm":true) | cal_mount_start |
+*   cal_mount_stop | cal_gear_start | cal_gear_stop |
+*   ds_list | ds_role {"role":"vent"|"outside"|"cabin","idx":<n from ds_list>} |
+*   set {"key":"<cfg key>","val":<number>} | elm_mac {"mac":"AA:BB:CC:DD:EE:FF"} |
+*   reset_trip | oled_page {"page":0-2} (0 gauges, 1 trip, 2 diagnostics) |
+*   heartbeat (app sends every ~3 s; buzzer stays silent while it arrives)
+* Full field-by-field reference: PROTOCOL.md in the repository root.
+* ---------------------------------------------------------------------------
+* PIN MAP (ESP32-WROOM DevKit V1 / esp32dev)
+*   21 SDA, 22 SCL ........ I2C: OLED 0x3C, MPU-6050 0x68, INA226 0x40 (optional)
+*   19 ..................... MPU-6050 INT (wired, not required: FIFO is polled)
+*   18 ..................... DS18B20 1-Wire bus, up to 3 probes: AC vent, outside,
+*                            cabin (4.7 kΩ pull-up to 3V3)
+*   27 ..................... Handbrake switch reader (Circuit 2 NPN, INPUT_PULLUP)
+*   26 ..................... 5 V active buzzer via NPN low-side switch (1 kΩ base)
+*   25 ..................... ILL-wire reader (Circuit 2 NPN, INPUT_PULLUP); dims OLED
+*    4, 5 .................. CAN TX, RX → SN65HVD230 (only if sniffer enabled)
+* ---------------------------------------------------------------------------
+* Thresholds marked TUNE are starting points: tune them on replayed logs.
+*/
 #include <Arduino.h>
 #include <Wire.h>
 #include <Preferences.h>
@@ -73,11 +72,9 @@
 #include <driver/twai.h>
 #include <math.h>
 #include <algorithm>
-
 #if !defined(CONFIG_BT_ENABLED) || !defined(CONFIG_BLUEDROID_ENABLED)
 #error "Bluetooth Classic is not enabled for this board"
 #endif
-
 // =============================================================================
 // Pins & constants
 // =============================================================================
@@ -99,7 +96,8 @@ static const float AFR_STOICH = 14.7f;
 // =============================================================================
 // Persistent configuration (NVS). Change at runtime: {"cmd":"set","key":..,"val":..}
 // =============================================================================
-struct Config {
+struct Config
+{
   float massKg = 1050;          // car + driver; app updates with passengers
   float cdA = 0.70f;            // drag area m²
   float crr = 0.012f;           // rolling resistance coefficient
@@ -141,15 +139,19 @@ struct Config {
 Config cfg;
 Preferences prefs;
 
-void saveConfig() {
+void saveConfig()
+{
   prefs.begin("cfg", false);
   prefs.putBytes("c", &cfg, sizeof(cfg));
   prefs.end();
 }
-void loadConfig() {
+
+void loadConfig()
+{
   prefs.begin("cfg", true);
   size_t n = prefs.getBytesLength("c");
-  if (n > 0) {
+  if (n > 0)
+  {
     Config fresh;                       // defaults; a shorter old blob keeps the new tail at defaults
     size_t got = prefs.getBytes("c", &fresh, min(n, sizeof(fresh)));
     bool shortBlob = got < sizeof(fresh);
@@ -171,19 +173,29 @@ void loadConfig() {
     if (cfg.brakeK1 <= 0) cfg.brakeK1 = 1.9e-4f;
     if (cfg.brakeK2 < 0) cfg.brakeK2 = 0.004f;
     if (cfg.elmName[0] == 0) strcpy(cfg.elmName, "OBDII");
-    if (shortBlob) { prefs.end(); saveConfig(); return; }  // persist migrated config
+    if (shortBlob)
+    {
+      prefs.end(); saveConfig(); return;
+    } // persist migrated config
   }
+
   prefs.end();
 }
 
 // Lifetime / service counters (NVS, saved every 60 s)
-struct Counters {
+struct Counters
+{
   uint32_t engineSec = 0, idleSec = 0, coldStarts = 0, shortTrips = 0, boots = 0;
   float lastTripKm = 0, totalKm = 0, clutchKJ = 0;
 };
 Counters ctr;
-void saveCounters() { prefs.begin("ctr", false); prefs.putBytes("c", &ctr, sizeof(ctr)); prefs.end(); }
-void loadCounters() {
+void saveCounters()
+{
+  prefs.begin("ctr", false); prefs.putBytes("c", &ctr, sizeof(ctr)); prefs.end();
+}
+
+void loadCounters()
+{
   prefs.begin("ctr", true);
   if (prefs.getBytesLength("c") == sizeof(ctr)) prefs.getBytes("c", &ctr, sizeof(ctr));
   prefs.end();
@@ -194,32 +206,44 @@ void loadCounters() {
 // =============================================================================
 static const int OUT_LINE_MAX = 768;   // CONFIG line alone is ~680 chars
 QueueHandle_t outQ;
-struct Line { char s[OUT_LINE_MAX]; };
+struct Line
+{
+  char s[OUT_LINE_MAX];
+};
 
-void emitLine(const char* s) {
+void emitLine(const char* s)
+{
   Line l;
   strncpy(l.s, s, OUT_LINE_MAX - 1);
   l.s[OUT_LINE_MAX - 1] = 0;
   xQueueSend(outQ, &l, 0);       // drop if full rather than block a task
 }
-void emitJson(JsonDocument& d) {
+
+void emitJson(JsonDocument& d)
+{
   char buf[OUT_LINE_MAX];
   size_t n = serializeJson(d, buf, sizeof(buf));
   if (n > 0 && n < sizeof(buf)) emitLine(buf);
 }
 
 // Event cooldowns (ESP-side; the app has its own debounce too)
-struct Cool { const char* id; uint32_t last; };
+struct Cool
+{
+  const char* id; uint32_t last;
+};
 Cool cools[40];
 int nCools = 0;
-bool cooldownOk(const char* id, uint32_t ms) {
+bool cooldownOk(const char* id, uint32_t ms)
+{
   uint32_t now = millis();
   for (int i = 0; i < nCools; i++)
-    if (strcmp(cools[i].id, id) == 0) {
-      if (now - cools[i].last < ms) return false;
-      cools[i].last = now;
-      return true;
-    }
+  if (strcmp(cools[i].id, id) == 0)
+  {
+    if (now - cools[i].last < ms) return false;
+    cools[i].last = now;
+    return true;
+  }
+
   if (nCools < 40) cools[nCools++] = {id, now};
   return true;
 }
@@ -231,16 +255,22 @@ void oledAlert(const char* txt);  // fwd
 // Silent while the app's heartbeat is fresh (the app plays the alarm instead).
 // -----------------------------------------------------------------------------
 uint32_t lastHeartbeat = 0;
-bool appAlive() { return lastHeartbeat && millis() - lastHeartbeat < 10000; }
+bool appAlive()
+{
+  return lastHeartbeat && millis() - lastHeartbeat < 10000;
+}
 
-struct BuzzPattern { const char* event; uint16_t steps[8]; uint8_t repeats; };
+struct BuzzPattern
+{
+  const char* event; uint16_t steps[8]; uint8_t repeats;
+};
 static const BuzzPattern BUZZ[] = {
-  {"HILL_ROLLBACK",     {100, 100, 0},                     8},   // rapid pips
-  {"COOLANT_OVERHEAT",  {800, 400, 0},                     3},   // long tones
-  {"FAN_NOT_RUNNING",   {800, 400, 0},                     3},
-  {"OVERHEAT_HIGHWAY",  {800, 400, 0},                     3},
-  {"HANDBRAKE_DRIVING", {120, 120, 120, 600, 0},           3},   // double beeps
-  {"BRAKE_HOT_80",      {120, 120, 120, 120, 120, 600, 0}, 2},   // triple beeps
+{"HILL_ROLLBACK",     {100, 100, 0},                     8},   // rapid pips
+{"COOLANT_OVERHEAT",  {800, 400, 0},                     3},   // long tones
+{"FAN_NOT_RUNNING",   {800, 400, 0},                     3},
+{"OVERHEAT_HIGHWAY",  {800, 400, 0},                     3},
+{"HANDBRAKE_DRIVING", {120, 120, 120, 600, 0},           3},   // double beeps
+{"BRAKE_HOT_80",      {120, 120, 120, 120, 120, 600, 0}, 2},   // triple beeps
 };
 static const BuzzPattern BUZZ_DEFAULT = {"", {300, 300, 0}, 2};
 static const BuzzPattern BUZZ_BOOT = {"", {60, 0}, 1};           // wiring check
@@ -249,34 +279,43 @@ const BuzzPattern* buzzCur = nullptr;
 int buzzStep = 0, buzzRep = 0;
 uint32_t buzzT0 = 0;
 
-void buzzStart(const BuzzPattern* p) {
+void buzzStart(const BuzzPattern* p)
+{
   if (!cfg.buzzerEnabled || buzzCur) return;   // don't restart a pattern still sounding
   buzzCur = p; buzzStep = 0; buzzRep = 0; buzzT0 = millis();
   digitalWrite(PIN_BUZZER, HIGH);
 }
 
-void buzzForEvent(const char* id) {
+void buzzForEvent(const char* id)
+{
   if (appAlive()) return;
   const BuzzPattern* p = &BUZZ_DEFAULT;
   for (const BuzzPattern& b : BUZZ) if (!strcmp(b.event, id)) p = &b;
   buzzStart(p);
 }
 
-void serviceBuzzer() {
+void serviceBuzzer()
+{
   if (!buzzCur) return;
   uint32_t now = millis();
   if (now - buzzT0 < buzzCur->steps[buzzStep]) return;
   buzzT0 = now;
   buzzStep++;
-  if (buzzCur->steps[buzzStep] == 0) {           // end of one pass
+  if (buzzCur->steps[buzzStep] == 0)
+  { // end of one pass
     buzzStep = 0;
-    if (++buzzRep >= buzzCur->repeats) { digitalWrite(PIN_BUZZER, LOW); buzzCur = nullptr; return; }
+    if (++buzzRep >= buzzCur->repeats)
+    {
+      digitalWrite(PIN_BUZZER, LOW); buzzCur = nullptr; return;
+    }
   }
+
   digitalWrite(PIN_BUZZER, (buzzStep % 2 == 0) ? HIGH : LOW);   // even steps = on
 }
 
 void emitEvent(const char* id, int prio, const char* msg, const char* chime,
-               uint32_t cooldownMs, bool audio = true, JsonDocument* extra = nullptr) {
+uint32_t cooldownMs, bool audio = true, JsonDocument* extra = nullptr)
+{
   if (cooldownMs && !cooldownOk(id, cooldownMs)) return;
   JsonDocument d;
   d["k"] = "E";
@@ -295,7 +334,8 @@ void emitEvent(const char* id, int prio, const char* msg, const char* chime,
 // =============================================================================
 // Shared OBD state (written by OBD task on core 0, read on core 1)
 // =============================================================================
-struct ObdState {
+struct ObdState
+{
   bool connected = false;
   uint32_t seq = 0;              // increments on every fresh fast-lane sample
   uint32_t tFast = 0;
@@ -309,7 +349,8 @@ struct ObdState {
 };
 ObdState obd;
 portMUX_TYPE obdMux = portMUX_INITIALIZER_UNLOCKED;
-ObdState obdSnapshot() {
+ObdState obdSnapshot()
+{
   ObdState s;
   portENTER_CRITICAL(&obdMux);
   s = obd;
@@ -327,7 +368,8 @@ bool useCountSuffix = false, useMulti = false;
 uint32_t pidMask[3] = {0, 0, 0};   // PIDs 01-20, 21-40, 41-60
 uint32_t mode06MaskA0 = 0;          // MIDs A1-C0
 
-bool pidSupported(uint8_t pid) {
+bool pidSupported(uint8_t pid)
+{
   if (pid == 0) return true;
   int blk = (pid - 1) / 32;
   if (blk > 2) return false;
@@ -336,29 +378,37 @@ bool pidSupported(uint8_t pid) {
 }
 
 // Send a command, collect the reply up to the '>' prompt. Returns cleaned lines.
-bool elmCmd(const char* cmd, String& out, uint32_t timeoutMs = 600) {
-  while (SerialBT.available()) SerialBT.read();
+bool elmCmd(const char* cmd, String& out, uint32_t timeoutMs = 600)
+{
+while (SerialBT.available()) SerialBT.read();
   SerialBT.print(cmd);
   SerialBT.print('\r');
   out = "";
   uint32_t t0 = millis();
-  while (millis() - t0 < timeoutMs) {
-    while (SerialBT.available()) {
+while (millis() - t0 < timeoutMs)
+  {
+  while (SerialBT.available())
+    {
       char c = SerialBT.read();
-      if (c == '>') {
+      if (c == '>')
+      {
         out.replace("SEARCHING...", "");
         out.trim();
         return true;
       }
+
       if (c != ' ' && c != 0) out += c;
     }
+
     vTaskDelay(1);
   }
+
   out.trim();
   return false;
 }
 
-bool elmReplyOk(const String& r) {
+bool elmReplyOk(const String& r)
+{
   if (r.length() == 0) return false;
   static const char* bad[] = {"NODATA", "?", "ERROR", "STOPPED", "UNABLE", "CANERROR", "BUSINIT", "BUFFERFULL"};
   for (auto b : bad) if (r.indexOf(b) >= 0) return false;
@@ -366,11 +416,13 @@ bool elmReplyOk(const String& r) {
 }
 
 // Join a (possibly multi-frame, ISO-TP) reply into one hex string.
-String elmJoin(const String& r) {
+String elmJoin(const String& r)
+{
   String out;
   bool multi = r.indexOf("0:") >= 0;
   int start = 0;
-  while (start < (int)r.length()) {
+while (start < (int)r.length())
+  {
     int end = r.indexOf('\r', start);
     if (end < 0) end = r.length();
     String ln = r.substring(start, end);
@@ -378,31 +430,39 @@ String elmJoin(const String& r) {
     start = end + 1;
     if (ln.length() == 0) continue;
     int colon = ln.indexOf(':');
-    if (multi) {
+    if (multi)
+    {
       if (colon < 0) continue;            // byte-count header line
       ln = ln.substring(colon + 1);
     }
+
     out += ln;
   }
+
   return out;
 }
 
-int hexByte(const String& h, int i) {
+int hexByte(const String& h, int i)
+{
   if (i + 1 >= (int)h.length()) return -1;
   char b[3] = {h[i], h[i + 1], 0};
   return (int)strtol(b, nullptr, 16);
 }
 
-int pidLen(uint8_t pid) {
-  switch (pid) {
+int pidLen(uint8_t pid)
+{
+  switch (pid)
+  {
     case 0x03: case 0x0C: case 0x10: return 2;
     case 0x00: case 0x20: case 0x40: return 4;
     default: return 1;
   }
 }
 
-float decodePid(uint8_t pid, const int* b) {
-  switch (pid) {
+float decodePid(uint8_t pid, const int* b)
+{
+  switch (pid)
+  {
     case 0x04: return b[0] * 100.0f / 255;
     case 0x05: return b[0] - 40.0f;
     case 0x06: case 0x07: return (b[0] - 128) * 100.0f / 128;
@@ -415,24 +475,29 @@ float decodePid(uint8_t pid, const int* b) {
     case 0x33: return b[0];
     case 0x03: return b[0];
   }
+
   return NAN;
 }
 
 // Parse a mode-01 reply (single or multi-PID). Calls store() per PID.
-int parseMode01(const String& joined, float* outVals, uint8_t* outPids, int maxN) {
+int parseMode01(const String& joined, float* outVals, uint8_t* outPids, int maxN)
+{
   int i = joined.indexOf("41");
   if (i < 0) return 0;
   i += 2;
   int n = 0;
-  while (i + 2 <= (int)joined.length() && n < maxN) {
+while (i + 2 <= (int)joined.length() && n < maxN)
+  {
     int pid = hexByte(joined, i);
     if (pid < 0) break;
     int len = pidLen(pid);
     int b[4] = {0, 0, 0, 0};
-    for (int k = 0; k < len; k++) {
+    for (int k = 0; k < len; k++)
+    {
       b[k] = hexByte(joined, i + 2 + k * 2);
       if (b[k] < 0) return n;
     }
+
     outPids[n] = pid;
     outVals[n] = decodePid(pid, b);
     n++;
@@ -440,12 +505,15 @@ int parseMode01(const String& joined, float* outVals, uint8_t* outPids, int maxN
     // Multi-frame CAN replies may repeat "41" between PIDs on some clones
     if (i + 2 <= (int)joined.length() && joined.substring(i, i + 2) == "41") i += 2;
   }
+
   return n;
 }
 
-void storePid(uint8_t pid, float v) {
+void storePid(uint8_t pid, float v)
+{
   portENTER_CRITICAL(&obdMux);
-  switch (pid) {
+  switch (pid)
+  {
     case 0x04: obd.load = v; break;
     case 0x05: obd.ect = v; break;
     case 0x06: obd.stft = v; obd.trimSeq++; break;
@@ -459,21 +527,26 @@ void storePid(uint8_t pid, float v) {
     case 0x33: obd.baro = v; break;
     case 0x03: obd.fuelStatus = (int)v; break;
   }
+
   portEXIT_CRITICAL(&obdMux);
 }
 
-const char* pidKey(uint8_t pid) {
-  switch (pid) {
+const char* pidKey(uint8_t pid)
+{
+  switch (pid)
+  {
     case 0x04: return "lod"; case 0x05: return "ect"; case 0x06: return "stft";
     case 0x07: return "ltft"; case 0x0B: return "map"; case 0x0C: return "rpm";
     case 0x0D: return "spd"; case 0x0F: return "iat"; case 0x10: return "maf";
     case 0x11: return "thr"; case 0x33: return "baro"; case 0x03: return "fsys";
   }
+
   return "x";
 }
 
 // Query one or several mode-01 PIDs; store + emit an "O" line.
-bool queryPids(const uint8_t* pids, int n, bool fast) {
+bool queryPids(const uint8_t* pids, int n, bool fast)
+{
   char cmd[24] = "01";
   for (int i = 0; i < n; i++) sprintf(cmd + strlen(cmd), "%02X", pids[i]);
   if (useCountSuffix) strcat(cmd, "1");
@@ -486,21 +559,26 @@ bool queryPids(const uint8_t* pids, int n, bool fast) {
   JsonDocument d;
   d["k"] = "O";
   d["t"] = millis();
-  for (int i = 0; i < m; i++) {
+  for (int i = 0; i < m; i++)
+  {
     storePid(got[i], vals[i]);
     d[pidKey(got[i])] = roundf(vals[i] * 10) / 10;
   }
+
   emitJson(d);
-  if (fast) {
+  if (fast)
+  {
     portENTER_CRITICAL(&obdMux);
     obd.seq++;
     obd.tFast = millis();
     portEXIT_CRITICAL(&obdMux);
   }
+
   return true;
 }
 
-bool queryVoltage() {
+bool queryVoltage()
+{
   String r;
   if (!elmCmd("ATRV", r, 400)) return false;
   float v = r.toFloat();
@@ -515,7 +593,8 @@ bool queryVoltage() {
 }
 
 // ---- DTCs, freeze frame, Mode 06 -------------------------------------------
-int readDtcs(const char* mode, JsonArray arr) {
+int readDtcs(const char* mode, JsonArray arr)
+{
   String r;
   if (!elmCmd(mode, r, 2500)) return -1;
   if (r.indexOf("NODATA") >= 0) return 0;
@@ -530,7 +609,8 @@ int readDtcs(const char* mode, JsonArray arr) {
   if (count < 0) return 0;
   i += 2;
   int n = 0;
-  for (int k = 0; k < count && i + 4 <= (int)h.length(); k++, i += 4) {
+  for (int k = 0; k < count && i + 4 <= (int)h.length(); k++, i += 4)
+  {
     int b0 = hexByte(h, i), b1 = hexByte(h, i + 2);
     if (b0 <= 0 && b1 <= 0) continue;
     char code[6];
@@ -538,28 +618,35 @@ int readDtcs(const char* mode, JsonArray arr) {
     arr.add(code);
     n++;
   }
+
   return n;
 }
 
-void readFreezeFrame() {
+void readFreezeFrame()
+{
   static const uint8_t ff[] = {0x04, 0x05, 0x06, 0x07, 0x0B, 0x0C, 0x0D, 0x11};
   JsonDocument d;
   d["k"] = "S"; d["type"] = "FREEZE_FRAME"; d["t"] = millis();
   String r;
-  if (elmCmd("020200", r, 1500) && elmReplyOk(r)) {
+  if (elmCmd("020200", r, 1500) && elmReplyOk(r))
+  {
     String h = elmJoin(r);
     int i = h.indexOf("4202");
-    if (i >= 0) {
+    if (i >= 0)
+    {
       int b0 = hexByte(h, i + 6), b1 = hexByte(h, i + 8);
-      if (b0 > 0 || b1 > 0) {
+      if (b0 > 0 || b1 > 0)
+      {
         char code[6];
         snprintf(code, sizeof(code), "%c%d%X%02X", "PCBU"[b0 >> 6], (b0 >> 4) & 3, b0 & 0xF, b1);
         d["dtc"] = code;
       }
     }
   }
+
   if (!d["dtc"].is<const char*>()) return;     // no freeze frame stored
-  for (uint8_t pid : ff) {
+  for (uint8_t pid : ff)
+  {
     if (!pidSupported(pid)) continue;
     char cmd[8];
     sprintf(cmd, "02%02X00", pid);
@@ -573,15 +660,18 @@ void readFreezeFrame() {
     for (int k = 0; k < pidLen(pid); k++) b[k] = hexByte(h, i + 6 + k * 2);
     d[pidKey(pid)] = roundf(decodePid(pid, b) * 10) / 10;
   }
+
   emitJson(d);
 }
 
-void readMode06() {
+void readMode06()
+{
   if (!((mode06MaskA0 >> (31 - (0xA2 - 0xA1))) & 1)) return;   // A2 not supported
   JsonDocument d;
   d["k"] = "S"; d["type"] = "MISFIRE"; d["t"] = millis();
   JsonArray cyl = d["cyl"].to<JsonArray>();
-  for (int c = 0; c < 4; c++) {
+  for (int c = 0; c < 4; c++)
+  {
     char cmd[8];
     sprintf(cmd, "06%02X", 0xA2 + c);
     String r;
@@ -593,7 +683,8 @@ void readMode06() {
     if (i < 0) continue;
     i += 2;
     // Records: MID TID UASID VAL(2) MIN(2) MAX(2)
-    while (i + 18 <= (int)h.length()) {
+  while (i + 18 <= (int)h.length())
+    {
       int tid = hexByte(h, i + 2);
       int val = hexByte(h, i + 6) * 256 + hexByte(h, i + 8);
       if (tid == 0x0B) o["ewma"] = val;      // EWMA of last 10 driving cycles
@@ -601,10 +692,12 @@ void readMode06() {
       i += 18;
     }
   }
+
   emitJson(d);
 }
 
-void runEngineDoctor(bool announce) {
+void runEngineDoctor(bool announce)
+{
   JsonDocument d;
   d["k"] = "S"; d["type"] = "DTC"; d["t"] = millis();
   int ns = readDtcs("03", d["stored"].to<JsonArray>());
@@ -615,54 +708,67 @@ void runEngineDoctor(bool announce) {
   obd.dtcStored = max(ns, 0);
   obd.dtcPending = max(np, 0);
   portEXIT_CRITICAL(&obdMux);
-  if (announce && np > 0) {
+  if (announce && np > 0)
+  {
     JsonDocument x;
     x["codes"] = d["pending"];
     emitEvent("DTC_PENDING", 3, "New pending engine code. Check the dashboard for details.", "soft_bell", 0, true, &x);
   }
+
   if (ns > 0 || np > 0) readFreezeFrame();
   readMode06();
 }
 
 // ---- Connection, init, discovery ------------------------------------------
-bool parseMac(const char* s, uint8_t* mac) {
+bool parseMac(const char* s, uint8_t* mac)
+{
   int v[6];
   if (sscanf(s, "%x:%x:%x:%x:%x:%x", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]) != 6) return false;
   for (int i = 0; i < 6; i++) mac[i] = v[i];
   return true;
 }
 
-void emitStatus(const char* s) {
+void emitStatus(const char* s)
+{
   JsonDocument d;
   d["k"] = "D"; d["t"] = millis(); d["elm"] = s;
   emitJson(d);
 }
 
-bool elmConnect() {
+bool elmConnect()
+{
   uint8_t mac[6];
   bool ok;
   emitStatus("connecting");
   if (cfg.elmMac[0] && parseMac(cfg.elmMac, mac)) ok = SerialBT.connect(mac);
-  else ok = SerialBT.connect(String(cfg.elmName));
-  if (!ok) { emitStatus("connect_failed"); return false; }
+else ok = SerialBT.connect(String(cfg.elmName));
+  if (!ok)
+  {
+    emitStatus("connect_failed"); return false;
+  }
+
   emitStatus("connected");
   return true;
 }
 
-uint32_t parseBitmap(const String& r, const char* hdr) {
+uint32_t parseBitmap(const String& r, const char* hdr)
+{
   String h = elmJoin(r);
   int i = h.indexOf(hdr);
   if (i < 0) return 0;
   uint32_t m = 0;
-  for (int k = 0; k < 4; k++) {
+  for (int k = 0; k < 4; k++)
+  {
     int b = hexByte(h, i + 4 + k * 2);
     if (b < 0) return 0;
     m = (m << 8) | b;
   }
+
   return m;
 }
 
-bool elmInit() {
+bool elmInit()
+{
   String r;
   elmCmd("ATZ", r, 2500);
   const char* init[] = {"ATE0", "ATL0", "ATS0", "ATH0", "ATCAF1", "ATAT2"};
@@ -673,21 +779,33 @@ bool elmInit() {
   d["k"] = "D"; d["type"] = "DISCOVERY"; d["t"] = millis();
   elmCmd("ATI", r, 800);      d["elm_ver"] = r;
   if (elmCmd("0100", r, 6000) && elmReplyOk(r)) pidMask[0] = parseBitmap(r, "4100");
-  if (!pidMask[0]) { emitStatus("ecu_no_reply"); return false; }
+  if (!pidMask[0])
+  {
+    emitStatus("ecu_no_reply"); return false;
+  }
+
   elmCmd("ATDP", r, 800);     d["proto"] = r;
-  if (r.indexOf("15765") >= 0 && r.indexOf("11/500") >= 0 && !cfg.protoKnown) {
+  if (r.indexOf("15765") >= 0 && r.indexOf("11/500") >= 0 && !cfg.protoKnown)
+  {
     cfg.protoKnown = 1;
     saveConfig();
   }
+
   elmCmd("ATRV", r, 800);     d["volt"] = r;
   if (pidSupported(0x20) && elmCmd("0120", r, 1500)) pidMask[1] = parseBitmap(r, "4120");
   if (pidSupported(0x40) && elmCmd("0140", r, 1500)) pidMask[2] = parseBitmap(r, "4140");
   char hex[12];
-  for (int i = 0; i < 3; i++) { sprintf(hex, "%08lX", (unsigned long)pidMask[i]); d["pids"][i] = hex; }
-  if (elmCmd("0600", r, 1500) && elmReplyOk(r)) {
+  for (int i = 0; i < 3; i++)
+  {
+    sprintf(hex, "%08lX", (unsigned long)pidMask[i]); d["pids"][i] = hex;
+  }
+
+  if (elmCmd("0600", r, 1500) && elmReplyOk(r))
+  {
     d["m06"] = elmJoin(r);
     if (elmCmd("06A0", r, 1500) && elmReplyOk(r)) mode06MaskA0 = parseBitmap(r, "46A0");
   }
+
   d["m06_misfire"] = (bool)((mode06MaskA0 >> 30) & 1);
   portENTER_CRITICAL(&obdMux); obd.hasMaf = pidSupported(0x10); portEXIT_CRITICAL(&obdMux);
   d["maf"] = obd.hasMaf;
@@ -702,26 +820,34 @@ bool elmInit() {
   useCountSuffix = (okSfx == 5 && tSfx < tPlain);
   float v[8]; uint8_t p[8];
   useMulti = elmCmd(useCountSuffix ? "010C0D1104" "1" : "010C0D1104", r, 800) && elmReplyOk(r) &&
-             parseMode01(elmJoin(r), v, p, 8) >= 4;
+  parseMode01(elmJoin(r), v, p, 8) >= 4;
   d["ms_plain5"] = tPlain; d["ms_suffix5"] = tSfx;
   d["suffix"] = useCountSuffix; d["multi"] = useMulti;
   emitJson(d);
   return true;
 }
 
-void obdTask(void*) {
+void obdTask(void*)
+{
   SerialBT.begin("AmazeCoPilot", true);     // master mode
   SerialBT.setPin("1234");
   uint32_t backoff = 2000;
-  for (;;) {
-    if (!SerialBT.connected(10) && !elmConnect()) {
+  for (;;)
+  {
+    if (!SerialBT.connected(10) && !elmConnect())
+    {
       portENTER_CRITICAL(&obdMux); obd.connected = false; portEXIT_CRITICAL(&obdMux);
       vTaskDelay(pdMS_TO_TICKS(backoff));
       backoff = min<uint32_t>(backoff * 2, 15000);
       continue;
     }
+
     backoff = 2000;
-    if (!elmInit()) { SerialBT.disconnect(); vTaskDelay(pdMS_TO_TICKS(3000)); continue; }
+    if (!elmInit())
+    {
+      SerialBT.disconnect(); vTaskDelay(pdMS_TO_TICKS(3000)); continue;
+    }
+
     portENTER_CRITICAL(&obdMux); obd.connected = true; portEXIT_CRITICAL(&obdMux);
     runEngineDoctor(true);
 
@@ -729,15 +855,20 @@ void obdTask(void*) {
     static const uint8_t fastAll[] = {0x0C, 0x0D, 0x11, 0x04, 0x0B};
     uint8_t fast[5]; int nFast = 0;
     for (uint8_t pid : fastAll) if (pidSupported(pid)) fast[nFast++] = pid;
-    struct Slow { uint8_t pid; uint32_t every; uint32_t last; };
+    struct Slow
+    {
+      uint8_t pid; uint32_t every; uint32_t last;
+    };
     Slow slow[] = {{0x05, 1000, 0}, {0xFF, 1000, 0}, {0x0F, 2000, 0}, {0x03, 2000, 0},
-                   {0x06, 3000, 0}, {0x07, 3000, 0}, {0x10, 0, 0}, {0x33, 60000, 0}};
+    {0x06, 3000, 0}, {0x07, 3000, 0}, {0x10, 0, 0}, {0x33, 60000, 0}};
     if (obd.hasMaf) slow[6].every = 1;           // MAF goes in the fast lane below
     int fails = 0, fastCount = 0, singleIdx = 0;
     uint32_t rateT0 = millis();
 
-    while (SerialBT.connected(0) && fails < 8) {
-      if (reqClearDtc) {
+  while (SerialBT.connected(0) && fails < 8)
+    {
+      if (reqClearDtc)
+      {
         reqClearDtc = false;
         readFreezeFrame();                       // keep the evidence first
         String r;
@@ -745,25 +876,37 @@ void obdTask(void*) {
         emitEvent("DTC_CLEARED", 3, ok ? "Engine codes cleared." : "Could not clear engine codes.", "", 0);
         reqReadDtc = true;
       }
-      if (reqReadDtc) { reqReadDtc = false; runEngineDoctor(false); }
+
+      if (reqReadDtc)
+      {
+        reqReadDtc = false; runEngineDoctor(false);
+      }
 
       // Fast lane
       bool ok;
-      if (useMulti) {
+      if (useMulti)
+      {
         uint8_t req[6]; int n = 0;
         for (int i = 0; i < nFast; i++) req[n++] = fast[i];
         if (obd.hasMaf && n < 6) req[n++] = 0x10;
         ok = queryPids(req, n, true);
-      } else {
+      }
+    else
+      {
         // Without multi-PID, RPM + speed every cycle, others in rotation
         static const uint8_t core[] = {0x0C, 0x0D};
         ok = queryPids(&core[0], 1, false) && queryPids(&core[1], 1, true);
         uint8_t extra = fast[2 + (singleIdx++ % max(1, nFast - 2))];
         if (nFast > 2) queryPids(&extra, 1, false);
-        if (obd.hasMaf) { uint8_t m = 0x10; queryPids(&m, 1, false); }
+        if (obd.hasMaf)
+        {
+          uint8_t m = 0x10; queryPids(&m, 1, false);
+        }
       }
+
       fails = ok ? 0 : fails + 1;
-      if (ok && ++fastCount >= 20) {
+      if (ok && ++fastCount >= 20)
+      {
         float hz = fastCount * 1000.0f / (millis() - rateT0);
         portENTER_CRITICAL(&obdMux); obd.fastHz = hz; portEXIT_CRITICAL(&obdMux);
         fastCount = 0; rateT0 = millis();
@@ -772,18 +915,25 @@ void obdTask(void*) {
       // Slow lane: run the most overdue item (at most one per fast cycle)
       uint32_t now = millis();
       int pick = -1; uint32_t worst = 0;
-      for (int i = 0; i < 8; i++) {
+      for (int i = 0; i < 8; i++)
+      {
         if (slow[i].every <= 1) continue;
         if (slow[i].pid != 0xFF && !pidSupported(slow[i].pid)) continue;
         uint32_t late = now - slow[i].last;
-        if (late >= slow[i].every && late - slow[i].every >= worst) { worst = late - slow[i].every; pick = i; }
+        if (late >= slow[i].every && late - slow[i].every >= worst)
+        {
+          worst = late - slow[i].every; pick = i;
+        }
       }
-      if (pick >= 0) {
+
+      if (pick >= 0)
+      {
         slow[pick].last = now;
         if (slow[pick].pid == 0xFF) queryVoltage();
-        else queryPids(&slow[pick].pid, 1, false);
+      else queryPids(&slow[pick].pid, 1, false);
       }
     }
+
     portENTER_CRITICAL(&obdMux); obd.connected = false; portEXIT_CRITICAL(&obdMux);
     emitStatus("lost");
     SerialBT.disconnect();
@@ -797,12 +947,15 @@ void obdTask(void*) {
 bool mpuOk = false;
 uint32_t i2cErrors = 0, imuOverflows = 0;
 
-bool i2cWrite(uint8_t addr, uint8_t reg, uint8_t val) {
+bool i2cWrite(uint8_t addr, uint8_t reg, uint8_t val)
+{
   Wire.beginTransmission(addr);
   Wire.write(reg); Wire.write(val);
   return Wire.endTransmission() == 0;
 }
-bool i2cRead(uint8_t addr, uint8_t reg, uint8_t* buf, uint8_t n) {
+
+bool i2cRead(uint8_t addr, uint8_t reg, uint8_t* buf, uint8_t n)
+{
   Wire.beginTransmission(addr);
   Wire.write(reg);
   if (Wire.endTransmission(false) != 0) return false;
@@ -811,7 +964,8 @@ bool i2cRead(uint8_t addr, uint8_t reg, uint8_t* buf, uint8_t n) {
   return true;
 }
 
-bool mpuInit() {
+bool mpuInit()
+{
   bool ok = i2cWrite(MPU_ADDR, 0x6B, 0x80);          // reset
   delay(100);
   ok = i2cWrite(MPU_ADDR, 0x6B, 0x01);               // wake, PLL on gyro X
@@ -826,9 +980,13 @@ bool mpuInit() {
 }
 
 // Body-frame sample in g and deg/s
-struct Imu { uint32_t t; float fwd, left, up, rollRate, pitchRate, yawRate; };
+struct Imu
+{
+  uint32_t t; float fwd, left, up, rollRate, pitchRate, yawRate;
+};
 
-float pickAxis(int code, const float* v) {
+float pickAxis(int code, const float* v)
+{
   float s = (code % 2) ? -1.0f : 1.0f;
   return s * v[code / 2];
 }
@@ -836,25 +994,38 @@ float pickAxis(int code, const float* v) {
 // Called for every 200 Hz sample — defined after the detectors
 void onImu(const Imu& s);
 
-void pollImu() {
+void pollImu()
+{
   if (!mpuOk) return;
   uint8_t c[2];
-  if (!i2cRead(MPU_ADDR, 0x72, c, 2)) { i2cErrors++; return; }
+  if (!i2cRead(MPU_ADDR, 0x72, c, 2))
+  {
+    i2cErrors++; return;
+  }
+
   uint16_t count = (c[0] << 8) | c[1];
-  if (count >= 1008) {                                // overflow → reset FIFO
+  if (count >= 1008)
+  { // overflow → reset FIFO
     imuOverflows++;
     i2cWrite(MPU_ADDR, 0x6A, 0x44);
     return;
   }
+
   uint16_t samples = count / 12;
   static uint32_t tLast = 0;
   uint32_t now = millis();
   if (tLast == 0 || now - tLast > 500) tLast = now - samples * 5;
-  while (samples > 0) {
+while (samples > 0)
+  {
     uint8_t take = min<uint16_t>(samples, 10);         // ≤120 bytes per I2C read
     uint8_t buf[120];
-    if (!i2cRead(MPU_ADDR, 0x74, buf, take * 12)) { i2cErrors++; return; }
-    for (int k = 0; k < take; k++) {
+    if (!i2cRead(MPU_ADDR, 0x74, buf, take * 12))
+    {
+      i2cErrors++; return;
+    }
+
+    for (int k = 0; k < take; k++)
+    {
       int16_t r[6];
       for (int j = 0; j < 6; j++) r[j] = (int16_t)((buf[k * 12 + j * 2] << 8) | buf[k * 12 + j * 2 + 1]);
       tLast += 5;
@@ -873,6 +1044,7 @@ void pollImu() {
       s.yawRate = pickAxis(cfg.axisUp, g);
       onImu(s);
     }
+
     samples -= take;
   }
 }
@@ -882,14 +1054,17 @@ void pollImu() {
 // =============================================================================
 bool inaOk = false;
 float inaVolt = NAN;
-bool inaProbe() {
+bool inaProbe()
+{
   uint8_t id[2];
   if (!i2cRead(INA_ADDR, 0xFE, id, 2) || ((id[0] << 8) | id[1]) != 0x5449) return false;
   Wire.beginTransmission(INA_ADDR);
   Wire.write(0x00); Wire.write(0x40); Wire.write(0x06);   // avg 1, 140 µs, bus-only continuous
   return Wire.endTransmission() == 0;
 }
-void pollIna() {
+
+void pollIna()
+{
   if (!inaOk) return;
   static uint32_t last = 0;
   uint32_t now = millis();
@@ -898,25 +1073,35 @@ void pollIna() {
   if (now - last < period) return;
   last = now;
   uint8_t b[2];
-  if (!i2cRead(INA_ADDR, 0x02, b, 2)) { i2cErrors++; return; }
+  if (!i2cRead(INA_ADDR, 0x02, b, 2))
+  {
+    i2cErrors++; return;
+  }
+
   inaVolt = ((b[0] << 8) | b[1]) * 0.00125f;
 
   // Crank capture: dip below 11.0 V, then recovery above 12.5 V
   static bool cranking = false;
   static float vMin = 99;
   static uint32_t tStart = 0;
-  if (!cranking && inaVolt < 11.0f) { cranking = true; vMin = inaVolt; tStart = now; }
-  if (cranking) {
+  if (!cranking && inaVolt < 11.0f)
+  {
+    cranking = true; vMin = inaVolt; tStart = now;
+  }
+
+  if (cranking)
+  {
     vMin = min(vMin, inaVolt);
-    if (inaVolt > 12.5f && now - tStart > 200) {
+    if (inaVolt > 12.5f && now - tStart > 200)
+    {
       cranking = false;
       JsonDocument x;
       x["vmin"] = roundf(vMin * 100) / 100;
       x["ms"] = now - tStart;
       bool weak = vMin < 9.5f;
       emitEvent(weak ? "BATTERY_WEAK" : "CRANK", 3,
-                weak ? "Battery dipped below 9.5 volts while cranking. Have it tested." : "",
-                weak ? "soft_bell" : "", 0, weak, &x);
+      weak ? "Battery dipped below 9.5 volts while cranking. Have it tested." : "",
+      weak ? "soft_bell" : "", 0, weak, &x);
     }
   }
 }
@@ -931,29 +1116,44 @@ float dsLast[DS_MAX] = {NAN, NAN, NAN, NAN};
 int dsRoleIdx[3] = {-1, -1, -1};      // role → index in dsAddr
 float ventC = NAN, outsideC = NAN, cabinC = NAN;
 
-bool romEmpty(const uint8_t* a) { for (int i = 0; i < 8; i++) if (a[i]) return false; return true; }
+bool romEmpty(const uint8_t* a)
+{
+  for (int i = 0; i < 8; i++) if (a[i]) return false; return true;
+}
 
 // Map saved role addresses to the probes found on the bus. Roles never
 // assigned fall back to bus order (0 vent, 1 outside, 2 cabin).
-void dsResolveRoles() {
+void dsResolveRoles()
+{
   bool used[DS_MAX] = {false, false, false, false};
-  for (int r = 0; r < 3; r++) {
+  for (int r = 0; r < 3; r++)
+  {
     dsRoleIdx[r] = -1;
     if (romEmpty(cfg.dsRole[r])) continue;
     for (int i = 0; i < dsCount; i++)
-      if (!memcmp(cfg.dsRole[r], dsAddr[i], 8)) { dsRoleIdx[r] = i; used[i] = true; }
+    if (!memcmp(cfg.dsRole[r], dsAddr[i], 8))
+    {
+      dsRoleIdx[r] = i; used[i] = true;
+    }
   }
-  for (int r = 0; r < 3; r++) {
+
+  for (int r = 0; r < 3; r++)
+  {
     if (dsRoleIdx[r] >= 0 || !romEmpty(cfg.dsRole[r])) continue;
-    for (int i = 0; i < dsCount; i++) if (!used[i]) { dsRoleIdx[r] = i; used[i] = true; break; }
+    for (int i = 0; i < dsCount; i++) if (!used[i])
+    {
+      dsRoleIdx[r] = i; used[i] = true; break;
+    }
   }
 }
 
-void dsList() {
+void dsList()
+{
   JsonDocument d;
   d["k"] = "D"; d["type"] = "DS18B20"; d["t"] = millis();
   JsonArray a = d["probes"].to<JsonArray>();
-  for (int i = 0; i < dsCount; i++) {
+  for (int i = 0; i < dsCount; i++)
+  {
     char rom[17];
     for (int k = 0; k < 8; k++) sprintf(rom + k * 2, "%02X", dsAddr[i][k]);
     JsonObject o = a.add<JsonObject>();
@@ -961,64 +1161,96 @@ void dsList() {
     if (!isnan(dsLast[i])) o["c"] = roundf(dsLast[i] * 10) / 10;
     for (int r = 0; r < 3; r++) if (dsRoleIdx[r] == i) o["role"] = DS_ROLES[r];
   }
+
   emitJson(d);
 }
 
-void pollDs(float speedKmh) {
+void pollDs(float speedKmh)
+{
   if (dsCount == 0) return;
   static uint32_t last = 0, fastSince = 0;
   uint32_t now = millis();
   if (now - last < 1000) return;
   last = now;
-  for (int i = 0; i < dsCount; i++) {
+  for (int i = 0; i < dsCount; i++)
+  {
     float c = ds.getTempC(dsAddr[i]);
     dsLast[i] = (c > -50 && c < 125 && c != 85.0f) ? c : NAN;   // 85.0 = power-on value
   }
+
   ds.requestTemperatures();                     // non-blocking; read next second
   float v[3];
   for (int r = 0; r < 3; r++) v[r] = dsRoleIdx[r] >= 0 ? dsLast[dsRoleIdx[r]] : NAN;
   ventC = v[0];
   cabinC = v[2];
   // Outside probe heat-soaks in traffic: update only after 60 s above 30 km/h
-  if (speedKmh > 30) { if (!fastSince) fastSince = now; } else fastSince = 0;
+  if (speedKmh > 30)
+  {
+    if (!fastSince) fastSince = now;
+  }
+else fastSince = 0;
   if (!isnan(v[1]) && (isnan(outsideC) || (fastSince && now - fastSince > 60000))) outsideC = v[1];
 
   // AC health: while the AC is clearly cooling (vent ≥4 °C below cabin) for 5 min,
   // a healthy Amaze AC delivers well under 14 °C at the centre vent.  TUNE
   static uint32_t coolingSince = 0, weakSince = 0;
   bool cooling = !isnan(ventC) && !isnan(cabinC) && ventC < cabinC - cfg.acDelta;
-  if (cooling) { if (!coolingSince) coolingSince = now; } else coolingSince = 0;
+  if (cooling)
+  {
+    if (!coolingSince) coolingSince = now;
+  }
+else coolingSince = 0;
   bool weak = cooling && now - coolingSince > 300000 && ventC > cfg.acVentMax && cabinC > cfg.acCabinMin;
-  if (weak) { if (!weakSince) weakSince = now; } else weakSince = 0;
-  if (weakSince && now - weakSince > 120000) {
+  if (weak)
+  {
+    if (!weakSince) weakSince = now;
+  }
+else weakSince = 0;
+  if (weakSince && now - weakSince > 120000)
+  {
     JsonDocument x; x["vent_c"] = ventC; x["cabin_c"] = cabinC;
     emitEvent("AC_WEAK", 3, "AC is not cooling well. Check the refrigerant gas and cabin filter.", "soft_bell", 1800000, true, &x);
   }
 }
 
-bool handbrakeOn() { return cfg.handbrakeEnabled && digitalRead(PIN_HANDBRAKE) == HIGH; }
+bool handbrakeOn()
+{
+  return cfg.handbrakeEnabled && digitalRead(PIN_HANDBRAKE) == HIGH;
+}
 
 bool canOk = false;
-struct CanId { uint32_t id; uint32_t n; uint8_t len; uint8_t data[8]; };
+struct CanId
+{
+  uint32_t id; uint32_t n; uint8_t len; uint8_t data[8];
+};
 CanId canIds[64];
 int nCanIds = 0;
-void canStart() {
+void canStart()
+{
   twai_general_config_t g = TWAI_GENERAL_CONFIG_DEFAULT((gpio_num_t)PIN_CAN_TX, (gpio_num_t)PIN_CAN_RX, TWAI_MODE_LISTEN_ONLY);
   twai_timing_config_t t = TWAI_TIMING_CONFIG_500KBITS();
   twai_filter_config_t f = TWAI_FILTER_CONFIG_ACCEPT_ALL();
   canOk = twai_driver_install(&g, &t, &f) == ESP_OK && twai_start() == ESP_OK;
 }
-void pollCan() {
+
+void pollCan()
+{
   if (!canOk) return;
   twai_message_t m;
-  while (twai_receive(&m, 0) == ESP_OK) {
+while (twai_receive(&m, 0) == ESP_OK)
+  {
     int i = 0;
-    while (i < nCanIds && canIds[i].id != m.identifier) i++;
-    if (i == nCanIds) { if (nCanIds >= 64) continue; canIds[nCanIds++] = {m.identifier, 0, 0, {0}}; }
+  while (i < nCanIds && canIds[i].id != m.identifier) i++;
+    if (i == nCanIds)
+    {
+      if (nCanIds >= 64) continue; canIds[nCanIds++] = {m.identifier, 0, 0, {0}};
+    }
+
     canIds[i].n++;
     canIds[i].len = m.data_length_code;
     memcpy(canIds[i].data, m.data, 8);
   }
+
   static uint32_t last = 0;
   if (millis() - last < 5000) return;
   float dt = (millis() - last) / 1000.0f;
@@ -1026,13 +1258,15 @@ void pollCan() {
   JsonDocument d;
   d["k"] = "C"; d["t"] = last;
   JsonArray a = d["ids"].to<JsonArray>();
-  for (int i = 0; i < nCanIds && i < 12; i++) {     // 12 per line keeps lines short
+  for (int i = 0; i < nCanIds && i < 12; i++)
+  { // 12 per line keeps lines short
     char hex[17] = {0};
     for (int k = 0; k < canIds[i].len && k < 8; k++) sprintf(hex + k * 2, "%02X", canIds[i].data[k]);
     JsonArray e = a.add<JsonArray>();
     e.add(canIds[i].id); e.add(roundf(canIds[i].n / dt)); e.add(hex);
     canIds[i].n = 0;
   }
+
   emitJson(d);
 }
 
@@ -1042,7 +1276,8 @@ uint32_t alertUntil = 0;
 // =============================================================================
 // Derived signals: grade, gear, forces (core 1)
 // =============================================================================
-struct Derived {
+struct Derived
+{
   float fxLp = 0;          // forward specific force (g), ~0.5 s low-pass
   float fxFast = 0;        // ~0.1 s low-pass (rollback)
   float fxDelayed = 0;     // fxLp delayed by OBD latency
@@ -1064,44 +1299,71 @@ float fxHist[64];
 int fxHistIdx = 0;
 
 // OBD speed history for vdot
-struct SpdPt { uint32_t t; float v; };
+struct SpdPt
+{
+  uint32_t t; float v;
+};
 SpdPt spdHist[32];
 int spdN = 0;
 
-void addSpeed(uint32_t t, float kmh) {
-  if (spdN == 32) { memmove(spdHist, spdHist + 1, sizeof(SpdPt) * 31); spdN = 31; }
+void addSpeed(uint32_t t, float kmh)
+{
+  if (spdN == 32)
+  {
+    memmove(spdHist, spdHist + 1, sizeof(SpdPt) * 31); spdN = 31;
+  }
+
   spdHist[spdN++] = {t, kmh / 3.6f};
   // Least-squares slope over the last 2 s
   float st = 0, sv = 0, stt = 0, stv = 0;
   int n = 0;
-  for (int i = 0; i < spdN; i++) {
+  for (int i = 0; i < spdN; i++)
+  {
     if (t - spdHist[i].t > 2000) continue;
     float x = (spdHist[i].t - t) / 1000.0f;
     st += x; sv += spdHist[i].v; stt += x * x; stv += x * spdHist[i].v; n++;
   }
+
   float den = n * stt - st * st;
   dv.vdot = (n >= 3 && fabsf(den) > 1e-6f) ? (n * stv - st * sv) / den : 0;
 }
 
-int gearFromRatio(float rpm, float kmh, float tol) {
+int gearFromRatio(float rpm, float kmh, float tol)
+{
   if (isnan(rpm) || isnan(kmh) || kmh < 1) return 0;
   float R = rpm / kmh;
   for (int g = 0; g < 5; g++)
-    if (R >= cfg.bandLo[g] * (1 - tol) && R <= cfg.bandHi[g] * (1 + tol)) return g + 1;
+  if (R >= cfg.bandLo[g] * (1 - tol) && R <= cfg.bandHi[g] * (1 + tol)) return g + 1;
   return -1;
 }
-float bandCenter(int gear) { return (cfg.bandLo[gear - 1] + cfg.bandHi[gear - 1]) / 2; }
-// Overall gear ratio from the RPM-per-km/h band:  G = R · 60 · circumference / 1000
-float overallRatio(int gear) { return bandCenter(gear) * 60.0f * (2 * PI * cfg.wheelRadius) / 1000.0f; }
 
-float dragN(float v) { return 0.5f * 1.2f * cfg.cdA * v * v; }
-float rollN() { return cfg.crr * cfg.massKg * G; }
+float bandCenter(int gear)
+{
+  return (cfg.bandLo[gear - 1] + cfg.bandHi[gear - 1]) / 2;
+}
+
+// Overall gear ratio from the RPM-per-km/h band:  G = R · 60 · circumference / 1000
+float overallRatio(int gear)
+{
+  return bandCenter(gear) * 60.0f * (2 * PI * cfg.wheelRadius) / 1000.0f;
+}
+
+float dragN(float v)
+{
+  return 0.5f * 1.2f * cfg.cdA * v * v;
+}
+
+float rollN()
+{
+  return cfg.crr * cfg.massKg * G;
+}
 
 // =============================================================================
 // Phase 4 detectors fed at 200 Hz
 // =============================================================================
 // Road features (breaker / pothole / scrape) — TUNE on replays
-struct RoadDet {
+struct RoadDet
+{
   float upLp = 1;           // slow LP of vertical (gravity)
   float prevUp = 1;
   float hfEnergy = 0;       // high-frequency energy (scrape)
@@ -1113,33 +1375,44 @@ struct RoadDet {
 RoadDet road;
 float curSpeedKmh = 0;
 
-void roadDetect(const Imu& s) {
+void roadDetect(const Imu& s)
+{
   road.upLp += (s.up - road.upLp) * 0.005f;            // τ ≈ 1 s at 200 Hz
   float hp = s.up - road.upLp;
   float d = s.up - road.prevUp;
   road.prevUp = s.up;
   road.hfEnergy = road.hfEnergy * 0.9f + d * d;        // ~50 ms window
-  if (curSpeedKmh < 3) { road.t1 = 0; return; }        // ignore door slams at rest
+  if (curSpeedKmh < 3)
+  {
+    road.t1 = 0; return;
+  } // ignore door slams at rest
+
   float thr = cfg.roadThrBase + cfg.roadThrPerKmh * curSpeedKmh;
   float v = curSpeedKmh / 3.6f;
   uint32_t gap = (uint32_t)(1000.0f * WHEELBASE_M / max(v, 0.5f));
 
-  if (road.t1 == 0) {
-    if (fabsf(hp) > thr) {
+  if (road.t1 == 0)
+  {
+    if (fabsf(hp) > thr)
+    {
       road.t1 = s.t; road.p1 = fabsf(hp);
       road.roll1 = fabsf(s.rollRate); road.pitch1 = fabsf(s.pitchRate);
       road.hf1 = road.hfEnergy; road.speedAtHit = curSpeedKmh;
     }
+
     return;
   }
+
   uint32_t dt = s.t - road.t1;
-  if (dt < 150) {                                       // collect peak of first hit
+  if (dt < 150)
+  { // collect peak of first hit
     road.p1 = max(road.p1, fabsf(hp));
     road.roll1 = max(road.roll1, fabsf(s.rollRate));
     road.pitch1 = max(road.pitch1, fabsf(s.pitchRate));
     road.hf1 = max(road.hf1, road.hfEnergy);
     return;
   }
+
   bool second = dt > gap * 0.7f && dt < gap * 1.3f && fabsf(hp) > thr * 0.7f;
   bool timeout = dt > gap * 1.3f + 100;
   if (!second && !timeout) return;
@@ -1156,36 +1429,54 @@ void roadDetect(const Imu& s) {
 }
 
 // Hill rollback: stopped on an incline, then forward force drops (rolling back)
-struct Rollback { uint32_t stoppedSince = 0; float base = 0; int baseN = 0; uint32_t below = 0; };
+struct Rollback
+{
+  uint32_t stoppedSince = 0; float base = 0; int baseN = 0; uint32_t below = 0;
+};
 Rollback rb;
 float curThr = 0;
-void rollbackDetect(const Imu& s) {
-  if (curSpeedKmh > 0.5f) { rb = Rollback(); return; }
+void rollbackDetect(const Imu& s)
+{
+  if (curSpeedKmh > 0.5f)
+  {
+    rb = Rollback(); return;
+  }
+
   if (!rb.stoppedSince) rb.stoppedSince = s.t;
   if (s.t - rb.stoppedSince < 1000) return;
-  if (rb.baseN < 100) { rb.base += dv.fxFast; rb.baseN++; return; }   // 0.5 s baseline
+  if (rb.baseN < 100)
+  {
+    rb.base += dv.fxFast; rb.baseN++; return;
+  } // 0.5 s baseline
+
   float base = rb.base / rb.baseN;
   if (dv.gradeDeg < 3) return;
-  if (dv.fxFast < base - cfg.rbDropG && curThr < 5) {
+  if (dv.fxFast < base - cfg.rbDropG && curThr < 5)
+  {
     if (!rb.below) rb.below = s.t;
-    if (s.t - rb.below > (uint32_t)cfg.rbHoldMs) {
+    if (s.t - rb.below > (uint32_t)cfg.rbHoldMs)
+    {
       emitEvent("HILL_ROLLBACK", 1, "Rolling back!", "radar_beep", 5000);
       rb.below = 0;
     }
-  } else rb.below = 0;
+  }
+else rb.below = 0;
 }
 
-void onImu(const Imu& s) {
+void onImu(const Imu& s)
+{
   dv.fxLp += (s.fwd - dv.fxLp) * 0.01f;                // τ ≈ 0.5 s
   dv.fxFast += (s.fwd - dv.fxFast) * 0.05f;            // τ ≈ 0.1 s
   static int dec = 0;
-  if (++dec >= 4) {                                     // 50 Hz delay line
+  if (++dec >= 4)
+  { // 50 Hz delay line
     dec = 0;
     fxHist[fxHistIdx] = dv.fxLp;
     fxHistIdx = (fxHistIdx + 1) % 64;
     int lag = constrain((int)(cfg.obdLatencyMs / 20), 0, 63);
     dv.fxDelayed = fxHist[(fxHistIdx - 1 - lag + 64) % 64];
   }
+
   roadDetect(s);
   rollbackDetect(s);
 }
@@ -1201,33 +1492,49 @@ int gearN[5] = {0};
 // =============================================================================
 // Per-fast-sample logic (Phase 2–5), runs when a fresh OBD sample arrives
 // =============================================================================
-struct ClutchBuf { uint32_t t; float rpm, kmh, F; };
+struct ClutchBuf
+{
+  uint32_t t; float rpm, kmh, F;
+};
 ClutchBuf cbuf[64];
 int cbufN = 0, lockCount = 0, lockGear = 0;
 float tripClutchKJ = 0;
 
-struct Trip {
+struct Trip
+{
   float km = 0, fuelL = 0, idleS = 0, engineS = 0, maxEct = 0, cutKm = 0;
   uint32_t lastT = 0;
-} trip;
+}
+trip;
 
 // Dyno run
-struct DynoBin { float kw; int n; };
+struct DynoBin
+{
+  float kw; int n;
+};
 DynoBin dyno[8];       // 2500..6500 rpm in 500 rpm bins
 bool dynoActive = false;
 
-void clutchMeter(const ObdState& o, uint32_t t) {
+void clutchMeter(const ObdState& o, uint32_t t)
+{
   float kmh = o.speed, rpm = o.rpm;
   int gLock = (kmh >= 5) ? gearFromRatio(rpm, kmh, 0.06f) : 0;
-  if (gLock > 0) {
-    if (gLock == lockGear) lockCount++; else { lockGear = gLock; lockCount = 1; }
-  } else lockCount = 0;
+  if (gLock > 0)
+  {
+    if (gLock == lockGear) lockCount++; else
+    {
+      lockGear = gLock; lockCount = 1;
+    }
+  }
+else lockCount = 0;
 
-  if (lockCount >= 3 && cbufN > 0) {                    // just locked: settle the slip phase
+  if (lockCount >= 3 && cbufN > 0)
+  { // just locked: settle the slip phase
     float Gr = overallRatio(lockGear);
     float rW = cfg.wheelRadius;
     double e = 0;
-    for (int i = 1; i < cbufN; i++) {
+    for (int i = 1; i < cbufN; i++)
+    {
       float dtS = (cbuf[i].t - cbuf[i - 1].t) / 1000.0f;
       if (dtS <= 0 || dtS > 1.0f) continue;
       float slipRpm = cbuf[i].rpm - cbuf[i].kmh * bandCenter(lockGear);
@@ -1235,8 +1542,10 @@ void clutchMeter(const ObdState& o, uint32_t t) {
       float torque = cbuf[i].F * rW / (Gr * cfg.driveEff);
       e += torque * slipRpm * 2 * PI / 60.0f * dtS;
     }
+
     float kj = e / 1000.0f;
-    if (kj > 0.5f) {
+    if (kj > 0.5f)
+    {
       tripClutchKJ += kj;
       ctr.clutchKJ += kj;
       JsonDocument x;
@@ -1245,38 +1554,55 @@ void clutchMeter(const ObdState& o, uint32_t t) {
       x["trip_kj"] = roundf(tripClutchKJ);
       emitEvent("CLUTCH_SLIP", 3, "", "", 0, false, &x);
     }
+
     cbufN = 0;
   }
-  if (lockCount == 0) {
-    if (kmh < 1 && rpm < 1100) { cbufN = 0; return; }   // standing still, nothing to log
-    if (cbufN == 64) { memmove(cbuf, cbuf + 1, sizeof(ClutchBuf) * 63); cbufN = 63; }
+
+  if (lockCount == 0)
+  {
+    if (kmh < 1 && rpm < 1100)
+    {
+      cbufN = 0; return;
+    } // standing still, nothing to log
+
+    if (cbufN == 64)
+    {
+      memmove(cbuf, cbuf + 1, sizeof(ClutchBuf) * 63); cbufN = 63;
+    }
+
     float F = cfg.massKg * dv.fxDelayed * G + rollN() + dragN(kmh * cfg.speedCal / 3.6f);
     cbuf[cbufN++] = {t, rpm, kmh, F};
   }
 
   // Worn clutch: locked gear ≥3, full throttle, ratio creeping above its band
   static int creep = 0;
-  if (lockGear >= 3 && o.thr > 80 && kmh >= 20) {
+  if (lockGear >= 3 && o.thr > 80 && kmh >= 20)
+  {
     float R = rpm / kmh;
     if (R > cfg.bandHi[lockGear - 1] * 1.03f && R < cfg.bandHi[lockGear - 1] * 1.15f) creep++;
-    else creep = 0;
-    if (creep >= 3) {
+  else creep = 0;
+    if (creep >= 3)
+    {
       JsonDocument x; x["gear"] = lockGear; x["ratio"] = roundf(R * 10) / 10;
       emitEvent("CLUTCH_WORN", 3, "Clutch may be slipping under full throttle. Get it inspected.", "soft_bell", 600000, true, &x);
       creep = 0;
     }
-  } else creep = 0;
+  }
+else creep = 0;
 }
 
-void ghatCoach(const ObdState& o, float dtS) {
+void ghatCoach(const ObdState& o, float dtS)
+{
   float v = o.speed * cfg.speedCal / 3.6f;
   // Brake power estimate (throttle closed)
   float Fret = -cfg.massKg * dv.fxDelayed * G;           // total retarding force
   float Feng = 0;
-  if (dv.gear >= 1 && o.thr < 2 && !isnan(o.rpm)) {
+  if (dv.gear >= 1 && o.thr < 2 && !isnan(o.rpm))
+  {
     float Tf = 10 + 0.004f * o.rpm;                       // Nm, motoring friction + pumping (rough)
     Feng = Tf * overallRatio(dv.gear) * cfg.driveEff / cfg.wheelRadius;
   }
+
   float Fbrake = (o.thr < 2) ? max(0.0f, Fret - dragN(v) - rollN() - Feng) : 0;
   float Pb = Fbrake * v;
   // Lumped thermal model: ΔT above ambient (TUNE k1, k2 with an IR thermometer)
@@ -1286,7 +1612,7 @@ void ghatCoach(const ObdState& o, float dtS) {
   dT = max(0.0f, dT);
   dv.brakeIdx = constrain(dT / 300.0f * 100.0f, 0.0f, 100.0f);
   if (dv.brakeIdx >= 80) emitEvent("BRAKE_HOT_80", 1, "Brakes very hot. Pull over safely and let them cool.", "alert_urgent", 120000);
-  else if (dv.brakeIdx >= 60) emitEvent("BRAKE_HOT_60", 2, "Brakes getting hot. Use a lower gear.", "double_marimba", 180000);
+else if (dv.brakeIdx >= 60) emitEvent("BRAKE_HOT_60", 2, "Brakes getting hot. Use a lower gear.", "double_marimba", 180000);
 
   // v1 rules: sustained descent, closed throttle, braking, high gear or neutral
   static float descentS = 0;
@@ -1294,23 +1620,38 @@ void ghatCoach(const ObdState& o, float dtS) {
   static int bi = 0;
   descentS = (dv.gradeDeg < -2.3f) ? descentS + dtS : 0;  // −4 % grade
   static bool braking = false;
-  if (Fbrake > 300 && !braking) { brakeTimes[bi++ % 8] = millis(); braking = true; }
+  if (Fbrake > 300 && !braking)
+  {
+    brakeTimes[bi++ % 8] = millis(); braking = true;
+  }
+
   if (Fbrake < 100) braking = false;
   int recent = 0;
   for (auto bt : brakeTimes) if (bt && millis() - bt < 60000) recent++;
   if (descentS > 30 && o.thr < 2 && recent >= 3 && (dv.gear == -1 || dv.gear >= 4))
-    emitEvent("USE_LOWER_GEAR", 2, "Long descent. Use third gear and let the engine brake.", "double_marimba", 120000);
+  emitEvent("USE_LOWER_GEAR", 2, "Long descent. Use third gear and let the engine brake.", "double_marimba", 120000);
 }
 
-void dynoUpdate(const ObdState& o) {
+void dynoUpdate(const ObdState& o)
+{
   bool cond = o.thr >= 85 && (dv.gear == 2 || dv.gear == 3) && o.rpm >= 2500 && o.rpm < 6500;
-  if (cond) {
-    if (!dynoActive) { memset(dyno, 0, sizeof(dyno)); dynoActive = true; }
+  if (cond)
+  {
+    if (!dynoActive)
+    {
+      memset(dyno, 0, sizeof(dyno)); dynoActive = true;
+    }
+
     float v = o.speed * cfg.speedCal / 3.6f;
     float kw = v * (cfg.massKg * dv.fxDelayed * G + rollN() + dragN(v)) / 1000.0f;
     int b = (int)((o.rpm - 2500) / 500);
-    if (b >= 0 && b < 8 && kw > 0) { dyno[b].kw += kw; dyno[b].n++; }
-  } else if (dynoActive && o.thr < 70) {
+    if (b >= 0 && b < 8 && kw > 0)
+    {
+      dyno[b].kw += kw; dyno[b].n++;
+    }
+  }
+else if (dynoActive && o.thr < 70)
+  {
     dynoActive = false;
     int bins = 0;
     for (auto& d : dyno) if (d.n) bins++;
@@ -1326,16 +1667,19 @@ void dynoUpdate(const ObdState& o) {
   }
 }
 
-void fuelUpdate(const ObdState& o, float dtS) {
+void fuelUpdate(const ObdState& o, float dtS)
+{
   float airGs = NAN;
   if (o.hasMaf && !isnan(o.maf)) airGs = o.maf;
-  else if (!isnan(o.map) && !isnan(o.iat) && !isnan(o.rpm)) {
+else if (!isnan(o.map) && !isnan(o.iat) && !isnan(o.rpm))
+  {
     float rho = o.map * 1000.0f / (287.05f * (o.iat + 273.15f));      // kg/m³
     airGs = rho * (DISPLACEMENT_M3 / 2) * (o.rpm / 60.0f) * cfg.ve * 1000.0f;
   }
+
   // Decel fuel cut: fuel-system status bit 2 (or heuristic if PID 03 unsupported)
   bool cut = !isnan(o.thr) && o.thr < 1 && o.rpm > 1200 &&
-             ((o.fuelStatus >= 0) ? (o.fuelStatus & 0x04) : (o.load < 20));
+  ((o.fuelStatus >= 0) ? (o.fuelStatus & 0x04) : (o.load < 20));
   dv.fuelCut = cut;
   float trim = 1 + ((isnan(o.stft) ? 0 : o.stft) + (isnan(o.ltft) ? 0 : o.ltft)) / 100.0f;
   float fuelGs = (cut || isnan(airGs)) ? 0 : airGs / AFR_STOICH * trim * cfg.fuelCal;
@@ -1348,31 +1692,46 @@ void fuelUpdate(const ObdState& o, float dtS) {
 }
 
 // Coaching cues (Phase 2)
-void coach(const ObdState& o) {
+void coach(const ObdState& o)
+{
   // Lugging: gear ≥3, low RPM, real demand, for 1.2 s
   static uint32_t lugSince = 0;
   bool lug = dv.gear >= 3 && o.rpm < 1450 && (o.load > 65 || o.thr > 35 || dv.gradeDeg > 3.5f);
-  if (lug) {
+  if (lug)
+  {
     if (!lugSince) lugSince = millis();
-    if (millis() - lugSince > 1200) {
+    if (millis() - lugSince > 1200)
+    {
       char msg[32];
       snprintf(msg, sizeof(msg), "Downshift to %s", dv.gear == 3 ? "second" : (dv.gear == 4 ? "third" : "fourth"));
       JsonDocument x; x["gear"] = dv.gear; x["rec_gear"] = dv.gear - 1;
       emitEvent("LUG_DOWNSHIFT", 2, msg, "double_marimba", 30000, true, &x);
     }
-  } else lugSince = 0;
+  }
+else lugSince = 0;
 
   // Eco upshift: visual only (telemetry fields)
   static uint32_t ecoSince = 0;
   bool eco = dv.gear >= 1 && dv.gear < 5 && o.rpm > 2350 && o.load < 45 && o.thr < 30 && dv.gradeDeg < 2;
-  if (eco) { if (!ecoSince) ecoSince = millis(); } else ecoSince = 0;
+  if (eco)
+  {
+    if (!ecoSince) ecoSince = millis();
+  }
+else ecoSince = 0;
   dv.recGear = 0; dv.shift = "";
-  if (lug) { dv.recGear = dv.gear - 1; dv.shift = "DOWN"; }
-  else if (ecoSince && millis() - ecoSince > 2500) { dv.recGear = dv.gear + 1; dv.shift = "UP"; }
+  if (lug)
+  {
+    dv.recGear = dv.gear - 1; dv.shift = "DOWN";
+  }
+
+else if (ecoSince && millis() - ecoSince > 2500)
+  {
+    dv.recGear = dv.gear + 1; dv.shift = "UP";
+  }
 
   // Cold engine
   if (!isnan(o.ect) && o.ect < 50 && o.rpm > 2600)
-    emitEvent("COLD_ENGINE_REV", 2, "Engine cold, keep under 2500 RPM", "gentle", 60000);
+  emitEvent("COLD_ENGINE_REV", 2, "Engine cold, keep under 2500 RPM", "gentle", 60000);
 
   // Redline with latency prediction
   float pred = o.rpm + dv.rpmRate * 0.25f;
@@ -1380,61 +1739,93 @@ void coach(const ObdState& o) {
 
   // Handbrake on while moving
   static uint32_t hbSince = 0;
-  if (handbrakeOn() && o.speed > 3) {
+  if (handbrakeOn() && o.speed > 3)
+  {
     if (!hbSince) hbSince = millis();
     if (millis() - hbSince > 1000) emitEvent("HANDBRAKE_DRIVING", 1, "Handbrake is engaged!", "alert_urgent", 5000);
-  } else hbSince = 0;
+  }
+else hbSince = 0;
 }
 
 // Learned radiator-fan check (Phase 2.5), called at 1 Hz
-void fanCheck(const ObdState& o) {
+void fanCheck(const ObdState& o)
+{
   if (isnan(o.ect)) return;
   static float hist[90];
   static int n = 0;
-  if (n == 90) { memmove(hist, hist + 1, sizeof(float) * 89); n = 89; }
+  if (n == 90)
+  {
+    memmove(hist, hist + 1, sizeof(float) * 89); n = 89;
+  }
+
   hist[n++] = o.ect;
   float slope = (n >= 60) ? (hist[n - 1] - hist[n - 60]) / 60.0f : 0;     // °C/s over 60 s
 
   // Learn the idle sawtooth peak
   static float runMax = 0;
   static int peaks = 0;
-  if (o.speed < 5 && o.ect >= 85) {
+  if (o.speed < 5 && o.ect >= 85)
+  {
     runMax = max(runMax, o.ect);
-    if (runMax - o.ect >= 2 && runMax > 88) {
+    if (runMax - o.ect >= 2 && runMax > 88)
+    {
       cfg.fanPeakC = (cfg.fanPeakC == 0) ? runMax : cfg.fanPeakC * 0.9f + runMax * 0.1f;
       if (++peaks % 5 == 0) saveConfig();
       runMax = o.ect;
     }
-  } else runMax = 0;
+  }
+else runMax = 0;
 
   float peak = cfg.fanPeakC > 0 ? cfg.fanPeakC : 97;
   if (o.ect >= 103) emitEvent("COOLANT_OVERHEAT", 1, "Coolant temperature critical. AC off, heater full hot, blower full. Pull over safely.", "alert_urgent", 60000);
-  else if (o.speed < 5 && o.ect > peak + 3 && slope > 0.02f)
-    emitEvent("FAN_NOT_RUNNING", 1, "Radiator fan may not be running. AC off, heater full hot, blower full.", "alert_urgent", 120000);
-  else if (o.speed > 60 && o.ect > peak + 3 && slope > 0.02f)
-    emitEvent("OVERHEAT_HIGHWAY", 1, "Engine heating at speed. Pull over safely and switch off.", "alert_urgent", 120000);
+else if (o.speed < 5 && o.ect > peak + 3 && slope > 0.02f)
+  emitEvent("FAN_NOT_RUNNING", 1, "Radiator fan may not be running. AC off, heater full hot, blower full.", "alert_urgent", 120000);
+else if (o.speed > 60 && o.ect > peak + 3 && slope > 0.02f)
+  emitEvent("OVERHEAT_HIGHWAY", 1, "Engine heating at speed. Pull over safely and switch off.", "alert_urgent", 120000);
 }
 
 // Fuel-trim fingerprint, thermostat, voltage, fatigue, counters (1 Hz)
-struct TrimAcc { float sum = 0; int n = 0; };
+struct TrimAcc
+{
+  float sum = 0; int n = 0;
+};
 TrimAcc trimIdle, trimCruise;
-void slowLogic(const ObdState& o) {
+void slowLogic(const ObdState& o)
+{
   uint32_t now = millis();
   // Trims (only fresh trim samples)
   static uint32_t lastTrimSeq = 0;
-  if (o.trimSeq != lastTrimSeq && !isnan(o.stft) && !isnan(o.ltft) && o.ect >= 80) {
+  if (o.trimSeq != lastTrimSeq && !isnan(o.stft) && !isnan(o.ltft) && o.ect >= 80)
+  {
     lastTrimSeq = o.trimSeq;
     float tot = o.stft + o.ltft;
-    if (o.speed == 0 && o.rpm < 1100 && o.thr < 3) { trimIdle.sum += tot; trimIdle.n++; }
-    if (o.speed >= 60 && o.speed <= 80 && fabsf(dv.vdot) < 0.3f) { trimCruise.sum += tot; trimCruise.n++; }
+    if (o.speed == 0 && o.rpm < 1100 && o.thr < 3)
+    {
+      trimIdle.sum += tot; trimIdle.n++;
+    }
+
+    if (o.speed >= 60 && o.speed <= 80 && fabsf(dv.vdot) < 0.3f)
+    {
+      trimCruise.sum += tot; trimCruise.n++;
+    }
   }
+
   static uint32_t lastTrimEmit = 0;
-  if (now - lastTrimEmit > 300000 && (trimIdle.n >= 10 || trimCruise.n >= 10)) {
+  if (now - lastTrimEmit > 300000 && (trimIdle.n >= 10 || trimCruise.n >= 10))
+  {
     lastTrimEmit = now;
     JsonDocument d;
     d["k"] = "S"; d["type"] = "TRIM"; d["t"] = now;
-    if (trimIdle.n) { d["idle"] = roundf(trimIdle.sum / trimIdle.n * 10) / 10; d["idle_n"] = trimIdle.n; }
-    if (trimCruise.n) { d["cruise"] = roundf(trimCruise.sum / trimCruise.n * 10) / 10; d["cruise_n"] = trimCruise.n; }
+    if (trimIdle.n)
+    {
+      d["idle"] = roundf(trimIdle.sum / trimIdle.n * 10) / 10; d["idle_n"] = trimIdle.n;
+    }
+
+    if (trimCruise.n)
+    {
+      d["cruise"] = roundf(trimCruise.sum / trimCruise.n * 10) / 10; d["cruise_n"] = trimCruise.n;
+    }
+
     emitJson(d);
   }
 
@@ -1442,13 +1833,18 @@ void slowLogic(const ObdState& o) {
   static int warm = 0;              // 0 unknown, 1 timing, 2 done
   static uint32_t warmT0 = 0;
   static float ambAtStart = NAN;
-  if (warm == 0 && !isnan(o.ect) && o.rpm > 400) {
-    if (o.ect < 45) {
+  if (warm == 0 && !isnan(o.ect) && o.rpm > 400)
+  {
+    if (o.ect < 45)
+    {
       warm = 1; warmT0 = now; ctr.coldStarts++;
       ambAtStart = !isnan(outsideC) ? outsideC : o.iat;
-    } else warm = 2;
+    }
+  else warm = 2;
   }
-  if (warm == 1 && o.ect >= 80) {
+
+  if (warm == 1 && o.ect >= 80)
+  {
     warm = 2;
     JsonDocument x; x["sec"] = (now - warmT0) / 1000; x["amb_c"] = ambAtStart;
     emitEvent("WARMUP", 3, "", "", 0, false, &x);
@@ -1457,35 +1853,63 @@ void slowLogic(const ObdState& o) {
   // Charging voltage (Honda can run 12.6–13.2 V normally: alert only well outside)
   float volt = inaOk ? inaVolt : o.volt;
   static uint32_t lowSince = 0, highSince = 0;
-  if (o.rpm > 500 && !isnan(volt)) {
-    if (volt < 12.2f) { if (!lowSince) lowSince = now; } else lowSince = 0;
-    if (volt > 15.0f) { if (!highSince) highSince = now; } else highSince = 0;
+  if (o.rpm > 500 && !isnan(volt))
+  {
+    if (volt < 12.2f)
+    {
+      if (!lowSince) lowSince = now;
+    }
+  else lowSince = 0;
+    if (volt > 15.0f)
+    {
+      if (!highSince) highSince = now;
+    }
+  else highSince = 0;
     if (lowSince && now - lowSince > 60000) emitEvent("CHARGING_LOW", 2, "Battery not charging. Check the alternator belt and battery.", "soft_bell", 600000);
     if (highSince && now - highSince > 5000) emitEvent("CHARGING_HIGH", 2, "Charging voltage too high. Have the alternator checked.", "soft_bell", 600000);
   }
 
   // Fatigue: 2 h of driving without a 15 min stop, repeat every 30 min
   static uint32_t driveS = 0, stopS = 0, nextAt = 7200;
-  if (o.rpm > 400) {
-    if (o.speed > 0) { driveS++; stopS = 0; } else if (++stopS > 900) { driveS = 0; nextAt = 7200; }
-    if (driveS >= nextAt) { emitEvent("BREAK_REMINDER", 3, "You have been driving for two hours. Time for a short break.", "soft_bell", 0); nextAt += 1800; }
+  if (o.rpm > 400)
+  {
+    if (o.speed > 0)
+    {
+      driveS++; stopS = 0;
+    }
+  else if (++stopS > 900)
+    {
+      driveS = 0; nextAt = 7200;
+    }
+
+    if (driveS >= nextAt)
+    {
+      emitEvent("BREAK_REMINDER", 3, "You have been driving for two hours. Time for a short break.", "soft_bell", 0); nextAt += 1800;
+    }
   }
 
   // Engine / idle counters
-  if (o.rpm > 400) {
+  if (o.rpm > 400)
+  {
     ctr.engineSec++; trip.engineS++;
-    if (o.speed == 0) { ctr.idleSec++; trip.idleS++; }
+    if (o.speed == 0)
+    {
+      ctr.idleSec++; trip.idleS++;
+    }
   }
+
   if (!isnan(o.ect)) trip.maxEct = max(trip.maxEct, o.ect);
   static uint32_t lastSave = 0;
-  if (now - lastSave > 60000) {
+  if (now - lastSave > 60000)
+  {
     lastSave = now;
     ctr.lastTripKm = trip.km;
     saveCounters();
   }
 }
 
-void emitTelemetry(const ObdState& o) {
+void emitTelemetry(const ObdState& o)
+{
   JsonDocument d;
   d["k"] = "T";
   d["t"] = millis();
@@ -1514,7 +1938,8 @@ void emitTelemetry(const ObdState& o) {
   emitJson(d);
 }
 
-void onFastSample(const ObdState& o) {
+void onFastSample(const ObdState& o)
+{
   static uint32_t lastT = 0;
   static float lastRpm = NAN;
   uint32_t t = o.tFast;
@@ -1532,7 +1957,8 @@ void onFastSample(const ObdState& o) {
   // Grade: arcsin((fx − v̇) / g) − φ_mount
   float x = dv.fxDelayed - dv.vdot / G;
   dv.gradeDeg = (asinf(constrain(x, -0.5f, 0.5f)) - cfg.phiMountRad) * 180.0f / PI;
-  if (calMount && trueKmh > 5 && dtS > 0) {
+  if (calMount && trueKmh > 5 && dtS > 0)
+  {
     double ds = trueKmh / 3.6 * dtS;
     calSumW += x * ds; calSumD += ds;
   }
@@ -1541,16 +1967,28 @@ void onFastSample(const ObdState& o) {
   int g = (o.speed >= 10) ? gearFromRatio(o.rpm, o.speed, 0.02f) : 0;
   if (g == -1 && o.rpm < 1000) g = -1; else if (g == -1) g = 0;
   dv.gear = g;
-  if (calGear && o.speed >= 10 && fabsf(dv.vdot) < 0.3f && o.rpm > 1000) {
+  if (calGear && o.speed >= 10 && fabsf(dv.vdot) < 0.3f && o.rpm > 1000)
+  {
     float R = o.rpm / o.speed;
     int best = 0; float bd = 1e9;
-    for (int i = 0; i < 5; i++) { float dd = fabsf(R - bandCenter(i + 1)); if (dd < bd) { bd = dd; best = i; } }
+    for (int i = 0; i < 5; i++)
+    {
+      float dd = fabsf(R - bandCenter(i + 1)); if (dd < bd)
+      {
+        bd = dd; best = i;
+      }
+    }
+
     if (bd < bandCenter(best + 1) * 0.15f && gearN[best] < 64) gearSamples[best][gearN[best]++] = R;
   }
 
   coach(o);
   clutchMeter(o, t);
-  if (dtS > 0) { ghatCoach(o, dtS); fuelUpdate(o, dtS); }
+  if (dtS > 0)
+  {
+    ghatCoach(o, dtS); fuelUpdate(o, dtS);
+  }
+
   dynoUpdate(o);
 }
 
@@ -1560,11 +1998,14 @@ void onFastSample(const ObdState& o) {
 Adafruit_SSD1306 display(128, 64, &Wire, -1);
 bool oledOk = false;
 char alertText[64] = "";
-void oledAlert(const char* txt) {
+void oledAlert(const char* txt)
+{
   strncpy(alertText, txt, sizeof(alertText) - 1);
   alertUntil = millis() + 3000;
 }
-void drawOled(const ObdState& o) {
+
+void drawOled(const ObdState& o)
+{
   if (!oledOk) return;
   if (cfg.illEnabled) display.dim(digitalRead(PIN_ILL) == LOW);  // ILL on (headlights) → dim
   static uint32_t last = 0;
@@ -1574,7 +2015,8 @@ void drawOled(const ObdState& o) {
   int sy = (millis() / 180000) % 3 - 1;
   display.clearDisplay();
   display.setTextColor(SSD1306_WHITE);
-  if (millis() < alertUntil) {
+  if (millis() < alertUntil)
+  {
     display.setTextSize(1);
     display.setCursor(0 + sx, 0 + sy);
     display.print(F("! "));
@@ -1582,30 +2024,44 @@ void drawOled(const ObdState& o) {
     display.display();
     return;
   }
+
   char buf[24];
-  if (oledPage == 0) {
+  if (oledPage == 0)
+  {
     display.setTextSize(5);
     display.setCursor(2 + sx, 8 + sy);
     if (!o.connected) display.print('-');
-    else if (dv.gear == -1) display.print('N');
-    else if (dv.gear == 0) display.print('-');
-    else display.print(dv.gear);
-    if (dv.shift[0]) {
+  else if (dv.gear == -1) display.print('N');
+  else if (dv.gear == 0) display.print('-');
+  else display.print(dv.gear);
+    if (dv.shift[0])
+    {
       display.setTextSize(2);
       display.setCursor(36 + sx, 4 + sy);
       display.print(dv.shift[0] == 'U' ? "^" : "v");
     }
+
     display.setTextSize(2);
     display.setCursor(56 + sx, 4 + sy);
-    if (isnan(o.ect)) display.print("--C"); else { snprintf(buf, sizeof(buf), "%dC", (int)o.ect); display.print(buf); }
+    if (isnan(o.ect)) display.print("--C"); else
+    {
+      snprintf(buf, sizeof(buf), "%dC", (int)o.ect); display.print(buf);
+    }
+
     display.setCursor(56 + sx, 26 + sy);
     float volt = inaOk ? inaVolt : o.volt;
-    if (isnan(volt)) display.print("--.-V"); else { snprintf(buf, sizeof(buf), "%.1fV", volt); display.print(buf); }
+    if (isnan(volt)) display.print("--.-V"); else
+    {
+      snprintf(buf, sizeof(buf), "%.1fV", volt); display.print(buf);
+    }
+
     display.setTextSize(1);
     display.setCursor(56 + sx, 50 + sy);
     snprintf(buf, sizeof(buf), "%+.1f%c %s", dv.gradeDeg, 247, dv.fuelCut ? "CUT" : "");
     display.print(buf);
-  } else if (oledPage == 1) {
+  }
+else if (oledPage == 1)
+  {
     display.setTextSize(1);
     display.setCursor(sx, sy);
     display.printf("Trip %.1f km\n", trip.km);
@@ -1616,7 +2072,9 @@ void drawOled(const ObdState& o) {
     if (!isnan(ventC)) display.printf("Vent%.0f ", ventC);
     if (!isnan(cabinC)) display.printf("Cab%.0f ", cabinC);
     if (!isnan(outsideC)) display.printf("Out%.0f", outsideC);
-  } else {
+  }
+else
+  {
     display.setTextSize(1);
     display.setCursor(sx, sy);
     display.printf("ELM %s %.1fHz\n", o.connected ? "OK" : "--", o.fastHz);
@@ -1627,20 +2085,26 @@ void drawOled(const ObdState& o) {
     display.printf("phi %.2f deg\n", cfg.phiMountRad * 180 / PI);
     display.printf("fan pk %.1fC\n", cfg.fanPeakC);
   }
+
   display.display();
 }
 
 // =============================================================================
 // Commands from the head-unit app
 // =============================================================================
-void emitConfig() {
+void emitConfig()
+{
   JsonDocument d;
   d["k"] = "D"; d["type"] = "CONFIG"; d["t"] = millis();
   d["mass"] = cfg.massKg; d["ve"] = cfg.ve; d["fuel_cal"] = cfg.fuelCal; d["price"] = cfg.fuelPrice;
   d["latency_ms"] = cfg.obdLatencyMs; d["phi_deg"] = cfg.phiMountRad * 180 / PI;
   d["axis"][0] = cfg.axisFwd; d["axis"][1] = cfg.axisLeft; d["axis"][2] = cfg.axisUp;
   d["acc_lsb_g"] = 8192; d["gyro_lsb_dps"] = 65.5;
-  for (int i = 0; i < 5; i++) { d["bands"][i][0] = cfg.bandLo[i]; d["bands"][i][1] = cfg.bandHi[i]; }
+  for (int i = 0; i < 5; i++)
+  {
+    d["bands"][i][0] = cfg.bandLo[i]; d["bands"][i][1] = cfg.bandHi[i];
+  }
+
   d["fan_peak"] = cfg.fanPeakC; d["hb"] = cfg.handbrakeEnabled;
   d["can"] = cfg.canSniff;
   d["speed_cal"] = cfg.speedCal; d["wheel_r"] = cfg.wheelRadius; d["redline"] = cfg.redlineRpm;
@@ -1658,35 +2122,53 @@ void emitConfig() {
   emitJson(d);
 }
 
-void handleCommand(const char* line) {
+void handleCommand(const char* line)
+{
   JsonDocument d;
   if (deserializeJson(d, line)) return;
   const char* cmd = d["cmd"] | "";
   if (!strcmp(cmd, "heartbeat")) lastHeartbeat = millis();
-  else if (!strcmp(cmd, "status")) emitConfig();
-  else if (!strcmp(cmd, "read_dtc")) reqReadDtc = true;
-  else if (!strcmp(cmd, "clear_dtc") && (d["confirm"] | false)) reqClearDtc = true;
-  else if (!strcmp(cmd, "cal_mount_start")) { calMount = true; calSumW = calSumD = 0; }
-  else if (!strcmp(cmd, "cal_mount_stop")) {
+else if (!strcmp(cmd, "status")) emitConfig();
+else if (!strcmp(cmd, "read_dtc")) reqReadDtc = true;
+else if (!strcmp(cmd, "clear_dtc") && (d["confirm"] | false)) reqClearDtc = true;
+else if (!strcmp(cmd, "cal_mount_start"))
+  {
+    calMount = true; calSumW = calSumD = 0;
+  }
+
+else if (!strcmp(cmd, "cal_mount_stop"))
+  {
     calMount = false;
-    if (calSumD > 500) {                  // need ≥0.5 km of driving
+    if (calSumD > 500)
+    { // need ≥0.5 km of driving
       cfg.phiMountRad = asinf(constrain((float)(calSumW / calSumD), -0.5f, 0.5f));
       saveConfig();
     }
+
     emitConfig();
-  } else if (!strcmp(cmd, "cal_gear_start")) { calGear = true; memset(gearN, 0, sizeof(gearN)); }
-  else if (!strcmp(cmd, "cal_gear_stop")) {
+  }
+else if (!strcmp(cmd, "cal_gear_start"))
+  {
+    calGear = true; memset(gearN, 0, sizeof(gearN));
+  }
+
+else if (!strcmp(cmd, "cal_gear_stop"))
+  {
     calGear = false;
-    for (int g = 0; g < 5; g++) {
+    for (int g = 0; g < 5; g++)
+    {
       if (gearN[g] < 10) continue;        // keep defaults for gears not driven
       std::sort(gearSamples[g], gearSamples[g] + gearN[g]);
       float med = gearSamples[g][gearN[g] / 2];
       cfg.bandLo[g] = med * 0.96f; cfg.bandHi[g] = med * 1.04f;
     }
+
     saveConfig();
     emitConfig();
-  } else if (!strcmp(cmd, "ds_list")) dsList();
-  else if (!strcmp(cmd, "ds_role")) {
+  }
+else if (!strcmp(cmd, "ds_list")) dsList();
+else if (!strcmp(cmd, "ds_role"))
+  {
     const char* role = d["role"] | "";
     int idx = d["idx"] | -1;
     int r = -1;
@@ -1698,61 +2180,81 @@ void handleCommand(const char* line) {
     dsResolveRoles();
     dsList();
   }
-  else if (!strcmp(cmd, "elm_mac")) {
+
+else if (!strcmp(cmd, "elm_mac"))
+  {
     strncpy(cfg.elmMac, d["mac"] | "", sizeof(cfg.elmMac) - 1);
     saveConfig();
-  } else if (!strcmp(cmd, "reset_trip")) { trip = Trip(); tripClutchKJ = 0; }
-  else if (!strcmp(cmd, "oled_page")) { oledPage = constrain((int)(d["page"] | 0), 0, 2); alertUntil = 0; }
-  else if (!strcmp(cmd, "set")) {
+  }
+else if (!strcmp(cmd, "reset_trip"))
+  {
+    trip = Trip(); tripClutchKJ = 0;
+  }
+
+else if (!strcmp(cmd, "oled_page"))
+  {
+    oledPage = constrain((int)(d["page"] | 0), 0, 2); alertUntil = 0;
+  }
+
+else if (!strcmp(cmd, "set"))
+  {
     const char* k = d["key"] | "";
     float v = d["val"] | NAN;
     if (isnan(v)) return;
     if (!strcmp(k, "mass")) cfg.massKg = v;
-    else if (!strcmp(k, "ve")) cfg.ve = v;
-    else if (!strcmp(k, "fuel_cal")) cfg.fuelCal = v;
-    else if (!strcmp(k, "price")) cfg.fuelPrice = v;
-    else if (!strcmp(k, "latency_ms")) cfg.obdLatencyMs = v;
-    else if (!strcmp(k, "redline")) cfg.redlineRpm = v;
-    else if (!strcmp(k, "axis_fwd")) cfg.axisFwd = (int)v;
-    else if (!strcmp(k, "axis_left")) cfg.axisLeft = (int)v;
-    else if (!strcmp(k, "axis_up")) cfg.axisUp = (int)v;
-    else if (!strcmp(k, "handbrake")) cfg.handbrakeEnabled = (int)v;
-    else if (!strcmp(k, "can_sniff")) cfg.canSniff = (int)v;      // applies after reboot
-    else if (!strcmp(k, "wheel_r")) cfg.wheelRadius = v;
-    else if (!strcmp(k, "speed_cal")) cfg.speedCal = constrain(v, 0.8f, 1.2f);
-    else if (!strcmp(k, "buzzer")) cfg.buzzerEnabled = (int)v;
-    else if (!strcmp(k, "ill_dim")) cfg.illEnabled = (int)v;
-    else if (!strcmp(k, "road_thr")) cfg.roadThrBase = v;
-    else if (!strcmp(k, "road_thr_kmh")) cfg.roadThrPerKmh = v;
-    else if (!strcmp(k, "scrape_thr")) cfg.scrapeThr = v;
-    else if (!strcmp(k, "rb_drop")) cfg.rbDropG = v;
-    else if (!strcmp(k, "rb_hold_ms")) cfg.rbHoldMs = v;
-    else if (!strcmp(k, "ac_delta")) cfg.acDelta = v;
-    else if (!strcmp(k, "ac_vent_max")) cfg.acVentMax = v;
-    else if (!strcmp(k, "ac_cabin_min")) cfg.acCabinMin = v;
-    else if (!strcmp(k, "brake_k1")) cfg.brakeK1 = v;
-    else if (!strcmp(k, "brake_k2")) cfg.brakeK2 = v;
-    else return;
+  else if (!strcmp(k, "ve")) cfg.ve = v;
+  else if (!strcmp(k, "fuel_cal")) cfg.fuelCal = v;
+  else if (!strcmp(k, "price")) cfg.fuelPrice = v;
+  else if (!strcmp(k, "latency_ms")) cfg.obdLatencyMs = v;
+  else if (!strcmp(k, "redline")) cfg.redlineRpm = v;
+  else if (!strcmp(k, "axis_fwd")) cfg.axisFwd = (int)v;
+  else if (!strcmp(k, "axis_left")) cfg.axisLeft = (int)v;
+  else if (!strcmp(k, "axis_up")) cfg.axisUp = (int)v;
+  else if (!strcmp(k, "handbrake")) cfg.handbrakeEnabled = (int)v;
+  else if (!strcmp(k, "can_sniff")) cfg.canSniff = (int)v;      // applies after reboot
+  else if (!strcmp(k, "wheel_r")) cfg.wheelRadius = v;
+  else if (!strcmp(k, "speed_cal")) cfg.speedCal = constrain(v, 0.8f, 1.2f);
+  else if (!strcmp(k, "buzzer")) cfg.buzzerEnabled = (int)v;
+  else if (!strcmp(k, "ill_dim")) cfg.illEnabled = (int)v;
+  else if (!strcmp(k, "road_thr")) cfg.roadThrBase = v;
+  else if (!strcmp(k, "road_thr_kmh")) cfg.roadThrPerKmh = v;
+  else if (!strcmp(k, "scrape_thr")) cfg.scrapeThr = v;
+  else if (!strcmp(k, "rb_drop")) cfg.rbDropG = v;
+  else if (!strcmp(k, "rb_hold_ms")) cfg.rbHoldMs = v;
+  else if (!strcmp(k, "ac_delta")) cfg.acDelta = v;
+  else if (!strcmp(k, "ac_vent_max")) cfg.acVentMax = v;
+  else if (!strcmp(k, "ac_cabin_min")) cfg.acCabinMin = v;
+  else if (!strcmp(k, "brake_k1")) cfg.brakeK1 = v;
+  else if (!strcmp(k, "brake_k2")) cfg.brakeK2 = v;
+  else return;
     saveConfig();
     emitConfig();
   }
 }
 
-void readCommands() {
+void readCommands()
+{
   static char buf[256];
   static int n = 0;
-  while (Serial.available()) {
+while (Serial.available())
+  {
     char c = Serial.read();
-    if (c == '\n' || c == '\r') {
-      if (n) { buf[n] = 0; handleCommand(buf); n = 0; }
-    } else if (n < 255) buf[n++] = c;
+    if (c == '\n' || c == '\r')
+    {
+      if (n)
+      {
+        buf[n] = 0; handleCommand(buf); n = 0;
+      }
+    }
+  else if (n < 255) buf[n++] = c;
   }
 }
 
 // =============================================================================
 // setup / loop (core 1)
 // =============================================================================
-void setup() {
+void setup()
+{
   Serial.setTxBufferSize(8192);
   Serial.begin(SERIAL_BAUD);
   outQ = xQueueCreate(48, sizeof(Line));
@@ -1774,7 +2276,8 @@ void setup() {
   Wire.setTimeOut(20);
 
   Wire.beginTransmission(OLED_ADDR);
-  if (Wire.endTransmission() == 0 && display.begin(SSD1306_SWITCHCAPVCC, OLED_ADDR)) {
+  if (Wire.endTransmission() == 0 && display.begin(SSD1306_SWITCHCAPVCC, OLED_ADDR))
+  {
     oledOk = true;
     display.clearDisplay();
     display.setTextSize(1);
@@ -1784,6 +2287,7 @@ void setup() {
     display.println(F("Starting..."));
     display.display();
   }
+
   mpuOk = mpuInit();
   inaOk = inaProbe();
 
@@ -1807,10 +2311,11 @@ void setup() {
   xTaskCreatePinnedToCore(obdTask, "obd", 12288, nullptr, 2, nullptr, 0);
 }
 
-void loop() {
+void loop()
+{
   // 1. Drain output queue to USB
   Line l;
-  while (xQueueReceive(outQ, &l, 0) == pdTRUE) Serial.println(l.s);
+while (xQueueReceive(outQ, &l, 0) == pdTRUE) Serial.println(l.s);
 
   // 2. Sensors
   pollImu();
@@ -1822,20 +2327,31 @@ void loop() {
   // 3. Fresh OBD sample → per-sample logic
   ObdState o = obdSnapshot();
   static uint32_t lastSeq = 0;
-  if (o.seq != lastSeq) { lastSeq = o.seq; onFastSample(o); }
+  if (o.seq != lastSeq)
+  {
+    lastSeq = o.seq; onFastSample(o);
+  }
 
   // 4. 1 Hz and 5 Hz work
   uint32_t now = millis();
   static uint32_t last1 = 0, last5 = 0;
-  if (now - last1 >= 1000) {
+  if (now - last1 >= 1000)
+  {
     last1 = now;
     pollDs(isnan(o.speed) ? 0 : o.speed * cfg.speedCal);
-    if (o.connected) { fanCheck(o); slowLogic(o); }
+    if (o.connected)
+    {
+      fanCheck(o); slowLogic(o);
+    }
   }
-  if (now - last5 >= 200) {
+
+  if (now - last5 >= 200)
+  {
     last5 = now;
     if (o.connected) emitTelemetry(o);
   }
+
   drawOled(o);
   delay(1);
 }
+
