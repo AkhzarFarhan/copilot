@@ -146,7 +146,8 @@ The firmware already applies the cooldown listed; the app may add its own deboun
 | `type` | When | Fields |
 | :--- | :--- | :--- |
 | *(none; has `elm`)* | ELM327 state change | `elm`: `connecting`, `connected`, `connect_failed`, `ecu_no_reply`, `lost` |
-| `BOOT` | Every boot | `fw` (version), `boots` (count) |
+| `BOOT` | Every boot | `fw` (version), `boots` (count), `rst` (reset-reason code), `rst_name` (e.g. `POWERON`, `BROWNOUT`, `PANIC`, `TASK_WDT`, `SW`, `UNKNOWN`) |
+| `DIAG` | Every 5 s | `rst`, `rst_name`, `drop` (lines refused since boot), `heap`, `heap_min`, `heap_max` (largest free block), `stk_obd`, `stk_loop` (stack high-water marks), `i2c_err`, `i2c_rec` (I2C recoveries), `imu_ovf` |
 | `CONFIG` | Boot, `status`, after any setting change or calibration | See below |
 | `DISCOVERY` | Each ELM327 connect | `elm_ver`, `proto`, `volt`, `pids` (3 hex bitmaps for PIDs 01–20, 21–40, 41–60), `m06` (raw `0600` reply), `m06_misfire` (bool), `maf` (bool), `ms_plain5`, `ms_suffix5` (ms for 5 requests), `suffix` (bool), `multi` (bool) |
 | `DS18B20` | Boot, `ds_list`, `ds_role` | `probes`: `[{idx, rom, c, role}]` (`role` = `vent` / `outside` / `cabin` when assigned) |

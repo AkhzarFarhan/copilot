@@ -70,6 +70,9 @@
 #include <DallasTemperature.h>
 #include <ArduinoJson.h>
 #include <driver/twai.h>
+#include <freertos/ringbuf.h>
+#include <esp_system.h>
+#include <esp_heap_caps.h>
 #include <math.h>
 #include <algorithm>
 #if !defined(CONFIG_BT_ENABLED) || !defined(CONFIG_BLUEDROID_ENABLED)
@@ -202,21 +205,24 @@ void loadCounters()
 }
 
 // =============================================================================
-// Output: every line goes through one queue → written by loop() on core 1
+// Output: every line goes through one ring buffer → written by loop() on core 1.
+// NOSPLIT: a line is stored whole or dropped whole (counted in droppedLines).
 // =============================================================================
 static const int OUT_LINE_MAX = 768;   // CONFIG line alone is ~680 chars
-QueueHandle_t outQ;
-struct Line
+RingbufHandle_t outRb = nullptr;
+uint32_t droppedLines = 0;           // lines refused since boot (ring full / oversize)
+portMUX_TYPE dropMux = portMUX_INITIALIZER_UNLOCKED;
+void noteDropped()
 {
-  char s[OUT_LINE_MAX];
-};
+  portENTER_CRITICAL(&dropMux); droppedLines++; portEXIT_CRITICAL(&dropMux);
+}
 
 void emitLine(const char* s)
 {
-  Line l;
-  strncpy(l.s, s, OUT_LINE_MAX - 1);
-  l.s[OUT_LINE_MAX - 1] = 0;
-  xQueueSend(outQ, &l, 0);       // drop if full rather than block a task
+  if (!outRb) return;
+  size_t len = strlen(s);
+  if (len >= OUT_LINE_MAX) len = OUT_LINE_MAX - 1;
+  if (xRingbufferSend(outRb, s, len, 0) != pdTRUE) noteDropped();   // drop if full, as before
 }
 
 void emitJson(JsonDocument& d)
@@ -224,6 +230,7 @@ void emitJson(JsonDocument& d)
   char buf[OUT_LINE_MAX];
   size_t n = serializeJson(d, buf, sizeof(buf));
   if (n > 0 && n < sizeof(buf)) emitLine(buf);
+  else noteDropped();
 }
 
 // Event cooldowns (ESP-side; the app has its own debounce too)
@@ -384,6 +391,7 @@ while (SerialBT.available()) SerialBT.read();
   SerialBT.print(cmd);
   SerialBT.print('\r');
   out = "";
+  out.reserve(128);   // one alloc per reply instead of one per char past the SSO
   uint32_t t0 = millis();
 while (millis() - t0 < timeoutMs)
   {
@@ -946,6 +954,11 @@ void obdTask(void*)
 // =============================================================================
 bool mpuOk = false;
 uint32_t i2cErrors = 0, imuOverflows = 0;
+uint32_t i2cRecoveries = 0;        // I2C driver restarts after a stuck-bus streak
+int oledDimState = -1;             // cached OLED dim state (-1 unknown)
+TaskHandle_t obdHandle = nullptr;
+esp_reset_reason_t bootReset = ESP_RST_UNKNOWN;
+int oledInit();                    // fwd: (re)initialise the display after I2C recovery
 
 bool i2cWrite(uint8_t addr, uint8_t reg, uint8_t val)
 {
@@ -994,14 +1007,46 @@ float pickAxis(int code, const float* v)
 // Called for every 200 Hz sample — defined after the detectors
 void onImu(const Imu& s);
 
+// Restart the I2C driver and re-initialise peripherals whose bus wedged
+// (a device holding SDA low on a vibrating CAT6 run).
+void i2cRecover()
+{
+  i2cRecoveries++;
+  Wire.end();
+  Wire.begin(PIN_SDA, PIN_SCL);
+  Wire.setClock(100000);
+  Wire.setTimeOut(20);
+  oledDimState = -1;              // force dim state to be re-sent
+  oledInit();
+  mpuOk = mpuInit();
+}
+
 void pollImu()
 {
-  if (!mpuOk) return;
+  static uint32_t lastPoll = 0;
+  static uint32_t failStreak = 0;
+  static uint32_t lastTry = 0;
+  uint32_t now0 = millis();
+  if (!mpuOk)
+  {
+    // mpuInit() runs in setup(); after that, retry recovery at most 1/s so a
+    // missing/wedged MPU revives without a key cycle but never busy-loops.
+    if (now0 < 500) { lastTry = now0; return; }
+    if (now0 - lastTry < 1000) return;
+    lastTry = now0;
+    i2cRecover();
+    if (!mpuOk) return;
+  }
+  if (now0 - lastPoll < 20) return;   // FIFO holds 425 ms of data; gating loses nothing
+  lastPoll = now0;
   uint8_t c[2];
   if (!i2cRead(MPU_ADDR, 0x72, c, 2))
   {
-    i2cErrors++; return;
+    i2cErrors++;
+    if (++failStreak >= 10) { failStreak = 0; i2cRecover(); }
+    return;
   }
+  failStreak = 0;
 
   uint16_t count = (c[0] << 8) | c[1];
   if (count >= 1008)
@@ -1021,7 +1066,9 @@ while (samples > 0)
     uint8_t buf[120];
     if (!i2cRead(MPU_ADDR, 0x74, buf, take * 12))
     {
-      i2cErrors++; return;
+      i2cErrors++;
+      if (++failStreak >= 10) { failStreak = 0; i2cRecover(); }
+      return;
     }
 
     for (int k = 0; k < take; k++)
@@ -2004,10 +2051,65 @@ void oledAlert(const char* txt)
   alertUntil = millis() + 3000;
 }
 
+int oledInit()
+{
+  oledOk = false;
+  Wire.beginTransmission(OLED_ADDR);
+  if (Wire.endTransmission() != 0) return 0;
+  if (!display.begin(SSD1306_SWITCHCAPVCC, OLED_ADDR)) return 0;
+  oledOk = true;
+  oledDimState = -1;
+  display.clearDisplay();
+  display.setTextSize(1);
+  display.setTextColor(SSD1306_WHITE);
+  display.setCursor(0, 0);
+  display.println(F("Amaze Co-Pilot"));
+  display.println(F("Starting..."));
+  display.display();
+  return 1;
+}
+
+const char* resetName(esp_reset_reason_t r)
+{
+  switch (r)
+  {
+    case ESP_RST_POWERON: return "POWERON";
+    case ESP_RST_SW: return "SW";
+    case ESP_RST_PANIC: return "PANIC";
+    case ESP_RST_INT_WDT: return "INT_WDT";
+    case ESP_RST_TASK_WDT: return "TASK_WDT";
+    case ESP_RST_WDT: return "WDT";
+    case ESP_RST_DEEPSLEEP: return "DEEPSLEEP";
+    case ESP_RST_BROWNOUT: return "BROWNOUT";
+    case ESP_RST_SDIO: return "SDIO";
+    case ESP_RST_EXT: return "EXT";
+    default: return "UNKNOWN";
+  }
+}
+
+void emitDiag()
+{
+  JsonDocument d;
+  d["k"] = "D"; d["type"] = "DIAG"; d["t"] = millis();
+  d["rst"] = (int)bootReset; d["rst_name"] = resetName(bootReset);
+  portENTER_CRITICAL(&dropMux); uint32_t dr = droppedLines; portEXIT_CRITICAL(&dropMux);
+  d["drop"] = dr;
+  d["heap"] = (int)ESP.getFreeHeap();
+  d["heap_min"] = (int)ESP.getMinFreeHeap();
+  d["heap_max"] = (int)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
+  d["stk_obd"] = obdHandle ? (int)uxTaskGetStackHighWaterMark(obdHandle) : -1;
+  d["stk_loop"] = (int)uxTaskGetStackHighWaterMark(nullptr);
+  d["i2c_err"] = i2cErrors; d["i2c_rec"] = i2cRecoveries; d["imu_ovf"] = imuOverflows;
+  emitJson(d);
+}
+
 void drawOled(const ObdState& o)
 {
   if (!oledOk) return;
-  if (cfg.illEnabled) display.dim(digitalRead(PIN_ILL) == LOW);  // ILL on (headlights) → dim
+  {
+    int wantDim = cfg.illEnabled && digitalRead(PIN_ILL) == LOW ? 1 : 0;
+    if (wantDim != oledDimState) { display.dim(wantDim != 0); oledDimState = wantDim; }
+  }
   static uint32_t last = 0;
   if (millis() - last < 500) return;        // 2 Hz: a full frame costs ~95 ms at 100 kHz I2C
   last = millis();
@@ -2080,7 +2182,8 @@ else
     display.printf("ELM %s %.1fHz\n", o.connected ? "OK" : "--", o.fastHz);
     display.printf("sfx:%d multi:%d maf:%d\n", useCountSuffix, useMulti, o.hasMaf);
     display.printf("DTC s:%d p:%d\n", o.dtcStored, o.dtcPending);
-    display.printf("I2C err:%lu ovf:%lu\n", (unsigned long)i2cErrors, (unsigned long)imuOverflows);
+    display.printf("I2C err:%lu ovf:%lu rec:%lu\n", (unsigned long)i2cErrors, (unsigned long)imuOverflows, (unsigned long)i2cRecoveries);
+    display.printf("rst:%s drop:%lu\n", resetName(bootReset), (unsigned long)droppedLines);
     display.printf("INA:%d DS:%d CAN:%d\n", inaOk, dsCount, canOk);
     display.printf("phi %.2f deg\n", cfg.phiMountRad * 180 / PI);
     display.printf("fan pk %.1fC\n", cfg.fanPeakC);
@@ -2257,7 +2360,9 @@ void setup()
 {
   Serial.setTxBufferSize(8192);
   Serial.begin(SERIAL_BAUD);
-  outQ = xQueueCreate(48, sizeof(Line));
+  bootReset = esp_reset_reason();
+  enableLoopWDT();   // loop() restart if it ever wedges; OBD task excluded (BT may block >10 s)
+  outRb = xRingbufferCreate(12288, RINGBUF_TYPE_NOSPLIT);
   loadConfig();
   loadCounters();
   ctr.boots++;
@@ -2275,18 +2380,7 @@ void setup()
   Wire.setClock(100000);                    // long flat-CAT6 runs
   Wire.setTimeOut(20);
 
-  Wire.beginTransmission(OLED_ADDR);
-  if (Wire.endTransmission() == 0 && display.begin(SSD1306_SWITCHCAPVCC, OLED_ADDR))
-  {
-    oledOk = true;
-    display.clearDisplay();
-    display.setTextSize(1);
-    display.setTextColor(SSD1306_WHITE);
-    display.setCursor(0, 0);
-    display.println(F("Amaze Co-Pilot"));
-    display.println(F("Starting..."));
-    display.display();
-  }
+  oledInit();
 
   mpuOk = mpuInit();
   inaOk = inaProbe();
@@ -2303,19 +2397,30 @@ void setup()
   JsonDocument d;
   d["k"] = "D"; d["type"] = "BOOT"; d["t"] = millis();
   d["fw"] = "copilot-1.0"; d["boots"] = ctr.boots;
+  d["rst"] = (int)bootReset; d["rst_name"] = resetName(bootReset);
   emitJson(d);
   emitConfig();
   if (dsCount) dsList();
   buzzStart(&BUZZ_BOOT);                     // 60 ms chirp at boot = buzzer wired correctly
 
-  xTaskCreatePinnedToCore(obdTask, "obd", 12288, nullptr, 2, nullptr, 0);
+  xTaskCreatePinnedToCore(obdTask, "obd", 12288, nullptr, 2, &obdHandle, 0);
 }
 
 void loop()
 {
-  // 1. Drain output queue to USB
-  Line l;
-while (xQueueReceive(outQ, &l, 0) == pdTRUE) Serial.println(l.s);
+  // 1. Drain output ring buffer to USB
+  if (outRb)
+  {
+    size_t itemLen = 0;
+    void* item = xRingbufferReceive(outRb, &itemLen, 0);
+    while (item)
+    {
+      Serial.write((const uint8_t*)item, itemLen);
+      Serial.write("\r\n", 2);
+      vRingbufferReturnItem(outRb, item);
+      item = xRingbufferReceive(outRb, &itemLen, 0);
+    }
+  }
 
   // 2. Sensors
   pollImu();
@@ -2334,7 +2439,8 @@ while (xQueueReceive(outQ, &l, 0) == pdTRUE) Serial.println(l.s);
 
   // 4. 1 Hz and 5 Hz work
   uint32_t now = millis();
-  static uint32_t last1 = 0, last5 = 0;
+  static uint32_t last1 = 0, last5 = 0, lastDiag = 0;
+  if (now - lastDiag >= 5000) { lastDiag = now; emitDiag(); }
   if (now - last1 >= 1000)
   {
     last1 = now;
