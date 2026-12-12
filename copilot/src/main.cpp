@@ -45,7 +45,8 @@
 *   ds_list | ds_role {"role":"vent"|"outside"|"cabin","idx":<n from ds_list>} |
 *   set {"key":"<cfg key>","val":<number>} | elm_mac {"mac":"AA:BB:CC:DD:EE:FF"} |
 *   reset_trip | oled_page {"page":0-2} (0 gauges, 1 trip, 2 diagnostics) |
-*   heartbeat (app sends every ~3 s; buzzer stays silent while it arrives)
+*   heartbeat (app sends every ~3 s; buzzer stays silent while it arrives) |
+*   reboot (restart the ESP32; the current trip survives)
 * Full field-by-field reference: PROTOCOL.md in the repository root.
 * ---------------------------------------------------------------------------
 * PIN MAP (ESP32-WROOM DevKit V1 / esp32dev)
@@ -73,6 +74,8 @@
 #include <freertos/ringbuf.h>
 #include <esp_system.h>
 #include <esp_heap_caps.h>
+#include <esp_rom_crc.h>
+#include <stddef.h>
 #include <math.h>
 #include <algorithm>
 #if !defined(CONFIG_BT_ENABLED) || !defined(CONFIG_BLUEDROID_ENABLED)
@@ -365,6 +368,25 @@ ObdState obdSnapshot()
   return s;
 }
 
+// Never let a dropped ELM327 leave old readings looking live: fast-lane values go
+// unknown after 2 s without a reply, and everything goes unknown once disconnected.
+// Every consumer already treats NAN as "no data".
+static const uint32_t OBD_STALE_MS = 2000;
+ObdState obdFreshen(ObdState s)
+{
+  bool fastStale = !s.connected || !s.tFast || millis() - s.tFast > OBD_STALE_MS;
+  if (fastStale)
+  {
+    s.rpm = s.speed = s.thr = s.load = s.map = s.maf = NAN;
+  }
+  if (!s.connected)
+  {
+    s.ect = s.iat = s.volt = s.stft = s.ltft = s.baro = NAN;
+    s.fuelStatus = -1;
+  }
+  return s;
+}
+
 volatile bool reqReadDtc = false, reqClearDtc = false;
 
 // =============================================================================
@@ -387,13 +409,13 @@ bool pidSupported(uint8_t pid)
 // Send a command, collect the reply up to the '>' prompt. Returns cleaned lines.
 bool elmCmd(const char* cmd, String& out, uint32_t timeoutMs = 600)
 {
-while (SerialBT.available()) SerialBT.read();
+  while (SerialBT.available()) SerialBT.read();
   SerialBT.print(cmd);
   SerialBT.print('\r');
   out = "";
   out.reserve(128);   // one alloc per reply instead of one per char past the SSO
   uint32_t t0 = millis();
-while (millis() - t0 < timeoutMs)
+  while (millis() - t0 < timeoutMs)
   {
   while (SerialBT.available())
     {
@@ -429,7 +451,7 @@ String elmJoin(const String& r)
   String out;
   bool multi = r.indexOf("0:") >= 0;
   int start = 0;
-while (start < (int)r.length())
+  while (start < (int)r.length())
   {
     int end = r.indexOf('\r', start);
     if (end < 0) end = r.length();
@@ -494,7 +516,7 @@ int parseMode01(const String& joined, float* outVals, uint8_t* outPids, int maxN
   if (i < 0) return 0;
   i += 2;
   int n = 0;
-while (i + 2 <= (int)joined.length() && n < maxN)
+  while (i + 2 <= (int)joined.length() && n < maxN)
   {
     int pid = hexByte(joined, i);
     if (pid < 0) break;
@@ -704,7 +726,13 @@ void readMode06()
   emitJson(d);
 }
 
-void runEngineDoctor(bool announce)
+// Pending codes already announced this boot (a flaky ELM link reconnects often;
+// each reconnect re-reads codes but must not repeat the spoken announcement).
+char announcedDtc[16][6];
+int nAnnouncedDtc = 0;
+
+// full = false on reconnects: codes only, no freeze frame / Mode 06 (same drive).
+void runEngineDoctor(bool announce, bool full)
 {
   JsonDocument d;
   d["k"] = "S"; d["type"] = "DTC"; d["t"] = millis();
@@ -719,10 +747,26 @@ void runEngineDoctor(bool announce)
   if (announce && np > 0)
   {
     JsonDocument x;
-    x["codes"] = d["pending"];
-    emitEvent("DTC_PENDING", 3, "New pending engine code. Check the dashboard for details.", "soft_bell", 0, true, &x);
+    JsonArray fresh = x["codes"].to<JsonArray>();
+    for (JsonVariant c : d["pending"].as<JsonArray>())
+    {
+      const char* code = c.as<const char*>();
+      bool seen = false;
+      for (int i = 0; i < nAnnouncedDtc; i++) if (!strcmp(announcedDtc[i], code)) seen = true;
+      if (seen) continue;
+      fresh.add(code);
+      if (nAnnouncedDtc < 16)
+      {
+        strncpy(announcedDtc[nAnnouncedDtc], code, 5);
+        announcedDtc[nAnnouncedDtc][5] = 0;
+        nAnnouncedDtc++;
+      }
+    }
+    if (fresh.size() > 0)
+      emitEvent("DTC_PENDING", 3, "New pending engine code. Check the dashboard for details.", "soft_bell", 600000, true, &x);
   }
 
+  if (!full) return;
   if (ns > 0 || np > 0) readFreezeFrame();
   readMode06();
 }
@@ -749,7 +793,7 @@ bool elmConnect()
   bool ok;
   emitStatus("connecting");
   if (cfg.elmMac[0] && parseMac(cfg.elmMac, mac)) ok = SerialBT.connect(mac);
-else ok = SerialBT.connect(String(cfg.elmName));
+  else ok = SerialBT.connect(String(cfg.elmName));
   if (!ok)
   {
     emitStatus("connect_failed"); return false;
@@ -775,6 +819,9 @@ uint32_t parseBitmap(const String& r, const char* hdr)
   return m;
 }
 
+bool discoveryDone = false;      // full discovery + speed tests done this boot
+uint32_t elmReconnects = 0;      // successful connections after the first
+
 bool elmInit()
 {
   String r;
@@ -782,6 +829,15 @@ bool elmInit()
   const char* init[] = {"ATE0", "ATL0", "ATS0", "ATH0", "ATCAF1", "ATAT2"};
   for (auto c : init) if (!elmCmd(c, r, 800)) return false;
   elmCmd(cfg.protoKnown ? "ATSP6" : "ATSP0", r, 800);
+
+  // Reconnect after a dropout: the ECU and adapter haven't changed, so reuse the
+  // discovery and speed-test results from this boot. Only confirm the ECU answers.
+  if (discoveryDone)
+  {
+    if (elmCmd("0100", r, 6000) && elmReplyOk(r) && parseBitmap(r, "4100")) return true;
+    emitStatus("ecu_no_reply");
+    return false;
+  }
 
   JsonDocument d;
   d["k"] = "D"; d["type"] = "DISCOVERY"; d["t"] = millis();
@@ -832,6 +888,7 @@ bool elmInit()
   d["ms_plain5"] = tPlain; d["ms_suffix5"] = tSfx;
   d["suffix"] = useCountSuffix; d["multi"] = useMulti;
   emitJson(d);
+  discoveryDone = true;
   return true;
 }
 
@@ -856,8 +913,11 @@ void obdTask(void*)
       SerialBT.disconnect(); vTaskDelay(pdMS_TO_TICKS(3000)); continue;
     }
 
+    static bool firstSession = true;
+    if (!firstSession) elmReconnects++;
     portENTER_CRITICAL(&obdMux); obd.connected = true; portEXIT_CRITICAL(&obdMux);
-    runEngineDoctor(true);
+    runEngineDoctor(true, firstSession);
+    firstSession = false;
 
     // Two-lane scheduler
     static const uint8_t fastAll[] = {0x0C, 0x0D, 0x11, 0x04, 0x0B};
@@ -887,7 +947,7 @@ void obdTask(void*)
 
       if (reqReadDtc)
       {
-        reqReadDtc = false; runEngineDoctor(false);
+        reqReadDtc = false; runEngineDoctor(false, true);
       }
 
       // Fast lane
@@ -958,7 +1018,7 @@ uint32_t i2cRecoveries = 0;        // I2C driver restarts after a stuck-bus stre
 int oledDimState = -1;             // cached OLED dim state (-1 unknown)
 TaskHandle_t obdHandle = nullptr;
 esp_reset_reason_t bootReset = ESP_RST_UNKNOWN;
-int oledInit();                    // fwd: (re)initialise the display after I2C recovery
+int oledInit(bool splash);         // fwd: (re)initialise the display
 
 bool i2cWrite(uint8_t addr, uint8_t reg, uint8_t val)
 {
@@ -1007,35 +1067,105 @@ float pickAxis(int code, const float* v)
 // Called for every 200 Hz sample — defined after the detectors
 void onImu(const Imu& s);
 
-// Restart the I2C driver and re-initialise peripherals whose bus wedged
-// (a device holding SDA low on a vibrating CAT6 run).
+// True if a device acknowledges its address (one short transaction).
+bool i2cProbe(uint8_t addr)
+{
+  Wire.beginTransmission(addr);
+  return Wire.endTransmission() == 0;
+}
+
+// SDA held low with no transaction running = a device is stuck mid-byte, or an
+// unpowered module's input clamps are pulling the bus down.
+bool i2cBusStuck()
+{
+  for (int i = 0; i < 3; i++)
+  {
+    if (digitalRead(PIN_SDA) == HIGH) return false;
+    delayMicroseconds(10);
+  }
+  return true;
+}
+
+// Standard I2C bus clear: clock SCL up to 9 times until the stuck slave
+// releases SDA, then send a STOP. Runs with the I2C driver detached.
+void i2cBusClear()
+{
+  Wire.end();
+  pinMode(PIN_SDA, INPUT_PULLUP);
+  pinMode(PIN_SCL, OUTPUT_OPEN_DRAIN);
+  digitalWrite(PIN_SCL, HIGH);
+  delayMicroseconds(10);
+  for (int i = 0; i < 9 && digitalRead(PIN_SDA) == LOW; i++)
+  {
+    digitalWrite(PIN_SCL, LOW);  delayMicroseconds(10);
+    digitalWrite(PIN_SCL, HIGH); delayMicroseconds(10);
+  }
+  pinMode(PIN_SDA, OUTPUT_OPEN_DRAIN);   // STOP: SDA low → high while SCL high
+  digitalWrite(PIN_SDA, LOW);  delayMicroseconds(10);
+  digitalWrite(PIN_SCL, HIGH); delayMicroseconds(10);
+  digitalWrite(PIN_SDA, HIGH); delayMicroseconds(10);
+  pinMode(PIN_SDA, INPUT);
+  pinMode(PIN_SCL, INPUT);
+}
+
+uint32_t mpuNextTry = 0, mpuBackoff = 1000;   // re-detection schedule while the MPU is absent
+uint32_t lastImuSampleMs = 0;                  // millis() of the last IMU sample processed
+bool oledNeedsInit = false;                    // set after a bus restart; drawOled re-inits
+
+// Restart the I2C driver after the bus jammed. Devices are re-detected by
+// their own paths (MPU: pollImu probe; OLED: drawOled), never by a busy loop.
 void i2cRecover()
 {
   i2cRecoveries++;
-  Wire.end();
+  i2cBusClear();
   Wire.begin(PIN_SDA, PIN_SCL);
   Wire.setClock(100000);
   Wire.setTimeOut(20);
-  oledDimState = -1;              // force dim state to be re-sent
-  oledInit();
-  mpuOk = mpuInit();
+  oledNeedsInit = true;
+  mpuOk = false;
+  mpuNextTry = millis();          // probe the MPU straight away
+  mpuBackoff = 1000;
+}
+
+// Called every loop: restart the driver if SDA is jammed, at most every 2 s,
+// backing off to 30 s while it stays jammed (e.g. a module lost its power).
+void i2cMaintain()
+{
+  static uint32_t nextRecover = 0, recoverBackoff = 2000;
+  if (!i2cBusStuck())
+  {
+    recoverBackoff = 2000;
+    return;
+  }
+  uint32_t now = millis();
+  if ((int32_t)(now - nextRecover) < 0) return;
+  i2cRecover();
+  nextRecover = now + recoverBackoff;
+  recoverBackoff = min<uint32_t>(recoverBackoff * 2, 30000);
 }
 
 void pollImu()
 {
   static uint32_t lastPoll = 0;
   static uint32_t failStreak = 0;
-  static uint32_t lastTry = 0;
   uint32_t now0 = millis();
   if (!mpuOk)
   {
-    // mpuInit() runs in setup(); after that, retry recovery at most 1/s so a
-    // missing/wedged MPU revives without a key cycle but never busy-loops.
-    if (now0 < 500) { lastTry = now0; return; }
-    if (now0 - lastTry < 1000) return;
-    lastTry = now0;
-    i2cRecover();
-    if (!mpuOk) return;
+    // Absent or unpowered MPU: one cheap address probe, backing off 1 → 30 s.
+    // Only a probe that answers pays for mpuInit() (which has a 100 ms reset delay).
+    if ((int32_t)(now0 - mpuNextTry) < 0) return;
+    if (i2cProbe(MPU_ADDR) && mpuInit())
+    {
+      mpuOk = true;
+      mpuBackoff = 1000;
+      failStreak = 0;
+    }
+    else
+    {
+      mpuNextTry = now0 + mpuBackoff;
+      mpuBackoff = min<uint32_t>(mpuBackoff * 2, 30000);
+      return;
+    }
   }
   if (now0 - lastPoll < 20) return;   // FIFO holds 425 ms of data; gating loses nothing
   lastPoll = now0;
@@ -1043,7 +1173,15 @@ void pollImu()
   if (!i2cRead(MPU_ADDR, 0x72, c, 2))
   {
     i2cErrors++;
-    if (++failStreak >= 10) { failStreak = 0; i2cRecover(); }
+    if (++failStreak >= 10)
+    {
+      // 10 failures in a row: MPU gone or bus jammed. i2cMaintain() handles a
+      // jammed bus; here the MPU just goes back to probe-and-backoff.
+      failStreak = 0;
+      mpuOk = false;
+      mpuNextTry = now0;
+      mpuBackoff = 1000;
+    }
     return;
   }
   failStreak = 0;
@@ -1060,14 +1198,20 @@ void pollImu()
   static uint32_t tLast = 0;
   uint32_t now = millis();
   if (tLast == 0 || now - tLast > 500) tLast = now - samples * 5;
-while (samples > 0)
+  while (samples > 0)
   {
     uint8_t take = min<uint16_t>(samples, 10);         // ≤120 bytes per I2C read
     uint8_t buf[120];
     if (!i2cRead(MPU_ADDR, 0x74, buf, take * 12))
     {
       i2cErrors++;
-      if (++failStreak >= 10) { failStreak = 0; i2cRecover(); }
+      if (++failStreak >= 10)
+      {
+        failStreak = 0;
+        mpuOk = false;
+        mpuNextTry = now;
+        mpuBackoff = 1000;
+      }
       return;
     }
 
@@ -1101,6 +1245,7 @@ while (samples > 0)
 // =============================================================================
 bool inaOk = false;
 float inaVolt = NAN;
+bool inaLeadOff = false;      // module answers but its 12 V lead reads ~0 V
 bool inaProbe()
 {
   uint8_t id[2];
@@ -1110,47 +1255,82 @@ bool inaProbe()
   return Wire.endTransmission() == 0;
 }
 
+// Crank capture state (file scope so it can be reset when the INA226 drops out)
+bool inaCranking = false;
+float inaVMin = 99;
+uint32_t inaCrankStart = 0;
+
 void pollIna()
 {
-  if (!inaOk) return;
-  static uint32_t last = 0;
+  static uint32_t last = 0, nextProbe = 0;
+  static int failStreak = 0;
   uint32_t now = millis();
+  if (!inaOk)
+  {
+    // Absent or unplugged module: re-probe every 5 s (re-applies its config).
+    if ((int32_t)(now - nextProbe) < 0) return;
+    nextProbe = now + 5000;
+    if (!i2cProbe(INA_ADDR) || !inaProbe()) return;
+    inaOk = true;
+    failStreak = 0;
+  }
   // 100 Hz for the first 20 s after boot (cranking window) or when sagging, else 2 Hz
-  uint32_t period = (now < 20000 || (inaVolt < 12.0f)) ? 10 : 500;
+  uint32_t period = (now < 20000 || inaVolt < 12.0f) ? 10 : 500;
   if (now - last < period) return;
   last = now;
   uint8_t b[2];
   if (!i2cRead(INA_ADDR, 0x02, b, 2))
   {
-    i2cErrors++; return;
+    i2cErrors++;
+    if (++failStreak >= 3)
+    {
+      // Gone: no stale voltage on the OLED or in the charging alarms
+      inaOk = false;
+      inaVolt = NAN;
+      inaCranking = false;
+      nextProbe = now + 5000;
+    }
+    return;
   }
+  failStreak = 0;
 
   inaVolt = ((b[0] << 8) | b[1]) * 0.00125f;
 
   // Crank capture: dip below 11.0 V, then recovery above 12.5 V
-  static bool cranking = false;
-  static float vMin = 99;
-  static uint32_t tStart = 0;
-  if (!cranking && inaVolt < 11.0f)
+  if (!inaCranking && inaVolt < 11.0f)
   {
-    cranking = true; vMin = inaVolt; tStart = now;
+    inaCranking = true; inaVMin = inaVolt; inaCrankStart = now;
   }
 
-  if (cranking)
+  if (inaCranking)
   {
-    vMin = min(vMin, inaVolt);
-    if (inaVolt > 12.5f && now - tStart > 200)
+    inaVMin = min(inaVMin, inaVolt);
+    if (inaVolt > 12.5f && now - inaCrankStart > 200)
     {
-      cranking = false;
+      inaCranking = false;
+      // A real crank lasts a few seconds and never dips below ~6 V. Anything
+      // else is the 12 V lead coming loose and back: no event.
+      uint32_t ms = now - inaCrankStart;
+      if (ms > 5000 || inaVMin < 6.0f) return;
       JsonDocument x;
-      x["vmin"] = roundf(vMin * 100) / 100;
-      x["ms"] = now - tStart;
-      bool weak = vMin < 9.5f;
+      x["vmin"] = roundf(inaVMin * 100) / 100;
+      x["ms"] = ms;
+      bool weak = inaVMin < 9.5f;
       emitEvent(weak ? "BATTERY_WEAK" : "CRANK", 3,
       weak ? "Battery dipped below 9.5 volts while cranking. Have it tested." : "",
       weak ? "soft_bell" : "", 0, weak, &x);
     }
   }
+}
+
+// Battery voltage for display and alarms: the INA226 when it reads plausibly,
+// else the ELM327's ATRV. Below 5 V while the ELM sees >11 V means the INA's
+// 12 V lead is off, so it is ignored (and reported in DIAG).
+float battVolt(const ObdState& o)
+{
+  inaLeadOff = inaOk && !isnan(inaVolt) && inaVolt < 5.0f && !isnan(o.volt) && o.volt > 11.0f;
+  if (inaOk && !isnan(inaVolt) && !inaLeadOff) return inaVolt;
+  return o.volt;
 }
 
 OneWire oneWire(PIN_ONEWIRE);
@@ -1165,7 +1345,11 @@ float ventC = NAN, outsideC = NAN, cabinC = NAN;
 
 bool romEmpty(const uint8_t* a)
 {
-  for (int i = 0; i < 8; i++) if (a[i]) return false; return true;
+  for (int i = 0; i < 8; i++)
+  {
+    if (a[i]) return false;
+  }
+  return true;
 }
 
 // Map saved role addresses to the probes found on the bus. Roles never
@@ -1212,11 +1396,41 @@ void dsList()
   emitJson(d);
 }
 
+// Re-scan the 1-Wire bus: picks up probes plugged in after boot, or
+// replaced/removed ones. Roles stay tied to ROM addresses.
+void dsRescan()
+{
+  DeviceAddress found[DS_MAX];
+  ds.begin();
+  ds.setWaitForConversion(false);
+  int n = min(DS_MAX, (int)ds.getDeviceCount());
+  for (int i = 0; i < n; i++) ds.getAddress(found[i], i);
+  bool changed = n != dsCount;
+  for (int i = 0; i < n && !changed; i++) changed = memcmp(found[i], dsAddr[i], 8) != 0;
+  if (changed)
+  {
+    dsCount = n;
+    for (int i = 0; i < n; i++) memcpy(dsAddr[i], found[i], 8);
+    for (int i = 0; i < DS_MAX; i++) dsLast[i] = NAN;
+    dsResolveRoles();
+    dsList();
+  }
+  if (dsCount) ds.requestTemperatures();
+}
+
 void pollDs(float speedKmh)
 {
-  if (dsCount == 0) return;
-  static uint32_t last = 0, fastSince = 0;
+  static uint32_t last = 0, fastSince = 0, lastScan = 0;
+  static int outsideMisses = 0;
   uint32_t now = millis();
+  if (now - lastScan >= 30000)
+  {
+    lastScan = now;
+    dsRescan();
+    last = now;                                  // give the new conversion a full second
+    return;
+  }
+  if (dsCount == 0) return;
   if (now - last < 1000) return;
   last = now;
   for (int i = 0; i < dsCount; i++)
@@ -1235,8 +1449,11 @@ void pollDs(float speedKmh)
   {
     if (!fastSince) fastSince = now;
   }
-else fastSince = 0;
+  else fastSince = 0;
   if (!isnan(v[1]) && (isnan(outsideC) || (fastSince && now - fastSince > 60000))) outsideC = v[1];
+  // Unplugged outside probe: don't keep showing its last reading forever
+  outsideMisses = isnan(v[1]) ? outsideMisses + 1 : 0;
+  if (outsideMisses >= 10) outsideC = NAN;
 
   // AC health: while the AC is clearly cooling (vent ≥4 °C below cabin) for 5 min,
   // a healthy Amaze AC delivers well under 14 °C at the centre vent.  TUNE
@@ -1246,13 +1463,13 @@ else fastSince = 0;
   {
     if (!coolingSince) coolingSince = now;
   }
-else coolingSince = 0;
+  else coolingSince = 0;
   bool weak = cooling && now - coolingSince > 300000 && ventC > cfg.acVentMax && cabinC > cfg.acCabinMin;
   if (weak)
   {
     if (!weakSince) weakSince = now;
   }
-else weakSince = 0;
+  else weakSince = 0;
   if (weakSince && now - weakSince > 120000)
   {
     JsonDocument x; x["vent_c"] = ventC; x["cabin_c"] = cabinC;
@@ -1260,9 +1477,10 @@ else weakSince = 0;
   }
 }
 
+bool hbFault = false;          // handbrake input judged broken this boot (alarm muted)
 bool handbrakeOn()
 {
-  return cfg.handbrakeEnabled && digitalRead(PIN_HANDBRAKE) == HIGH;
+  return cfg.handbrakeEnabled && !hbFault && digitalRead(PIN_HANDBRAKE) == HIGH;
 }
 
 bool canOk = false;
@@ -1284,13 +1502,14 @@ void pollCan()
 {
   if (!canOk) return;
   twai_message_t m;
-while (twai_receive(&m, 0) == ESP_OK)
+  while (twai_receive(&m, 0) == ESP_OK)
   {
     int i = 0;
   while (i < nCanIds && canIds[i].id != m.identifier) i++;
     if (i == nCanIds)
     {
-      if (nCanIds >= 64) continue; canIds[nCanIds++] = {m.identifier, 0, 0, {0}};
+      if (nCanIds >= 64) continue;
+      canIds[nCanIds++] = {m.identifier, 0, 0, {0}};
     }
 
     canIds[i].n++;
@@ -1420,7 +1639,7 @@ struct RoadDet
   float speedAtHit = 0;
 };
 RoadDet road;
-float curSpeedKmh = 0;
+float curSpeedKmh = NAN;   // physical speed for the IMU detectors; NAN = unknown
 
 void roadDetect(const Imu& s)
 {
@@ -1429,10 +1648,10 @@ void roadDetect(const Imu& s)
   float d = s.up - road.prevUp;
   road.prevUp = s.up;
   road.hfEnergy = road.hfEnergy * 0.9f + d * d;        // ~50 ms window
-  if (curSpeedKmh < 3)
+  if (!(curSpeedKmh >= 3))
   {
     road.t1 = 0; return;
-  } // ignore door slams at rest
+  } // ignore door slams at rest; NAN (OBD stale) also pauses the detector
 
   float thr = cfg.roadThrBase + cfg.roadThrPerKmh * curSpeedKmh;
   float v = curSpeedKmh / 3.6f;
@@ -1484,9 +1703,9 @@ Rollback rb;
 float curThr = 0;
 void rollbackDetect(const Imu& s)
 {
-  if (curSpeedKmh > 0.5f)
+  if (!(curSpeedKmh <= 0.5f))
   {
-    rb = Rollback(); return;
+    rb = Rollback(); return;   // moving, or speed unknown (OBD stale): never arm
   }
 
   if (!rb.stoppedSince) rb.stoppedSince = s.t;
@@ -1497,7 +1716,7 @@ void rollbackDetect(const Imu& s)
   } // 0.5 s baseline
 
   float base = rb.base / rb.baseN;
-  if (dv.gradeDeg < 3) return;
+  if (!(dv.gradeDeg >= 3)) return;                     // flat, or grade unknown
   if (dv.fxFast < base - cfg.rbDropG && curThr < 5)
   {
     if (!rb.below) rb.below = s.t;
@@ -1507,11 +1726,28 @@ void rollbackDetect(const Imu& s)
       rb.below = 0;
     }
   }
-else rb.below = 0;
+  else rb.below = 0;
+}
+
+bool imuFresh()
+{
+  return mpuOk && lastImuSampleMs && millis() - lastImuSampleMs < 250;
 }
 
 void onImu(const Imu& s)
 {
+  // After a gap (MPU unplugged / bus jammed) the filters and detectors hold
+  // stale state: re-seed them from the first new sample instead.
+  if (!lastImuSampleMs || millis() - lastImuSampleMs > 250)
+  {
+    dv.fxLp = dv.fxFast = dv.fxDelayed = s.fwd;
+    for (int i = 0; i < 64; i++) fxHist[i] = s.fwd;
+    road.upLp = road.prevUp = s.up;
+    road.hfEnergy = 0;
+    road.t1 = 0;
+    rb = Rollback();
+  }
+  lastImuSampleMs = millis();
   dv.fxLp += (s.fwd - dv.fxLp) * 0.01f;                // τ ≈ 0.5 s
   dv.fxFast += (s.fwd - dv.fxFast) * 0.05f;            // τ ≈ 0.1 s
   static int dec = 0;
@@ -1554,6 +1790,54 @@ struct Trip
 }
 trip;
 
+// Trip continuity across ESP32 restarts (crash, watchdog, brownout, reboot
+// command). RTC slow memory keeps its contents through those resets but not
+// through a real power-off, so a key cycle still starts a fresh trip.
+// Stored as raw bytes: a C++ object here would be re-constructed (zeroed) at boot.
+struct RtcSave
+{
+  uint32_t magic;
+  Trip trip;
+  float clutchKJ;
+  Counters ctr;
+  uint32_t crc;
+};
+RTC_NOINIT_ATTR uint8_t rtcBuf[sizeof(RtcSave)];
+static const uint32_t RTC_MAGIC = 0xA3A2E013;
+bool tripRestored = false;
+
+uint32_t rtcCrc(const RtcSave& r)
+{
+  return esp_rom_crc32_le(0, (const uint8_t*)&r, offsetof(RtcSave, crc));
+}
+
+void rtcStore()
+{
+  RtcSave r;
+  memset((void*)&r, 0, sizeof(r));        // deterministic padding for the CRC
+  r.magic = RTC_MAGIC;
+  r.trip = trip;
+  r.clutchKJ = tripClutchKJ;
+  r.ctr = ctr;
+  r.crc = rtcCrc(r);
+  memcpy(rtcBuf, &r, sizeof(r));
+}
+
+// Restores trip + counters only after a restart that kept RTC memory.
+bool rtcRestore(esp_reset_reason_t why)
+{
+  bool kept = why == ESP_RST_PANIC || why == ESP_RST_INT_WDT || why == ESP_RST_TASK_WDT ||
+              why == ESP_RST_WDT || why == ESP_RST_BROWNOUT || why == ESP_RST_SW;
+  RtcSave r;
+  memcpy((void*)&r, rtcBuf, sizeof(r));
+  memset(rtcBuf, 0, sizeof(rtcBuf));      // one-shot: never restore the same snapshot twice
+  if (!kept || r.magic != RTC_MAGIC || r.crc != rtcCrc(r)) return false;
+  trip = r.trip;
+  tripClutchKJ = r.clutchKJ;
+  ctr = r.ctr;                             // fresher than NVS (saved every 1 s, NVS every 60 s)
+  return true;
+}
+
 // Dyno run
 struct DynoBin
 {
@@ -1565,6 +1849,10 @@ bool dynoActive = false;
 void clutchMeter(const ObdState& o, uint32_t t)
 {
   float kmh = o.speed, rpm = o.rpm;
+  // Slip heat needs live IMU force; without it the buffered phase is discarded
+  // (the worn-clutch check below uses OBD only and keeps running).
+  bool imuOk = imuFresh();
+  if (!imuOk) cbufN = 0;
   int gLock = (kmh >= 5) ? gearFromRatio(rpm, kmh, 0.06f) : 0;
   if (gLock > 0)
   {
@@ -1573,7 +1861,7 @@ void clutchMeter(const ObdState& o, uint32_t t)
       lockGear = gLock; lockCount = 1;
     }
   }
-else lockCount = 0;
+  else lockCount = 0;
 
   if (lockCount >= 3 && cbufN > 0)
   { // just locked: settle the slip phase
@@ -1605,7 +1893,7 @@ else lockCount = 0;
     cbufN = 0;
   }
 
-  if (lockCount == 0)
+  if (lockCount == 0 && imuOk)
   {
     if (kmh < 1 && rpm < 1100)
     {
@@ -1635,14 +1923,16 @@ else lockCount = 0;
       creep = 0;
     }
   }
-else creep = 0;
+  else creep = 0;
 }
 
 void ghatCoach(const ObdState& o, float dtS)
 {
   float v = o.speed * cfg.speedCal / 3.6f;
-  // Brake power estimate (throttle closed)
-  float Fret = -cfg.massKg * dv.fxDelayed * G;           // total retarding force
+  // Brake power estimate (throttle closed). Without live IMU force no heat is
+  // added — the model only cools — so a frozen braking reading can't build up
+  // a false BRAKE_HOT alarm.
+  float Fret = imuFresh() ? -cfg.massKg * dv.fxDelayed * G : 0;   // total retarding force
   float Feng = 0;
   if (dv.gear >= 1 && o.thr < 2 && !isnan(o.rpm))
   {
@@ -1659,7 +1949,7 @@ void ghatCoach(const ObdState& o, float dtS)
   dT = max(0.0f, dT);
   dv.brakeIdx = constrain(dT / 300.0f * 100.0f, 0.0f, 100.0f);
   if (dv.brakeIdx >= 80) emitEvent("BRAKE_HOT_80", 1, "Brakes very hot. Pull over safely and let them cool.", "alert_urgent", 120000);
-else if (dv.brakeIdx >= 60) emitEvent("BRAKE_HOT_60", 2, "Brakes getting hot. Use a lower gear.", "double_marimba", 180000);
+  else if (dv.brakeIdx >= 60) emitEvent("BRAKE_HOT_60", 2, "Brakes getting hot. Use a lower gear.", "double_marimba", 180000);
 
   // v1 rules: sustained descent, closed throttle, braking, high gear or neutral
   static float descentS = 0;
@@ -1681,6 +1971,11 @@ else if (dv.brakeIdx >= 60) emitEvent("BRAKE_HOT_60", 2, "Brakes getting hot. Us
 
 void dynoUpdate(const ObdState& o)
 {
+  if (!imuFresh())
+  {
+    dynoActive = false;          // abort the run: its power figures need live IMU force
+    return;
+  }
   bool cond = o.thr >= 85 && (dv.gear == 2 || dv.gear == 3) && o.rpm >= 2500 && o.rpm < 6500;
   if (cond)
   {
@@ -1697,7 +1992,7 @@ void dynoUpdate(const ObdState& o)
       dyno[b].kw += kw; dyno[b].n++;
     }
   }
-else if (dynoActive && o.thr < 70)
+  else if (dynoActive && o.thr < 70)
   {
     dynoActive = false;
     int bins = 0;
@@ -1718,7 +2013,7 @@ void fuelUpdate(const ObdState& o, float dtS)
 {
   float airGs = NAN;
   if (o.hasMaf && !isnan(o.maf)) airGs = o.maf;
-else if (!isnan(o.map) && !isnan(o.iat) && !isnan(o.rpm))
+  else if (!isnan(o.map) && !isnan(o.iat) && !isnan(o.rpm))
   {
     float rho = o.map * 1000.0f / (287.05f * (o.iat + 273.15f));      // kg/m³
     airGs = rho * (DISPLACEMENT_M3 / 2) * (o.rpm / 60.0f) * cfg.ve * 1000.0f;
@@ -1743,7 +2038,8 @@ void coach(const ObdState& o)
 {
   // Lugging: gear ≥3, low RPM, real demand, for 1.2 s
   static uint32_t lugSince = 0;
-  bool lug = dv.gear >= 3 && o.rpm < 1450 && (o.load > 65 || o.thr > 35 || dv.gradeDeg > 3.5f);
+  float grade = isnan(dv.gradeDeg) ? 0 : dv.gradeDeg;   // unknown grade (IMU stale) → treat as flat
+  bool lug = dv.gear >= 3 && o.rpm < 1450 && (o.load > 65 || o.thr > 35 || grade > 3.5f);
   if (lug)
   {
     if (!lugSince) lugSince = millis();
@@ -1755,23 +2051,23 @@ void coach(const ObdState& o)
       emitEvent("LUG_DOWNSHIFT", 2, msg, "double_marimba", 30000, true, &x);
     }
   }
-else lugSince = 0;
+  else lugSince = 0;
 
   // Eco upshift: visual only (telemetry fields)
   static uint32_t ecoSince = 0;
-  bool eco = dv.gear >= 1 && dv.gear < 5 && o.rpm > 2350 && o.load < 45 && o.thr < 30 && dv.gradeDeg < 2;
+  bool eco = dv.gear >= 1 && dv.gear < 5 && o.rpm > 2350 && o.load < 45 && o.thr < 30 && grade < 2;
   if (eco)
   {
     if (!ecoSince) ecoSince = millis();
   }
-else ecoSince = 0;
+  else ecoSince = 0;
   dv.recGear = 0; dv.shift = "";
   if (lug)
   {
     dv.recGear = dv.gear - 1; dv.shift = "DOWN";
   }
 
-else if (ecoSince && millis() - ecoSince > 2500)
+  else if (ecoSince && millis() - ecoSince > 2500)
   {
     dv.recGear = dv.gear + 1; dv.shift = "UP";
   }
@@ -1784,14 +2080,36 @@ else if (ecoSince && millis() - ecoSince > 2500)
   float pred = o.rpm + dv.rpmRate * 0.25f;
   if (o.thr > 65 && pred >= cfg.redlineRpm) emitEvent("REDLINE_BEEP", 2, "", "redline_beep", 3000);
 
-  // Handbrake on while moving
-  static uint32_t hbSince = 0;
+  // Handbrake on while moving. A broken Circuit 2 wire also reads "engaged",
+  // so after 3 alarms, 60 s more of "engaged" above 20 km/h is treated as a
+  // sensor fault: one P2 notice, then this alarm is muted until next boot.
+  // (A real dragging handbrake gets three loud alarms first.)
+  static uint32_t hbSince = 0, hbLastAlarm = 0, hbLastT = 0, hbFastMs = 0;
+  static int hbAlarms = 0;
+  uint32_t now = millis();
+  uint32_t dtMs = hbLastT ? now - hbLastT : 0;
+  hbLastT = now;
   if (handbrakeOn() && o.speed > 3)
   {
-    if (!hbSince) hbSince = millis();
-    if (millis() - hbSince > 1000) emitEvent("HANDBRAKE_DRIVING", 1, "Handbrake is engaged!", "alert_urgent", 5000);
+    if (!hbSince) hbSince = now;
+    if (now - hbSince > 1000 && now - hbLastAlarm >= 5000)
+    {
+      hbLastAlarm = now;
+      hbAlarms++;
+      emitEvent("HANDBRAKE_DRIVING", 1, "Handbrake is engaged!", "alert_urgent", 0);
+    }
+    if (o.speed > 20 && hbAlarms >= 3 && dtMs < 2000) hbFastMs += dtMs;
+    if (hbFastMs >= 60000)
+    {
+      hbFault = true;
+      emitEvent("HANDBRAKE_SENSOR_FAULT", 2, "Handbrake sensor reads engaged while driving. Check its wire.", "soft_bell", 0);
+    }
   }
-else hbSince = 0;
+  else
+  {
+    hbSince = 0;
+    if (!handbrakeOn()) hbFastMs = 0;     // sensor reads released: it works
+  }
 }
 
 // Learned radiator-fan check (Phase 2.5), called at 1 Hz
@@ -1821,13 +2139,13 @@ void fanCheck(const ObdState& o)
       runMax = o.ect;
     }
   }
-else runMax = 0;
+  else runMax = 0;
 
   float peak = cfg.fanPeakC > 0 ? cfg.fanPeakC : 97;
   if (o.ect >= 103) emitEvent("COOLANT_OVERHEAT", 1, "Coolant temperature critical. AC off, heater full hot, blower full. Pull over safely.", "alert_urgent", 60000);
-else if (o.speed < 5 && o.ect > peak + 3 && slope > 0.02f)
+  else if (o.speed < 5 && o.ect > peak + 3 && slope > 0.02f)
   emitEvent("FAN_NOT_RUNNING", 1, "Radiator fan may not be running. AC off, heater full hot, blower full.", "alert_urgent", 120000);
-else if (o.speed > 60 && o.ect > peak + 3 && slope > 0.02f)
+  else if (o.speed > 60 && o.ect > peak + 3 && slope > 0.02f)
   emitEvent("OVERHEAT_HIGHWAY", 1, "Engine heating at speed. Pull over safely and switch off.", "alert_urgent", 120000);
 }
 
@@ -1898,7 +2216,7 @@ void slowLogic(const ObdState& o)
   }
 
   // Charging voltage (Honda can run 12.6–13.2 V normally: alert only well outside)
-  float volt = inaOk ? inaVolt : o.volt;
+  float volt = battVolt(o);
   static uint32_t lowSince = 0, highSince = 0;
   if (o.rpm > 500 && !isnan(volt))
   {
@@ -1964,8 +2282,8 @@ void emitTelemetry(const ObdState& o)
   if (!isnan(o.speed)) d["spd"] = roundf(o.speed * cfg.speedCal * 10) / 10;   // corrected
   if (dv.recGear) d["rec_gear"] = dv.recGear;
   if (dv.shift[0]) d["shift"] = dv.shift;
-  d["grade"] = roundf(dv.gradeDeg * 10) / 10;
-  d["fx"] = roundf(dv.fxDelayed * 1000) / 1000;
+  if (!isnan(dv.gradeDeg)) d["grade"] = roundf(dv.gradeDeg * 10) / 10;   // absent while IMU stale
+  if (imuFresh()) d["fx"] = roundf(dv.fxDelayed * 1000) / 1000;
   d["vdot"] = roundf(dv.vdot * 100) / 100;
   d["lph"] = roundf(dv.fuelLph * 100) / 100;
   if (!isnan(dv.kml)) d["kml"] = roundf(dv.kml * 10) / 10;
@@ -1978,7 +2296,7 @@ void emitTelemetry(const ObdState& o)
   if (!isnan(ventC)) d["vent_c"] = roundf(ventC * 10) / 10;
   if (!isnan(outsideC)) d["amb_c"] = roundf(outsideC * 10) / 10;
   if (!isnan(cabinC)) d["cabin_c"] = roundf(cabinC * 10) / 10;
-  if (inaOk) d["vbat"] = roundf(inaVolt * 100) / 100;
+  if (inaOk && !isnan(inaVolt) && !inaLeadOff) d["vbat"] = roundf(inaVolt * 100) / 100;
   if (cfg.handbrakeEnabled) d["hb"] = handbrakeOn();
   d["obd_hz"] = roundf(o.fastHz * 10) / 10;
   d["bt"] = o.connected;
@@ -2001,10 +2319,11 @@ void onFastSample(const ObdState& o)
   curThr = isnan(o.thr) ? 0 : o.thr;
   addSpeed(t, trueKmh);
 
-  // Grade: arcsin((fx − v̇) / g) − φ_mount
+  // Grade: arcsin((fx − v̇) / g) − φ_mount. Unknown (NAN) while the IMU is stale.
+  bool imuOk = imuFresh();
   float x = dv.fxDelayed - dv.vdot / G;
-  dv.gradeDeg = (asinf(constrain(x, -0.5f, 0.5f)) - cfg.phiMountRad) * 180.0f / PI;
-  if (calMount && trueKmh > 5 && dtS > 0)
+  dv.gradeDeg = imuOk ? (asinf(constrain(x, -0.5f, 0.5f)) - cfg.phiMountRad) * 180.0f / PI : NAN;
+  if (calMount && imuOk && trueKmh > 5 && dtS > 0)
   {
     double ds = trueKmh / 3.6 * dtS;
     calSumW += x * ds; calSumD += ds;
@@ -2051,21 +2370,28 @@ void oledAlert(const char* txt)
   alertUntil = millis() + 3000;
 }
 
-int oledInit()
+// (Re)initialise the SSD1306. The splash shows only at boot; re-inits after a
+// reconnect stay silent and the next frame redraws the dashboard.
+int oledInit(bool splash)
 {
+  static bool begun = false;
   oledOk = false;
-  Wire.beginTransmission(OLED_ADDR);
-  if (Wire.endTransmission() != 0) return 0;
-  if (!display.begin(SSD1306_SWITCHCAPVCC, OLED_ADDR)) return 0;
+  if (!i2cProbe(OLED_ADDR)) return 0;
+  // First call lets the library start Wire; later calls only resend the init sequence.
+  if (!display.begin(SSD1306_SWITCHCAPVCC, OLED_ADDR, true, !begun)) return 0;
+  begun = true;
   oledOk = true;
   oledDimState = -1;
-  display.clearDisplay();
-  display.setTextSize(1);
-  display.setTextColor(SSD1306_WHITE);
-  display.setCursor(0, 0);
-  display.println(F("Amaze Co-Pilot"));
-  display.println(F("Starting..."));
-  display.display();
+  if (splash)
+  {
+    display.clearDisplay();
+    display.setTextSize(1);
+    display.setTextColor(SSD1306_WHITE);
+    display.setCursor(0, 0);
+    display.println(F("Amaze Co-Pilot"));
+    display.println(F("Starting..."));
+    display.display();
+  }
   return 1;
 }
 
@@ -2100,19 +2426,45 @@ void emitDiag()
   d["stk_obd"] = obdHandle ? (int)uxTaskGetStackHighWaterMark(obdHandle) : -1;
   d["stk_loop"] = (int)uxTaskGetStackHighWaterMark(nullptr);
   d["i2c_err"] = i2cErrors; d["i2c_rec"] = i2cRecoveries; d["imu_ovf"] = imuOverflows;
+  // Which parts are live right now (disconnect / reconnect testing)
+  ObdState o = obdSnapshot();
+  d["imu_ok"] = imuFresh();
+  d["oled_ok"] = oledOk;
+  d["ina_ok"] = inaOk;
+  d["ina_lead"] = inaOk ? !inaLeadOff : false;
+  d["ds_n"] = dsCount;
+  d["obd_age_ms"] = (o.connected && o.tFast) ? (int32_t)(millis() - o.tFast) : -1;
+  d["elm_reconn"] = elmReconnects;
+  d["hb_fault"] = hbFault;
+  d["trip_restored"] = tripRestored;
   emitJson(d);
 }
 
 void drawOled(const ObdState& o)
 {
-  if (!oledOk) return;
+  static uint32_t last = 0, lastReinit = 0;
+  if (millis() - last < 500) return;        // 2 Hz: a full frame costs ~95 ms at 100 kHz I2C
+  last = millis();
+
+  // Presence check every frame (one short transaction). A missing OLED is skipped
+  // instead of having ~33 chunked writes thrown at it; when it answers again it
+  // is re-initialised. The init sequence is also resent every 30 s, because an
+  // OLED that lost power between two frames still ACKs but shows nothing.
+  if (!i2cProbe(OLED_ADDR))
+  {
+    oledOk = false;
+    return;
+  }
+  if (!oledOk || oledNeedsInit || millis() - lastReinit > 30000)
+  {
+    lastReinit = millis();
+    oledNeedsInit = false;
+    if (!oledInit(false)) return;
+  }
   {
     int wantDim = cfg.illEnabled && digitalRead(PIN_ILL) == LOW ? 1 : 0;
     if (wantDim != oledDimState) { display.dim(wantDim != 0); oledDimState = wantDim; }
   }
-  static uint32_t last = 0;
-  if (millis() - last < 500) return;        // 2 Hz: a full frame costs ~95 ms at 100 kHz I2C
-  last = millis();
   int sx = (millis() / 60000) % 3 - 1;      // pixel shift against burn-in
   int sy = (millis() / 180000) % 3 - 1;
   display.clearDisplay();
@@ -2151,7 +2503,7 @@ void drawOled(const ObdState& o)
     }
 
     display.setCursor(56 + sx, 26 + sy);
-    float volt = inaOk ? inaVolt : o.volt;
+    float volt = battVolt(o);
     if (isnan(volt)) display.print("--.-V"); else
     {
       snprintf(buf, sizeof(buf), "%.1fV", volt); display.print(buf);
@@ -2159,10 +2511,11 @@ void drawOled(const ObdState& o)
 
     display.setTextSize(1);
     display.setCursor(56 + sx, 50 + sy);
-    snprintf(buf, sizeof(buf), "%+.1f%c %s", dv.gradeDeg, 247, dv.fuelCut ? "CUT" : "");
+    if (isnan(dv.gradeDeg)) snprintf(buf, sizeof(buf), "--%c %s", 247, dv.fuelCut ? "CUT" : "");
+    else snprintf(buf, sizeof(buf), "%+.1f%c %s", dv.gradeDeg, 247, dv.fuelCut ? "CUT" : "");
     display.print(buf);
   }
-else if (oledPage == 1)
+  else if (oledPage == 1)
   {
     display.setTextSize(1);
     display.setCursor(sx, sy);
@@ -2175,7 +2528,7 @@ else if (oledPage == 1)
     if (!isnan(cabinC)) display.printf("Cab%.0f ", cabinC);
     if (!isnan(outsideC)) display.printf("Out%.0f", outsideC);
   }
-else
+  else
   {
     display.setTextSize(1);
     display.setCursor(sx, sy);
@@ -2231,15 +2584,15 @@ void handleCommand(const char* line)
   if (deserializeJson(d, line)) return;
   const char* cmd = d["cmd"] | "";
   if (!strcmp(cmd, "heartbeat")) lastHeartbeat = millis();
-else if (!strcmp(cmd, "status")) emitConfig();
-else if (!strcmp(cmd, "read_dtc")) reqReadDtc = true;
-else if (!strcmp(cmd, "clear_dtc") && (d["confirm"] | false)) reqClearDtc = true;
-else if (!strcmp(cmd, "cal_mount_start"))
+  else if (!strcmp(cmd, "status")) emitConfig();
+  else if (!strcmp(cmd, "read_dtc")) reqReadDtc = true;
+  else if (!strcmp(cmd, "clear_dtc") && (d["confirm"] | false)) reqClearDtc = true;
+  else if (!strcmp(cmd, "cal_mount_start"))
   {
     calMount = true; calSumW = calSumD = 0;
   }
 
-else if (!strcmp(cmd, "cal_mount_stop"))
+  else if (!strcmp(cmd, "cal_mount_stop"))
   {
     calMount = false;
     if (calSumD > 500)
@@ -2250,12 +2603,12 @@ else if (!strcmp(cmd, "cal_mount_stop"))
 
     emitConfig();
   }
-else if (!strcmp(cmd, "cal_gear_start"))
+  else if (!strcmp(cmd, "cal_gear_start"))
   {
     calGear = true; memset(gearN, 0, sizeof(gearN));
   }
 
-else if (!strcmp(cmd, "cal_gear_stop"))
+  else if (!strcmp(cmd, "cal_gear_stop"))
   {
     calGear = false;
     for (int g = 0; g < 5; g++)
@@ -2269,8 +2622,8 @@ else if (!strcmp(cmd, "cal_gear_stop"))
     saveConfig();
     emitConfig();
   }
-else if (!strcmp(cmd, "ds_list")) dsList();
-else if (!strcmp(cmd, "ds_role"))
+  else if (!strcmp(cmd, "ds_list")) dsList();
+  else if (!strcmp(cmd, "ds_role"))
   {
     const char* role = d["role"] | "";
     int idx = d["idx"] | -1;
@@ -2284,22 +2637,27 @@ else if (!strcmp(cmd, "ds_role"))
     dsList();
   }
 
-else if (!strcmp(cmd, "elm_mac"))
+  else if (!strcmp(cmd, "elm_mac"))
   {
     strncpy(cfg.elmMac, d["mac"] | "", sizeof(cfg.elmMac) - 1);
     saveConfig();
   }
-else if (!strcmp(cmd, "reset_trip"))
+  else if (!strcmp(cmd, "reset_trip"))
   {
     trip = Trip(); tripClutchKJ = 0;
   }
 
-else if (!strcmp(cmd, "oled_page"))
+  else if (!strcmp(cmd, "reboot"))
+  {
+    Serial.flush();
+    ESP.restart();                         // trip survives (RTC memory), see rtcRestore()
+  }
+  else if (!strcmp(cmd, "oled_page"))
   {
     oledPage = constrain((int)(d["page"] | 0), 0, 2); alertUntil = 0;
   }
 
-else if (!strcmp(cmd, "set"))
+  else if (!strcmp(cmd, "set"))
   {
     const char* k = d["key"] | "";
     float v = d["val"] | NAN;
@@ -2339,7 +2697,7 @@ void readCommands()
 {
   static char buf[256];
   static int n = 0;
-while (Serial.available())
+  while (Serial.available())
   {
     char c = Serial.read();
     if (c == '\n' || c == '\r')
@@ -2365,10 +2723,15 @@ void setup()
   outRb = xRingbufferCreate(12288, RINGBUF_TYPE_NOSPLIT);
   loadConfig();
   loadCounters();
+  tripRestored = rtcRestore(bootReset);
   ctr.boots++;
-  if (ctr.lastTripKm > 0 && ctr.lastTripKm < 5) ctr.shortTrips++;
-  ctr.totalKm += ctr.lastTripKm;
-  ctr.lastTripKm = 0;
+  if (!tripRestored)
+  {
+    // Real key-on: close out the previous trip
+    if (ctr.lastTripKm > 0 && ctr.lastTripKm < 5) ctr.shortTrips++;
+    ctr.totalKm += ctr.lastTripKm;
+    ctr.lastTripKm = 0;
+  }
   saveCounters();
 
   pinMode(PIN_HANDBRAKE, INPUT_PULLUP);
@@ -2380,7 +2743,7 @@ void setup()
   Wire.setClock(100000);                    // long flat-CAT6 runs
   Wire.setTimeOut(20);
 
-  oledInit();
+  oledInit(true);
 
   mpuOk = mpuInit();
   inaOk = inaProbe();
@@ -2398,6 +2761,7 @@ void setup()
   d["k"] = "D"; d["type"] = "BOOT"; d["t"] = millis();
   d["fw"] = "copilot-1.0"; d["boots"] = ctr.boots;
   d["rst"] = (int)bootReset; d["rst_name"] = resetName(bootReset);
+  d["trip_restored"] = tripRestored;
   emitJson(d);
   emitConfig();
   if (dsCount) dsList();
@@ -2423,6 +2787,7 @@ void loop()
   }
 
   // 2. Sensors
+  i2cMaintain();
   pollImu();
   pollIna();
   pollCan();
@@ -2430,7 +2795,12 @@ void loop()
   serviceBuzzer();
 
   // 3. Fresh OBD sample → per-sample logic
-  ObdState o = obdSnapshot();
+  ObdState o = obdFreshen(obdSnapshot());
+  if (isnan(o.speed))
+  {
+    curSpeedKmh = NAN;     // road and rollback detectors pause until OBD speed returns
+    curThr = 0;
+  }
   static uint32_t lastSeq = 0;
   if (o.seq != lastSeq)
   {
@@ -2444,6 +2814,7 @@ void loop()
   if (now - last1 >= 1000)
   {
     last1 = now;
+    rtcStore();
     pollDs(isnan(o.speed) ? 0 : o.speed * cfg.speedCal);
     if (o.connected)
     {

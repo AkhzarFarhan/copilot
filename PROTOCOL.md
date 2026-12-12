@@ -75,6 +75,8 @@ Only the fields that arrived in that reply are present. Values are rounded to 0.
 
 ### 2.3 `T` — telemetry (5 Hz)
 
+**Stale data is never sent as live.** Fast-lane OBD values (rpm, speed, throttle, load, MAP, MAF) count as unknown 2 s after the last reply, and every OBD value is unknown while the ELM327 is disconnected; unknown fields are simply absent. The OLED shows `--` for the same fields.
+
 ```json
 {"k":"T","t":10600,"gear":3,"spd":39.9,"grade":1.2,"fx":0.041,"vdot":0.35,"lph":1.84,"kml":21.7,"cut":false,"brake_idx":0,"trip_km":4.12,"trip_l":0.231,"trip_rs":24,"clutch_kj":18,"obd_hz":7.4,"bt":true}
 ```
@@ -84,8 +86,8 @@ Only the fields that arrived in that reply are present. Values are rounded to 0.
 | `gear` | — | `1`–`5`; `-1` = neutral / clutch in; `0` = unknown (below 10 km/h or between bands) |
 | `rec_gear`, `shift` | — | Present only when coaching: `shift` = `"UP"` (eco, visual only) or `"DOWN"` (lugging) |
 | `spd` | km/h | **Corrected** speed = raw × `speed_cal` |
-| `grade` | ° | Road grade, OBD-corrected and mount-compensated; + = uphill |
-| `fx` | g | Forward specific force, low-passed and delayed to match OBD timing |
+| `grade` | ° | Road grade, OBD-corrected and mount-compensated; + = uphill. **Absent while the IMU is stale** (no sample for 250 ms) |
+| `fx` | g | Forward specific force, low-passed and delayed to match OBD timing. Absent while the IMU is stale |
 | `vdot` | m/s² | Acceleration from corrected speed (2 s least-squares slope) |
 | `lph` | L/h | Instant fuel flow (0 during fuel cut) |
 | `kml` | km/L | Instant economy; absent when stopped or at very low flow |
@@ -119,6 +121,7 @@ The firmware already applies the cooldown listed; the app may add its own deboun
 | :--- | :---: | :--- | :---: | :--- | :--- |
 | `HILL_ROLLBACK` | 1 | `radar_beep` | 5 s | — | Stopped on > 3° incline, forward force drops (rolling back) |
 | `HANDBRAKE_DRIVING` | 1 | `alert_urgent` | 5 s | — | Handbrake on above 3 km/h for 1 s |
+| `HANDBRAKE_SENSOR_FAULT` | 2 | `soft_bell` | once per boot | — | After 3 handbrake alarms, still "engaged" for 60 s above 20 km/h: a broken sensor wire reads as engaged. The handbrake alarm is muted until the next boot. |
 | `COOLANT_OVERHEAT` | 1 | `alert_urgent` | 60 s | — | Coolant ≥ 103 °C |
 | `FAN_NOT_RUNNING` | 1 | `alert_urgent` | 120 s | — | Stationary, above learned fan peak + 3 °C and rising |
 | `OVERHEAT_HIGHWAY` | 1 | `alert_urgent` | 120 s | — | Above 60 km/h, above learned peak + 3 °C and rising |
@@ -130,7 +133,7 @@ The firmware already applies the cooldown listed; the app may add its own deboun
 | `REDLINE_BEEP` | 2 | `redline_beep` | 3 s | — | Throttle > 65% and predicted rpm ≥ `redline` (no `msg`: beep only) |
 | `CHARGING_LOW` | 2 | `soft_bell` | 10 min | — | Engine running, < 12.2 V for 60 s |
 | `CHARGING_HIGH` | 2 | `soft_bell` | 10 min | — | > 15.0 V for 5 s |
-| `DTC_PENDING` | 3 | `soft_bell` | — | `codes` (array) | Pending codes found at connect |
+| `DTC_PENDING` | 3 | `soft_bell` | 10 min | `codes` (array, only codes not yet announced this boot) | Pending codes found at connect; ELM327 reconnects re-read codes but never repeat an announcement |
 | `DTC_CLEARED` | 3 | — | — | — | After `clear_dtc` (msg says success or failure) |
 | `CLUTCH_WORN` | 3 | `soft_bell` | 10 min | `gear`, `ratio` | Ratio creeping 3–15% above its band at full throttle |
 | `AC_WEAK` | 3 | `soft_bell` | 30 min | `vent_c`, `cabin_c` | AC cooling for 5 min but vent above `ac_vent_max` with cabin above `ac_cabin_min` |
@@ -146,8 +149,8 @@ The firmware already applies the cooldown listed; the app may add its own deboun
 | `type` | When | Fields |
 | :--- | :--- | :--- |
 | *(none; has `elm`)* | ELM327 state change | `elm`: `connecting`, `connected`, `connect_failed`, `ecu_no_reply`, `lost` |
-| `BOOT` | Every boot | `fw` (version), `boots` (count), `rst` (reset-reason code), `rst_name` (e.g. `POWERON`, `BROWNOUT`, `PANIC`, `TASK_WDT`, `SW`, `UNKNOWN`) |
-| `DIAG` | Every 5 s | `rst`, `rst_name`, `drop` (lines refused since boot), `heap`, `heap_min`, `heap_max` (largest free block), `stk_obd`, `stk_loop` (stack high-water marks), `i2c_err`, `i2c_rec` (I2C recoveries), `imu_ovf` |
+| `BOOT` | Every boot | `fw` (version), `boots` (count), `rst` (reset-reason code), `rst_name` (e.g. `POWERON`, `BROWNOUT`, `PANIC`, `TASK_WDT`, `SW`, `UNKNOWN`), `trip_restored` (bool: trip and counters carried over from before a crash / watchdog / brownout / `reboot`; `POWERON` = key cycle never restores) |
+| `DIAG` | Every 5 s | `rst`, `rst_name`, `drop` (lines refused since boot), `heap`, `heap_min`, `heap_max` (largest free block) — **bytes**; `stk_obd`, `stk_loop` (stack high-water marks, **bytes**; `-1` if unknown); `i2c_err` (failed I²C reads); `i2c_rec` (I²C driver restarts after SDA was found stuck low); `imu_ovf` (FIFO overflows); `imu_ok` (IMU sample within 250 ms); `oled_ok`; `ina_ok`; `ina_lead` (INA226 12 V lead reading plausibly); `ds_n` (DS18B20 probes found); `obd_age_ms` (ms since last fast-lane reply, `-1` if disconnected); `elm_reconn` (ELM327 reconnects this boot); `hb_fault` (handbrake input judged broken, alarm muted); `trip_restored` |
 | `CONFIG` | Boot, `status`, after any setting change or calibration | See below |
 | `DISCOVERY` | Each ELM327 connect | `elm_ver`, `proto`, `volt`, `pids` (3 hex bitmaps for PIDs 01–20, 21–40, 41–60), `m06` (raw `0600` reply), `m06_misfire` (bool), `maf` (bool), `ms_plain5`, `ms_suffix5` (ms for 5 requests), `suffix` (bool), `multi` (bool) |
 | `DS18B20` | Boot, `ds_list`, `ds_role` | `probes`: `[{idx, rom, c, role}]` (`role` = `vent` / `outside` / `cabin` when assigned) |
@@ -206,6 +209,7 @@ One JSON object per line. Unknown commands are ignored. `set`, `status`, `cal_mo
 | `elm_mac` | `mac` (`"AA:BB:CC:DD:EE:FF"`) | Connect to this ELM327 by address (empty = by name `OBDII`) |
 | `reset_trip` | — | Zeroes trip km, fuel, cost and clutch heat |
 | `oled_page` | `page` (0 gauges, 1 trip, 2 diagnostics) | Switches the OLED page and dismisses any alert |
+| `reboot` | — | Restarts the ESP32 (e.g. after `can_sniff`). The current trip and counters survive the restart. |
 | `set` | `key`, `val` (number) | Changes a saved setting (table below) |
 
 **`set` keys** (all saved to flash):
