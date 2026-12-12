@@ -237,5 +237,5 @@ The roadmap lives in [**MASTER_PLAN.md**](MASTER_PLAN.md), updated after the fea
 - [ ] **Phase 2:** In-car MVP & daily wins (OLED, floating pill, audio coach, fan check, tactile knob)
 - [ ] **Phase 3:** Engine Doctor (plain-language codes, misfire counters, fuel-trim & thermostat trends)
 - [ ] **Phase 4:** Memory features (speed-breaker memory, clutch heat meter, ghat descent coach)
-- [ ] **Phase 5:** Small purchases & cheap wins (BLE TPMS, BLE battery monitor, fuel cost)
+- [ ] **Phase 5:** Small purchases & cheap wins (DS18B20 temperatures, battery health, fuel cost)
 - [ ] **Phase 6:** Experimental (listen-only CAN, low-speed radar, cabin air balance)

@@ -6,17 +6,47 @@ This plan follows the conclusions of [**IDEA_REVIEW_AND_SHORTLIST.md**](IDEA_REV
 
 ---
 
-## Starter Shopping List (Buy Now — ~₹460)
+## Shopping List
 
-> **In-Hand Core Parts:** `ESP32`, `Mini ELM327 BT`, `I2C OLED (0.96"/1.3")`, `MPU-6050`, `NPN/PNP Transistors + Resistors`, `Android Head Unit + Car Speakers`.
+> **Wireless use:** the ESP32 uses only Bluetooth Classic, for the ELM327. Its BLE and Wi-Fi stay off; the head unit link is the USB cable.
 
-| Item | Approx. Cost | Purpose |
+### Group 1: Already in hand — use now
+| Item | Used for |
+| :--- | :--- |
+| **ESP32 DevKit V1 (30-pin)** | The brain: reads the car, runs every feature, drives the OLED. Board label `Dxx` = GPIO xx, `RX2` = GPIO 16, `TX2` = GPIO 17. |
+| **Mini ELM327 (with the pin 16 battery-drain fix)** | Engine data: RPM, speed, coolant, load, throttle, fault codes. |
+| **Android head unit + speakers** | Powers the ESP32 over USB, on-screen display, voice alerts (once the app exists). Its own physical knobs handle volume. |
+| **I2C OLED (0.96"/1.3")** | Gear, coolant and voltage in the instrument binnacle. |
+| **MPU-6050** | Incline, hill rollback, speed breakers, clutch and brake calculations. |
+| **NPN transistors + resistors** | One NPN for the handbrake reader (Group 3). |
+
+### Group 2: Buy now (~₹1,000)
+| Item | Approx. Cost | Used for |
 | :--- | :---: | :--- |
-| **10m Flat Shielded 100% Bare Copper CAT6 Cable** | ~₹279 | EMI-shielded 8-core harness for I2C, OLED, MPU-6050, and the ELM327 ACC run. |
-| **Mini Add-A-Circuit Fuse Tap + 2A Fuse** | ~₹100 | Reversible under-dash 15A Accessory fuse tap for zero-drain ELM327 power. |
-| **Heat-Shrink Tubing, Cloth Tape & Zip Ties** | ~₹80 | Strain relief for thin flat CAT6 solder joints and rattle-free dash routing. |
+| **10m Flat Shielded Bare Copper CAT6 Cable** | ~₹279 | All cable runs (zip-tie 2–3 cm from every solder joint; flat CAT6 is often solid-core). |
+| **Mini Add-A-Circuit Fuse Tap + 2A Fuse** | ~₹100 | ELM327 power from fuse 13 (accessory socket, 15A). |
+| **Heat-Shrink Tubing, Cloth Tape & Zip Ties** | ~₹80 | Strain relief, rattle-free routing. |
+| **Digital Multimeter** | ~₹300 | Every check before cutting or tapping a wire (including the fuse 13 crank test). |
+| **Data-Capable USB Cable** | ~₹100 | ESP32 to head unit (many cheap cables are charge-only). |
+| **Thin 3M VHB Tape** | ~₹80 | Rigid MPU-6050 mount (foam tape shifts in heat). |
+| **Small Plastic Project Box** | ~₹60 | ESP32 enclosure behind the glovebox. |
 
-*(Phase 2 add-on: `EC11` rotary encoder + 1 tactile button, ~₹100.)*
+### Group 3: Later — once Phases 1–2 work in the car
+| Item | Approx. Cost | Used for |
+| :--- | :---: | :--- |
+| **3x DS18B20 Waterproof Probes + one 4.7 kΩ resistor** | ~₹245 | AC vent, outside and cabin temperature on one pin (`D18`); AC health check. Assign roles with `ds_list` / `ds_role`. |
+| **47 kΩ resistor** (+ an NPN in hand) | ~₹2 | Handbrake-on alarm, reading the existing handbrake switch wire. |
+| **`INA226` module** *or* **BLE battery monitor (BM2/BM6-type)** | ~₹120 / ~₹1,500 | Battery health at every engine start. **Only if needed:** first measure fuse 13 while cranking. If it stays live and the ESP32 survives, the ELM327 itself can catch the crank dip (firmware change) and neither is needed. If it drops to 0V, choose the INA226 (if the ESP32 survives the crank) or the BLE monitor. Buy the INA226 as a **module**, not the bare `INA226AIDGSR` VSSOP-10 chip. |
+| **OBD Male-to-Female Extension + 1A Inline Fuse Holder** | ~₹250 | Permanent 12V feed for the INA226 (wire 16). Also lets you skip opening the ELM327. |
+
+### Group 4: Optional experiment
+| Item | Approx. Cost | Used for |
+| :--- | :---: | :--- |
+| **SN65HVD230 CAN Transceiver** | ~₹120 | Read-only listening to the car's own broadcasts (Phase 6). Might reveal ABS wheel speeds for a free low-tyre warning. Needs the OBD extension. |
+
+### Not buying / not using
+* **In hand, not used:** VL53L0X, RCWL-0516 radar, 433 MHz module.
+* **Dropped:** EC11 knob (the head unit has physical knobs), BLE TPMS sensors (too expensive; check pressures every two weeks instead), IR thermometer (brake-heat estimate stays uncalibrated), A3144 Hall sensors, BH1750, footwell LED strip.
 
 ---
 
@@ -29,7 +59,7 @@ flowchart TD
     P2["Phase 2: In-Car MVP & Daily Wins\n(OLED + Gear + Floating Pill + Audio Engine + Lugging + Fan Check + Knob)"]
     P3["Phase 3: Engine Doctor\n(Codes in Plain Language + Misfire Counters + Fuel-Trim & Thermostat Trends)"]
     P4["Phase 4: Memory Features\n(Speed-Breaker Memory + Clutch Heat Meter + Ghat Descent Coach)"]
-    P5["Phase 5: Small Purchases\n(BLE TPMS Slow-Leak + BLE Battery Monitor + Cheap Wins)"]
+    P5["Phase 5: Small Purchases\n(DS18B20 Temps + Battery Health + Cheap Wins)"]
     P6["Phase 6: Experimental\n(Listen-Only CAN + Low-Speed Radar + Cabin Air Balance)"]
 
     P0 --> P1 --> P2 --> P3 --> P4 --> P5 --> P6
@@ -92,8 +122,8 @@ flowchart TD
 ---
 
 ## Phase 2: In-Car MVP & Daily Wins (Weekend 2–3)
-> **Goal:** Gear and coolant always visible, a floating pill over Android Auto, a quiet and disciplined audio coach, the overheat early warning, and a tactile volume knob.  
-> **Parts Required:** ESP32, I2C OLED, Android head unit, EC11 rotary encoder + 1 button (~₹100), 3–4 NPN transistors + resistors.  
+> **Goal:** Gear and coolant always visible, a floating pill over Android Auto, a quiet and disciplined audio coach, and the overheat early warning.  
+> **Parts Required:** ESP32, I2C OLED, Android head unit.  
 > **Estimated Time:** 2 weekends.
 
 ### Tasks & Milestones:
@@ -116,8 +146,8 @@ flowchart TD
   - Stationary, above learned peak +3°C and still rising → *"Radiator fan may not be running."*
   - Rising at highway speed → *"Pull over safely and switch off."*
   - Spoken mitigation: *"AC off, heater full hot, blower full."*
-- [ ] **2.6 Tactile Control Knob:**
-  - EC11 encoder + push switch + 1 button beside the gear lever.
+- [ ] ~~**2.6 Tactile Control Knob:**~~ **Skipped** — the head unit has physical volume knobs. The firmware support stays in `main.cpp` (pins `D32`, `D33`, `D25`, `D26`, `D13`, `D23`, `RX2`, `TX2` sit idle); the spoken status summary moves to a button in the app.
+  - *(Original plan)* EC11 encoder + push switch + 1 button beside the gear lever.
   - ESP32 drives 3–4 NPN transistors with different resistors onto the head unit's steering-wheel-control `KEY1` wire; teach them in the head unit's steering-key learning menu.
   - Rotate = volume, press = mute/pause, double-press = next track, long-press = spoken status summary.
 - [ ] **2.7 Speed-Sensitive Volume:**
@@ -175,11 +205,11 @@ flowchart TD
 
 ## Phase 5: Small Purchases & Cheap Wins (When Budget Allows)
 > **Goal:** Add the few things worth buying, plus ₹0–₹100 improvements.  
-> **Parts to Source:** 4x BLE TPMS sensors (~₹2,000–4,000, internal valve-type preferred), BLE battery monitor (BM2/BM6-style) *or* `INA226` module (~₹120, cabin `VBUS` pin only — no 100A shunt), 2x DS18B20 (~₹160).
+> **Parts to Source:** See Group 3 of the Shopping List: 3x DS18B20 + 4.7 kΩ, 47 kΩ resistor, and (only if needed) `INA226` module or BLE battery monitor with an OBD extension + 1A fuse holder.
 
 ### Tasks & Milestones:
-- [ ] **5.1 Tyre Slow-Leak Detection:**
-  - The head unit app scans and decodes the sensors' BLE broadcasts (keeps the ESP32 radio free); choose a model with an open-source decoder.
+- [ ] ~~**5.1 Tyre Slow-Leak Detection:**~~ **Skipped** — BLE TPMS sensors are too expensive. Check tyre pressures cold every two weeks; a free alternative may come from ABS wheel speeds if the Phase 6.1 CAN experiment finds them.
+  - *(Original plan)* The head unit app scans and decodes the sensors' BLE broadcasts (keeps the ESP32 radio free); choose a model with an open-source decoder.
   - Compare each tyre with the average of the other three; > ~1 psi/day drift = slow puncture; several psi/min while driving = P1 alert.
 - [ ] **5.2 Battery Health (Cabin-Only `INA226` `VBUS` or BLE Battery Monitor — Skip the 100A Shunt):**
   - **Skip the 100A under-hood shunt:** installing it means unbolting and extending the thick negative battery cable under the hood, and a 100A shunt saturates on starter inrush anyway.
@@ -190,9 +220,10 @@ flowchart TD
   - "Fuel cut" indicator while engine braking in gear (`0103` decel fuel cut).
 - [ ] **5.4 Usage-Based Service Reminders:** engine hours, idle hours, cold starts, short trips.
 - [ ] **5.5 Handbrake-On Alarm:** read the existing handbrake switch wire with Circuit 2 of [**WIRING_AND_CONNECTIONS.md**](WIRING_AND_CONNECTIONS.md), using a 47–100 kΩ series resistor so the `BRAKE` lamp doesn't glow.
-- [ ] **5.6 AC Health & Outside Temperature (DS18B20):**
-  - Vent probe compared only under fixed conditions (recirc, max blower, after 5 minutes).
-  - Outside probe updated only above ~30 km/h.
+- [ ] **5.6 AC Health, Outside & Cabin Temperature (3x DS18B20 on `D18`):**
+  - **Vent probe:** between the centre AC vent slats. **Cabin probe:** shaded, out of the AC airflow (under the passenger seat edge or low on the console side). **Outside probe:** behind the lower front grille, away from the radiator.
+  - AC health: while the vent is ≥4°C below the cabin for 5 minutes, a vent above 14°C with the cabin above 27°C triggers *"AC is not cooling well."*
+  - Outside probe updated only above ~30 km/h. Assign probe roles once with `{"cmd":"ds_list"}` and `{"cmd":"ds_role","role":"cabin","idx":2}`.
 - [ ] **5.7 Fatigue Reminder:** suggest a break after ~2 hours of continuous driving or any driving between 1 and 5 AM.
 - [ ] **5.8 Virtual Dyno Trend:** log wheel power during natural full-throttle moments in 2nd/3rd; flag an 8–10% drop over months.
 - [ ] **5.9 Home Gate on Arrival (433 MHz, optional):** only if the gate remote is fixed-code; trigger from a head-unit GPS geofence.
@@ -225,8 +256,8 @@ Dropped after the feasibility review (reasons in Part 5 of [**IDEA_REVIEW_AND_SH
 | :---: | :--- | :--- |
 | **Phase 0** | Safe Power | ELM327 draw is **0.00 mA** with the key out; crank survival result recorded. |
 | **Phase 1** | Data Foundation | Supported-PID list saved; fast-lane rate measured; a week of drives logged and replayable; grade reads ~0° while accelerating on a flat road. |
-| **Phase 2** | In-Car MVP | Gear and coolant correct while driving; *"Downshift to 2nd"* plays with music ducked when lugging; knob changes volume in any app; simulated fan failure on a replay triggers the fan warning. |
+| **Phase 2** | In-Car MVP | Gear and coolant correct while driving; *"Downshift to 2nd"* plays with music ducked when lugging; simulated fan failure on a replay triggers the fan warning. |
 | **Phase 3** | Engine Doctor | A pending code is announced at key-on in plain language; fuel-trim fingerprint logged daily. |
 | **Phase 4** | Memory Features | A known breaker on your commute is announced ~5 s ahead; per-trip clutch kJ reported; descent coach fires on a replayed ghat log. |
-| **Phase 5** | Purchases & Wins | Deflating one tyre by 3 psi is flagged against the other three; battery crank history visible on the head unit. |
+| **Phase 5** | Purchases & Wins | Vent, outside and cabin temperatures read correctly with roles assigned; handbrake alarm fires when driving with it up; battery crank result recorded (or the free shop test chosen). |
 | **Phase 6** | Experimental | Go / no-go decision recorded for each experiment. |
