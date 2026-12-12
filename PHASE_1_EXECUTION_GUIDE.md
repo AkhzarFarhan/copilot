@@ -3,7 +3,9 @@
 A complete, start-to-end field manual to build, wire, install, benchmark, and calibrate **Phase 0 (Bench Validation & Safe Power)** and **Phase 1 (Data Foundation)** for your **2013 Honda Amaze 1.2L i-VTEC Petrol Manual (L12B3)**.
 
 > **Upstream References:** Built strictly around [**MASTER_PLAN.md**](MASTER_PLAN.md), [**IDEA_REVIEW_AND_SHORTLIST.md**](IDEA_REVIEW_AND_SHORTLIST.md), [**WIRING_AND_CONNECTIONS.md**](WIRING_AND_CONNECTIONS.md), and [**ELM327_BATTERY_DRAIN_FIX.md**](ELM327_BATTERY_DRAIN_FIX.md).  
-> **Scope Boundary:** This system is **ignition-on (`ACC/IGN`) only**. Do **not** wire permanent `+12V` battery feeds to the ESP32 or sensors; parked features are explicitly out of scope so the Amaze's 35Ah battery stays protected.
+> **Scope Boundary:** This system is **ignition-on (`ACC/IGN`) only**. Do **not** wire permanent `+12V` battery feeds to the ESP32 or sensors; parked features are explicitly out of scope so the Amaze's 35Ah battery stays protected.  
+> **One allowed exception (Phase 5, optional):** the `INA226` `VBUS` sense pin may take permanent `+12V` from OBD wire 16 through a 1A fuse, because cranking-dip measurement needs a feed that stays live during `START`. It only leaks ~15 µA when parked; the INA226's own power still comes from the ESP32's switched `3V3`.  
+> **What is verified:** OBD2 pin numbering comes from the SAE J1962 standard (true for every OBD2 car). Fuse 13 (accessory socket, 15A) comes from the 2013 Amaze owner's-manual fuse chart as reproduced by [StartMyCar](https://www.startmycar.com/honda/amaze/info/fusebox/2013); confirm it on your fuse-box lid. Wire colours behind the dash are only in Honda's non-public service manual, so identify every wire with a multimeter (Step 3.1).
 
 ---
 
@@ -19,7 +21,7 @@ flowchart TD
     CRANK_YES["Yes -> Cabin INA226 VBUS\nusable later in Phase 5"]
     CRANK_NO["No (ACC drops on START) ->\nUse BLE Battery Monitor in Phase 5"]
     S4["Stage 4: BT Pairing & ECU Discovery\n(ELM327 MAC + ATDP + 0100/0120/0140/0600)"]
-    S5["Stage 5: Fast Scheduler & Logger\n(Two-Lane OBD + 200 Hz IMU FIFO @ 230400)"]
+    S5["Stage 5: Fast Scheduler & Logger\n(Two-Lane OBD + 200 Hz IMU FIFO @ 921600)"]
     S6["Stage 6: Road Grade & Gear Calibration\n(Flat-Road Accel Test + 5-Speed Ratios)"]
     S7["Stage 7: Phase 1 Sign-Off\n(1-Week Drive Log Ready for Desk Replay)"]
 
@@ -47,9 +49,22 @@ Verify everything below is on your desk before heating up the soldering iron.
 
 ### B. Tools & Software
 - [ ] Soldering iron, lead/lead-free solder, rosin flux, flush wire cutter, precision flathead screwdriver
-- [ ] Digital multimeter (continuity/beep mode, DC volts, DC mA)
+- [ ] Digital multimeter (continuity/beep mode, DC volts, DC mA) — ~₹300, required for every check in this guide
+- [ ] *Optional:* OBD2 male-to-female extension (~₹150–200) if you'd rather cut wire 16 on a lead than open the ELM327; it also becomes the tap point for the Phase 5 `INA226`
+- [ ] *Optional (Phase 5 `INA226` only):* 1A inline fuse holder
 - [ ] **Data-capable** Micro-USB / USB-C cable (test on your laptop first—many charging cables lack `D+`/`D-` data wires!)
 - [ ] Laptop with **Arduino IDE 2.x** or **PlatformIO** (VS Code) and ESP32 board package installed
+
+---
+
+## Complete Wiring Diagram
+
+![Phase 0–1 wiring diagram](diagrams/phase1_wiring.svg)
+
+**Power paths:**
+* **ELM327:** pin 16 prong isolated; its `+12V` pad is fed from fuse 13 (accessory socket, `ACC`) through the **2A** upper slot of an add-a-circuit tap (Run C). Grounds and CAN still come through pins 4, 5, 6 and 14.
+* **ESP32 + sensors:** powered by the head unit's rear USB, which follows `ACC`. Shield drains to ESP32 `GND` only.
+* **`INA226` (optional, Phase 5, only if Step 3.3 passes):** `VBUS` must see the **permanent** `+12V` to capture the cranking dip. Take it from wire 16 of an OBD2 extension lead through a **1A inline fuse**; an `ACC` feed goes dead exactly while cranking.
 
 ---
 
@@ -59,7 +74,23 @@ Verify everything below is on your desk before heating up the soldering iron.
 The Amaze's OBD2 **Pin 16** stays at $+12\text{V}$ permanently—even with the key removed—draining a 35Ah battery within 5–7 days. Follow [**ELM327_BATTERY_DRAIN_FIX.md**](ELM327_BATTERY_DRAIN_FIX.md):
 
 1. Pop open the Mini ELM327 shell along the seam with a small flathead screwdriver.
-2. Locate **Pin 16** on the male 16-pin connector:
+2. Locate **Pin 16**. Where it appears depends on which side you look at:
+
+   ![OBD2 pin 16 orientation](diagrams/obd2_pin16_orientation.svg)
+
+   Always hold the connector with the **wider row on top**:
+
+   | What you are looking at | Pin 1 | Pin 16 |
+   | :--- | :---: | :---: |
+   | **Car's socket** (female), face-on under the dash | Top-left | **Bottom-right** |
+   | **ELM327 plug, looking at the metal prongs** (a photo of the pins) | Top-right | **Bottom-left** |
+   | **ELM327 opened, looking at the circuit board / solder side** | Top-left | **Bottom-right** |
+
+   The prong face is a mirror image of the car's socket because the two faces meet each other; the circuit side flips it back.
+
+   **Orientation-proof rule** (works on any photo, any angle): find the **CAN pair** (6 stacked above 14). **Pins 4 and 5** are the side-by-side pair in the wide row, on the other side of pin 6. **Pin 16** is the **corner pin of the narrow row, at the same end as the CAN pair**; on a mini ELM327 the narrow row usually has only 14, 15, 16 fitted, and 16 is the outermost.
+
+   With the dongle open, you are on the **circuit-board side**:
    ```text
              Wide Top Edge
        ┌───┬───┬───┬───┬───┬───┬───┬───┐
@@ -69,8 +100,8 @@ The Amaze's OBD2 **Pin 16** stays at $+12\text{V}$ permanently—even with the k
        └───┴───┴───┴───┴───┴───┴───┴───┘
             Narrow Bottom Edge
    ```
-3. Snip or desolder the metal leg connecting **male Pin 16** to the PCB pad. Never cut Grounds (Pins 4 & 5).
-4. Cut **~0.5 m** of your flat CAT6 cable for **Run C** (you only need 2 wires—e.g., **Green + White-Green twisted together** for strength). Tin them and solder directly onto the **PCB `+12V` pad where Pin 16 used to connect**.
+3. **Confirm before cutting** (continuity mode): pins 4 and 5 beep to each other; pin 16 does **not** beep to 4 or 5 and its trace leads to a diode. Then snip or desolder the metal leg connecting Pin 16 to the PCB pad. Never cut Grounds (Pins 4 & 5).
+4. Cut **~0.5 m** of your flat CAT6 cable for **Run C** (you only need 2 wires—e.g., **Green + White-Green twisted together** for strength). Tin them and solder directly onto the **PCB `+12V` pad where Pin 16 used to connect**. Flat CAT6 is often solid-core even when sold as stranded, so zip-tie Run C 2–3 cm from each joint so the joint itself never flexes. (Run C only carries ~45 mA, so the thin conductors are fine electrically.)
 5. File/notch a tiny groove in the plastic housing for the wire exit, add heat-shrink strain relief inside the notch, and snap the shell shut.
 6. **Bench Multimeter Check:**
    * Continuity mode: Touch one probe to **male Pin 16** and the other to your new ACC wire $\rightarrow$ **MUST read Open Loop (`OL`) / infinite resistance**.
@@ -84,7 +115,10 @@ Because flat shielded CAT6 uses thin bare copper conductors (`28–30 AWG`), tre
 1. **Never put `SDA` and `SCL` on the same twisted pair** (causes capacitive crosstalk and hangs the bus).
 2. **Pair `SDA` with `GND` (Blue pair)** and **`SCL` with `3V3` (Orange pair)**.
 3. **Ground the aluminum foil shield at the ESP32 end ONLY.** Tape/insulate the foil at the OLED and MPU-6050 ends to avoid ground loops.
-4. **Add heat-shrink tubing + a tiny strain-relief loop** at every solder joint so road vibration cannot flex the bare copper strands.
+4. **Add heat-shrink tubing + a tiny strain-relief loop** at every solder joint so road vibration cannot flex the bare copper strands. Flat CAT6 is often solid-core even when sold as stranded, so also zip-tie the cable 2–3 cm from every joint so the joint itself never flexes.
+
+* **Pull-ups:** the OLED and MPU-6050 modules each carry pull-up resistors; together they should come to roughly 2.2–4.7 kΩ. If you see I2C errors over the full run, add 4.7 kΩ pull-ups at the ESP32 end.
+* **Never put 12V in the I2C runs:** the ELM327 feed (Run C) is a **separately cut** piece of cable. If a chafed cable let 12V touch `SDA`/`SCL`, it would destroy the ESP32 and both sensors.
 
 Cut two lengths of your flat CAT6 cable:
 * **Run A (~1.2 m):** ESP32 enclosure (behind glovebox) $\rightarrow$ Instrument Binnacle (`I2C OLED 0x3C`).
@@ -154,9 +188,10 @@ Even though Phase 1.5 self-calibrates the small mounting tilt $\varphi_{\text{mo
                                     │  +X Axis (Forward Acceleration)
                         ┌───────────┴───────────┐
                         │  [ X ↑ ]   [ Y ← ]    │
-   Driver Side   ◄──────┤   MPU-6050 (Flat)     │   (Chips facing UP = +Z)
-   (Right-Hand Drive)   │     Addr: 0x68        │
+   Passenger Side       │   MPU-6050 (Flat)     ├──────►  Driver Side
+   (Left)               │     Addr: 0x68        │         (Right-Hand Drive)
                         └───────────────────────┘
+                              (Chips facing UP = +Z)
                             Center Console Floor
 ```
 * Verify the silkscreen arrows (`X`, `Y`) printed on your MPU-6050 PCB! If your board's printed `+Y` points forward instead of `+X`, note that now so you map/rotate it cleanly in firmware (`fx = ay`) before logging.
@@ -203,7 +238,7 @@ flowchart LR
 
     subgraph HeadUnit_Glovebox ["Head Unit & Glovebox"]
         HU["Android Head Unit\n(Wi-Fi Hotspot + BT Phone Untouched)"]
-        USB["Rear USB Pigtail\n(5V ACC Power + 230400 Serial)"]
+        USB["Rear USB Pigtail\n(5V ACC Power + 921600 Serial)"]
         ESP["ESP32 Hub Box\n(Behind Glovebox / Upper Tray)"]
         HU <-->|"Data USB Cable"| USB ==>|"Powers ESP32"| ESP
     end
@@ -219,10 +254,23 @@ flowchart LR
 ```
 
 ### Step 3.1 — Fuse Tap & ELM327 Power Test (Key OFF vs Key ACC)
+
+**Multimeter checks first** (key out unless stated):
+
+| # | Check | Expected |
+| :---: | :--- | :--- |
+| 1 | OBD socket pin 16 to pin 4, key OFF | ~12.5V (permanent battery). Other pins read near 0V (CAN pins 6/14 may show up to ~2.5V if a module is awake). |
+| 2 | Fuse 13 test points, key OFF | 0V on both sides |
+| 3 | Fuse 13 test points, key in `ACC` | ~12V on both sides → this is an `ACC` fuse |
+| 4 | Fuse 13 while a helper cranks the engine | Note whether it drops to 0V: tells you if `ACC` is cut during `START` |
+| 5 | After the ELM327 mod, current draw with key OUT | 0.00 mA (meter in series on Run C) |
+| 6 | After the ELM327 mod, key in `ACC` | ELM327 LED on; ESP32 connects within a few seconds |
+
 1. Locate the **driver-side under-dash fuse box** (pull down the coin/storage flap above your right knee; check the fuse map printed on the back of the lid).
-2. Identify the **15A `ACCESSORY` / `ACC` (Cigarette Lighter Socket)** fuse.
+2. Identify the **15A `ACCESSORY` / `ACC` (Cigarette Lighter Socket)** fuse: **fuse 13** on the 2013 Amaze owner's-manual chart. Confirm it on the lid label, and with a multimeter: 0V on both test points with the key out, ~12V with the key in `ACC`.
 3. Pull that 15A fuse out and insert it into the **lower slot** of your Mini Add-A-Circuit tap (keeps the factory circuit protected).
 4. Insert the new **2A fuse** into the **upper slot** of the tap (protects your Run C wire).
+   * **Orientation matters:** with the fuse pulled and key in `ACC`, one terminal of the empty slot reads 12V (supply side). Insert the tap so its pigtail sits on the **other (load) side**, otherwise the 2A fuse does not protect Run C.
 5. Crimp/solder Run C (twisted Green + White-Green from your modified ELM327) to the fuse tap's blue butt-splice pigtail and wrap with heat-shrink/cloth tape.
 6. **Verify Power Before Plugging into OBD2:**
    * With **Key OUT**: confirm the ELM327's LEDs are **100% OFF** (`0V` on the fuse tap).
@@ -249,7 +297,8 @@ flowchart LR
     CHECK -->|"Yes, screen blanked & restarted at 0.0 s"| CUT["ACC cuts during START\n(Normal Honda behavior)\nUse BLE Battery Monitor in Phase 5"]
 ```
 
-4. **Record your result** in Stage 7! Also confirm **Phase 0.4**: pull the key out and verify within 10–30 seconds (once the Head Unit shuts down) that both the ESP32 OLED and the ELM327 LEDs are completely dark.
+4. **If it survived and you plan the Phase 5 `INA226`:** surviving the crank is necessary but not enough. `VBUS` must sit on the permanent feed drawn in the wiring diagram (OBD wire 16 → 1A fuse), and `IN+`/`IN−` must be tied to `VBUS` so no current flows through the module's on-board shunt. `VBUS` is rated to 36V; the fuse plus the car's own suppression is normally enough, and a 24V TVS diode to ground adds margin. Judge charging voltage against your Phase 2.8 baseline, not a fixed 13.8–14.4V range: Hondas of this era can run at 12.6–13.2V while cruising.
+5. **Record your result** in Stage 7! Also confirm **Phase 0.4**: pull the key out and verify within 10–30 seconds (once the Head Unit shuts down) that both the ESP32 OLED and the ELM327 LEDs are completely dark.
 
 ---
 
@@ -257,7 +306,8 @@ flowchart LR
 
 ### Step 4.1 — Capture ELM327 MAC Address Once (Without Breaking Android Auto)
 1. Turn Key to `ON (II)` (engine off is fine, or idling).
-2. Using your phone *temporarily*, scan Bluetooth devices and note the ELM327's **name** (`OBDII` / `V-LINK`), **MAC address** (e.g., `00:1D:A5:xx:xx:xx`), and **PIN** (`1234` or `0000`).
+2. **Preferred:** flash a short ESP32 `BluetoothSerial` discovery sketch (`SerialBT.discover()`) that prints every nearby device's **name** (`OBDII` / `V-LINK`) and **MAC address** (e.g., `00:1D:A5:xx:xx:xx`) to the serial monitor. No phone pairing needed. The PIN is usually `1234` or `0000`.
+   * *Fallback:* scan with your phone. Many phones hide the MAC address in the device list; it may appear only under the paired device's details.
 3. **CRITICAL:** Immediately tap **"Forget / Unpair"** on your phone! Neither your Phone nor your Head Unit should stay paired to the ELM327—the **ESP32 owns the ELM327 exclusively** so Wireless Android Auto (`Head Unit <-> Phone`) stays 100% conflict-free.
 
 ### Step 4.2 — Connect ESP32 as Bluetooth Classic Master & Run ECU Discovery
@@ -309,7 +359,7 @@ flowchart LR
     subgraph Core1 ["ESP32 Core 1 (Deterministic Timing)"]
         IMU_FIFO["MPU-6050 FIFO Drainer\n200 Hz (Read burst every 25 ms)"]
         OLED_UI["I2C OLED Updater\n5 Hz Status Display"]
-        USB_TX["USB CDC Serial Stream\n230400 baud JSONL"]
+        USB_TX["USB CDC Serial Stream\n921600 baud JSONL"]
     end
 
     ELM_BT["Mini ELM327 BT"] <-->|"SPP (~5-20 replies/s)"| OBD_SCHED
@@ -319,8 +369,9 @@ flowchart LR
     USB_TX ==>|"USB Cable"| LOGGER["Laptop or Android Head Unit\nLog File + GPS Rows"]
 ```
 
-> **Why `230400` baud for logging instead of `115200`?**  
-> At `200 Hz`, the MPU-6050 generates 200 lines/second (~35 bytes/line = ~7 KB/s = ~70,000 bps). Adding OBD frames and timestamps pushes close to `115200` baud limits; using **`230400` baud** over USB Serial gives >3× headroom so the ESP32 TX buffer never stalls or drops IMU samples!
+> **Why `921600` baud for logging instead of `115200`?**  
+> At `200 Hz`, each JSON IMU line below is ~75 bytes, so the IMU alone needs ~15 KB/s ≈ **150,000 bit/s** (10 bits per byte on the serial line). That already overflows `115200`, and `230400` would leave only ~1.5× headroom. **`921600` baud** (supported by both `CP2102` and `CH340`) gives ~6× headroom. Alternative: send IMU samples as compact CSV (`I,10452,21,-8,994,12,-35,4`, ~30 bytes, raw integer counts), which fits even `230400`.  
+> **Storage:** a week of 200 Hz JSON (~1.5 h of driving per day) is roughly **0.5 GB**; CSV is under half that. Check the head unit's free space.
 
 ### Step 5.1 — Benchmark & Tune the Two-Lane OBD Scheduler
 Do **not** poll 10 PIDs equally! Benchmark these three steps in order while the engine idles:
@@ -344,6 +395,10 @@ Emit each data source **only when a fresh sample arrives** (never duplicate stal
   `{"t":10468,"k":"O","rpm":1840,"spd":38,"thr":19.6,"lod":34.1}` *(or `"ect":87`, `"map":48`, `"v":14.1` as each slow PID returns)*
 * **Head Unit GPS Row (`G`, 1 Hz appended by Android logger):**  
   `{"t":10500,"k":"G","lat":12.9716,"lon":77.5946,"gspd":37.4,"brg":142.0}`
+
+> **One clock for everything:** `t` is the ESP32's `millis()`. The Android logger must write GPS rows in that same time base: for each incoming ESP32 line, record `offset = android_elapsedRealtime - t` (keep the smallest offset seen over the last few seconds, since USB delay only ever adds time), then stamp each GPS fix as `t = location.getElapsedRealtimeNanos()/1e6 - offset`. Without this, speed breakers get geotagged at the wrong spot in Phase 4.
+
+> **Logger app needed now:** the full companion app is Phase 2.2, but the week-long log needs a **minimal Android logger** in Phase 1: open the USB serial port (`usb-serial-for-android`), append every line plus 1 Hz GPS rows to a `.jsonl` file, start on `USB_DEVICE_ATTACHED`. Until it exists, record the 15-minute calibration drive on a laptop.
 
 **Workflow:**
 1. Record a **15-minute calibration drive** on your laptop serial terminal (or Android USB logger) first.
@@ -369,12 +424,13 @@ flowchart LR
 1. **Formula:**
    $$\theta_{\text{road}} = \arcsin\left(\frac{f_x - \dot v}{g}\right) - \varphi_{\text{mount}}$$
    * $f_x$: MPU-6050 forward accelerometer reading ($\text{m/s}^2$, low-pass filtered to reject engine/pothole vibration).
-   * $\dot v$: smoothed time-derivative of OBD vehicle speed (converted to $\text{m/s}$ first!).
+   * $\dot v$: time-derivative of OBD vehicle speed (converted to $\text{m/s}$ first!). **Do not take a raw difference:** speed arrives in whole km/h, so a single 1 km/h step over 1 s looks like 0.28 m/s², i.e. about **1.6° of fake grade**. Fit a straight line (least squares) to the last ~2 s of speed samples and use its slope.
+   * **Align the two signals in time:** OBD speed reaches the ESP32 100–300 ms late over Bluetooth. Delay the low-passed $f_x$ by the same amount before subtracting (find the lag once by cross-correlating $f_x$ with $\dot v$ on a stop-and-go log). Without this, the grade spikes every time you start or stop accelerating.
    * $\varphi_{\text{mount}}$: constant mounting pitch offset of the MPU-6050 inside your center console.
 2. **Self-Calibrate $\varphi_{\text{mount}}$:** Drive an **out-and-back loop** starting and ending at the exact same parking spot (net elevation change $= 0$). Compute the **distance-weighted average** of $(f_x - \dot v)/g$ across the round trip (discarding stationary/crawling segments $< 5\text{ km/h}$); that average is your exact $\varphi_{\text{mount}}$.
 3. **Critical Acceptance Test (Desk Replay on Stage 5 Log):**
    * Find a **flat stretch** in your log where you accelerated briskly in 1st or 2nd gear.
-   * Confirm the raw accelerometer alone would falsely spike to $+5^\circ$ to $+8^\circ$, while your corrected $\theta_{\text{road}}$ stays within **$\pm 1.0^\circ$ of $0^\circ$**!
+   * Confirm the raw accelerometer alone would falsely spike to $+5^\circ$ to $+8^\circ$ (or more), while your corrected $\theta_{\text{road}}$ stays within **$\pm 1.0^\circ$ of $0^\circ$** in steady acceleration (allow up to $\pm 2^\circ$ for a second at the start and end of a gear change).
    * Confirm a known flyover ramp reads consistently positive climbing up and equally negative coming down the other side.
 
 ---

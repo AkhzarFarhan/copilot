@@ -46,7 +46,7 @@ flowchart TD
 ### Tasks & Milestones:
 - [ ] **0.1 Apply the ELM327 Battery Drain Fix:**
   - Follow [**ELM327_BATTERY_DRAIN_FIX.md**](ELM327_BATTERY_DRAIN_FIX.md) (Pin 16 to switched ACC).
-  - Wiring diagram, pin 16 orientation and multimeter checks: [**PHASE_1_WIRING_GUIDE.md**](PHASE_1_WIRING_GUIDE.md).
+  - Wiring diagram, pin 16 orientation and multimeter checks: [**PHASE_1_EXECUTION_GUIDE.md**](PHASE_1_EXECUTION_GUIDE.md) (Complete Wiring Diagram & Step 1.1).
   - *Verification:* 0.00 mA with ACC disconnected; normal boot on +12V.
 - [ ] **0.2 Validate the Shared I2C Bus (Flat Shielded CAT6 Rules):**
   - Wire `I2C OLED (0x3C)` and `MPU-6050 (0x68)` to `GPIO 21 (SDA)` / `GPIO 22 (SCL)` at `3.3V` and confirm both addresses with an I2C scanner.

@@ -79,7 +79,7 @@ Hold the dongle with the **wider row on top**. Where pin 16 appears depends on w
       ▲ PIN 16 (bottom-left)
 ```
 * **Orientation-proof rule:** pin 16 is the corner pin of the narrow row, at the same end as the vertically stacked CAN pair (6 above 14). On a mini ELM327 the narrow row usually has only 14, 15, 16 fitted; 16 is the outermost.
-* **Confirm with a multimeter before cutting:** pins 4 and 5 beep to each other; pin 16 does not beep to them and leads to a diode. See [PHASE_1_WIRING_GUIDE.md](PHASE_1_WIRING_GUIDE.md) §1.
+* **Confirm with a multimeter before cutting:** pins 4 and 5 beep to each other; pin 16 does not beep to them and leads to a diode. See Step 1.1 of [PHASE_1_EXECUTION_GUIDE.md](PHASE_1_EXECUTION_GUIDE.md).
 
 #### Step 3: Disconnect Pin 16 Prong from the PCB
 1. Trace the metal prong of Pin 16 to where it solders onto the PCB pad.
