@@ -7,207 +7,140 @@ import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import java.util.concurrent.ConcurrentLinkedQueue
-import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Raw session log, one .jsonl file per drive.
+ * Drive logs (plan 8.1): one `.jsonl` file per ESP32 session in the app's
+ * external files folder (no storage permission needed).
  *
- * Threading: lines are packed into 16 KB chunks under [bufferLock] (read thread,
- * plus the service worker for markers and the idle close). Every file operation
- * (open, write, close, prune, delete) runs only on the single "log-write" thread,
- * in queue order. So a drive's last lines are always written before its file is
- * closed, and the next drive's lines always start a new file.
+ * Any thread may [append] a line (lines are copied into pooled 16 KB chunks
+ * under a short lock, so lines never interleave). Only the "log-write" thread
+ * touches the file: it opens it on the first chunk, writes, and closes it when
+ * asked. If the writer falls behind, whole chunks are dropped and counted;
+ * appending never blocks.
  */
-class SessionLogger(
-    context: Context,
-    private val capBytes: () -> Long = { DEFAULT_CAP_BYTES }
-) {
-    private val dir = File(context.getExternalFilesDir(null) ?: context.filesDir, "logs").apply { mkdirs() }
+class SessionLogger(context: Context, @Volatile var capMb: Int) {
+    val dir: File = File(context.getExternalFilesDir(null) ?: context.filesDir, "logs").apply { mkdirs() }
 
-    private sealed class Msg {
-        class Data(val bytes: ByteArray) : Msg()
-        object Close : Msg()
-        object DeleteAll : Msg()
-    }
+    private class Msg(val buf: ByteArray?, val len: Int, val close: Boolean = false, val deleteAll: Boolean = false)
 
-    private val queue = LinkedBlockingQueue<Msg>()
-    private val queuedData = AtomicInteger(0)
-    private val pending = ConcurrentLinkedQueue<ByteArray>()
-    private val bufferLock = Any()
+    private val queue = ArrayBlockingQueue<Msg>(40)
+    private val pool = ArrayDeque<ByteArray>()
+    private val lock = Any()
+    private var chunk: ByteArray? = null
+    private var used = 0
+    private var lastFlush = 0L
 
-    @Volatile var droppedChunks: Long = 0
+    @Volatile var dropped = 0L
+        private set
+    @Volatile var fileOpen = false
+        private set
+    @Volatile var currentName: String? = null
         private set
 
-    // Guarded by bufferLock.
-    private val current = ByteArray(CHUNK)
-    private var currentLength = 0
-    private var lastLineMs: Long = 0
-    private var fileOpen = false
+    private val writer = Thread({ loop() }, "log-write").apply { isDaemon = true; start() }
 
-    // Owned by the log-write thread only.
-    private var out: BufferedOutputStream? = null
-
-    private var writer: Thread? = null
-    @Volatile private var running = false
-
-    @Volatile var mode: String = "full"
-
-    fun start() {
-        if (running && writer?.isAlive == true) return
-        running = true
-        writer = Thread({
-            while (running || queue.isNotEmpty()) {
-                val msg = try {
-                    queue.poll(500, TimeUnit.MILLISECONDS)
-                } catch (_: InterruptedException) {
-                    break
-                } ?: continue
-                when (msg) {
-                    is Msg.Data -> { queuedData.decrementAndGet(); writeChunk(msg.bytes) }
-                    Msg.Close -> closeFileAndPrune()
-                    Msg.DeleteAll -> {
-                        closeFileAndPrune()
-                        dir.listFiles()?.forEach { runCatching { it.delete() } }
-                    }
-                }
+    fun append(src: ByteArray, off: Int, len: Int, now: Long) {
+        synchronized(lock) {
+            if (len + 1 > CHUNK) return
+            var c = chunk
+            if (c == null || used + len + 1 > CHUNK) {
+                flushLocked()
+                c = takeChunk()
+                chunk = c
             }
-            closeFileAndPrune()
-        }, "log-write").apply { isDaemon = true; start() }
-    }
-
-    fun stop() {
-        synchronized(bufferLock) {
-            drainPendingLocked()
-            flushLocked()
-            if (fileOpen) { queue.offer(Msg.Close); fileOpen = false }
-        }
-        running = false
-        runCatching { writer?.join(2000L) }
-    }
-
-    /** Called from the USB read thread for every line. */
-    fun writeLine(bytes: ByteArray, offset: Int, length: Int, nowMs: Long) {
-        if (mode == "off") return
-        synchronized(bufferLock) {
-            lastLineMs = nowMs
-            fileOpen = true
-            drainPendingLocked()
-            if (length + 1 >= current.size) {
+            System.arraycopy(src, off, c, used, len)
+            used += len
+            c[used++] = '\n'.code.toByte()
+            if (now - lastFlush >= 2_000) {
                 flushLocked()
-                val big = ByteArray(length + 1)
-                System.arraycopy(bytes, offset, big, 0, length)
-                big[length] = '\n'.code.toByte()
-                offer(big)
-                return
-            }
-            if (currentLength + length + 1 > current.size) flushLocked()
-            System.arraycopy(bytes, offset, current, currentLength, length)
-            currentLength += length
-            current[currentLength++] = '\n'.code.toByte()
-        }
-    }
-
-    /** GPS rows and other app-side lines; they go in with the next ESP32 line. */
-    fun enqueueMarker(line: ByteArray) {
-        pending.add(line.copyOf())
-    }
-
-    /** Called by the service worker every couple of seconds. */
-    fun closeIfIdle(nowMs: Long) {
-        synchronized(bufferLock) {
-            if (!fileOpen) return
-            if (nowMs - lastLineMs > IDLE_CLOSE_MS) {
-                drainPendingLocked()
-                flushLocked()
-                queue.offer(Msg.Close)
-                fileOpen = false
-            } else if (currentLength > 0 && nowMs - lastLineMs > 2_000L) {
-                // Lines paused: write what we have so a power cut loses little.
-                flushLocked()
+                lastFlush = now
             }
         }
+    }
+
+    fun appendLine(line: String, now: Long) {
+        val b = line.toByteArray(Charsets.UTF_8)
+        append(b, 0, b.size, now)
+    }
+
+    /** Write what is buffered and close the file (the next line opens a new one). */
+    fun close() {
+        synchronized(lock) { flushLocked() }
+        queue.offer(Msg(null, 0, close = true))
+    }
+
+    fun deleteAll() {
+        synchronized(lock) {
+            chunk = null
+            used = 0
+        }
+        queue.offer(Msg(null, 0, close = true, deleteAll = true))
     }
 
     fun totalBytes(): Long = dir.listFiles()?.sumOf { it.length() } ?: 0L
 
-    fun deleteAll() {
-        synchronized(bufferLock) {
-            pending.clear()
-            currentLength = 0
-            fileOpen = false
-            queue.offer(Msg.DeleteAll)
-        }
-    }
+    fun files(): List<File> = dir.listFiles()?.filter { it.isFile }?.sortedByDescending { it.lastModified() } ?: emptyList()
 
-    private fun drainPendingLocked() {
-        while (true) {
-            val line = pending.poll() ?: break
-            if (line.size >= current.size) { flushLocked(); offer(line); continue }
-            if (currentLength + line.size > current.size) flushLocked()
-            System.arraycopy(line, 0, current, currentLength, line.size)
-            currentLength += line.size
-        }
-    }
+    private fun takeChunk(): ByteArray = pool.removeFirstOrNull() ?: ByteArray(CHUNK)
 
     private fun flushLocked() {
-        if (currentLength == 0) return
-        offer(current.copyOf(currentLength))
-        currentLength = 0
-    }
-
-    private fun offer(chunk: ByteArray) {
-        if (queuedData.get() >= MAX_QUEUED_CHUNKS) {
-            droppedChunks++
-            return
+        val c = chunk ?: return
+        if (used == 0) return
+        if (queue.offer(Msg(c, used))) {
+            chunk = null
+        } else {
+            dropped++
         }
-        queuedData.incrementAndGet()
-        queue.offer(Msg.Data(chunk))
+        used = 0
     }
 
-    private fun writeChunk(chunk: ByteArray) {
-        val stream = out ?: openFile() ?: return
-        runCatching {
-            stream.write(chunk)
-            stream.flush()
+    private fun loop() {
+        var out: BufferedOutputStream? = null
+        while (true) {
+            val m = try { queue.poll(2, TimeUnit.SECONDS) } catch (_: InterruptedException) { return }
+            if (m == null) {
+                try { out?.flush() } catch (_: Exception) { }
+                continue
+            }
+            if (m.close) {
+                try { out?.close() } catch (_: Exception) { }
+                out = null
+                fileOpen = false
+                currentName = null
+                if (m.deleteAll) dir.listFiles()?.forEach { it.delete() }
+                prune()
+                continue
+            }
+            val buf = m.buf ?: continue
+            try {
+                if (out == null) {
+                    val name = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) + ".jsonl"
+                    out = BufferedOutputStream(FileOutputStream(File(dir, name), true), 64 * 1024)
+                    currentName = name
+                    fileOpen = true
+                }
+                out.write(buf, 0, m.len)
+            } catch (_: Exception) {
+                dropped++
+            }
+            synchronized(lock) { if (pool.size < 4) pool.addLast(buf) }
         }
-    }
-
-    private fun openFile(): BufferedOutputStream? {
-        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-        var candidate = File(dir, "$stamp.jsonl")
-        var n = 1
-        while (candidate.exists()) candidate = File(dir, "${stamp}_${n++}.jsonl")
-        val stream = runCatching { BufferedOutputStream(FileOutputStream(candidate, true), 65536) }.getOrNull()
-        out = stream
-        return stream
-    }
-
-    private fun closeFileAndPrune() {
-        val stream = out ?: return
-        runCatching { stream.flush(); stream.close() }
-        out = null
-        prune()
     }
 
     private fun prune() {
-        val cap = capBytes().coerceAtLeast(MIN_CAP_BYTES)
-        val files = dir.listFiles()?.sortedBy { it.lastModified() } ?: return
+        val cap = capMb.toLong() * 1024 * 1024
+        val files = dir.listFiles()?.filter { it.isFile }?.sortedBy { it.lastModified() } ?: return
         var total = files.sumOf { it.length() }
-        for (candidate in files) {
+        for (f in files) {
             if (total <= cap) break
-            total -= candidate.length()
-            runCatching { candidate.delete() }
+            total -= f.length()
+            f.delete()
         }
     }
 
-    companion object {
-        private const val CHUNK = 16384
-        private const val MAX_QUEUED_CHUNKS = 32
-        private const val IDLE_CLOSE_MS = 30_000L
-        const val DEFAULT_CAP_BYTES = 1024L * 1024L * 1024L
-        private const val MIN_CAP_BYTES = 16L * 1024L * 1024L
+    private companion object {
+        const val CHUNK = 16 * 1024
     }
 }

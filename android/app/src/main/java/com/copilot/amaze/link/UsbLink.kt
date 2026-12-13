@@ -6,86 +6,98 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.hardware.usb.UsbDevice
+import android.hardware.usb.UsbDeviceConnection
 import android.hardware.usb.UsbManager
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.PowerManager
 import android.os.Process
-import android.os.SystemClock
+import com.copilot.amaze.core.LinkState
 import com.hoho.android.usbserial.driver.Ch34xSerialDriver
-import com.hoho.android.usbserial.driver.ProbeTable
-import com.hoho.android.usbserial.driver.UsbSerialDriver
 import com.hoho.android.usbserial.driver.UsbSerialPort
 import com.hoho.android.usbserial.driver.UsbSerialProber
-import java.io.IOException
-import java.util.concurrent.ArrayBlockingQueue
-import java.util.concurrent.TimeUnit
 
+/**
+ * USB serial link to the ESP32 (plan 4).
+ *
+ * Every open/close/permission step runs on one "usb" thread, so they can
+ * never race. Reading runs on its own "usb-read" thread. USB permission is
+ * asked once per plug-in; after a refusal the app waits for [askPermission]
+ * (a button) instead of asking again every few seconds.
+ *
+ * DTR and RTS are never touched: the ESP32 DevKit's auto-reset circuit would
+ * restart the firmware.
+ */
 class UsbLink(
     private val context: Context,
-    private val onBytes: (ByteArray, Int, Int) -> Unit,
-    private val onConnectionChanged: (Boolean, String?) -> Unit = { _, _ -> }
+    private val listener: Listener
 ) {
-    companion object {
-        const val ACTION_USB_PERMISSION = "com.copilot.amaze.USB_PERMISSION"
-        private const val ACTION_USB_DETACHED = UsbManager.ACTION_USB_DEVICE_DETACHED
-        private const val PERMISSION_WAIT_MS = 60_000L
-        private const val DENIED_BACKOFF_MS = 30_000L
+    interface Listener {
+        fun onLinkState(state: LinkState, text: String)
+        fun onOpened()
+        fun onClosed()
+        /** Called on the read thread with raw bytes. */
+        fun onBytes(buf: ByteArray, len: Int)
     }
 
-    private val usbManager = context.getSystemService(Context.USB_SERVICE) as UsbManager
-    private val writeThread = HandlerThread("usb-write").apply { start() }
-    private val writeHandler = Handler(writeThread.looper)
-    private val commandQueue = ArrayBlockingQueue<String>(64)
-    private val readBuffer = ByteArray(16384)
+    private val usb = context.getSystemService(Context.USB_SERVICE) as UsbManager
+    private val thread = HandlerThread("usb").apply { start() }
+    private val h = Handler(thread.looper)
 
     @Volatile private var port: UsbSerialPort? = null
-    @Volatile private var readThread: Thread? = null
-    @Volatile private var running = false
-    private var wakeLock: PowerManager.WakeLock? = null
-    /** When the permission dialog was last shown; 0 when no answer is awaited. */
-    @Volatile private var permissionAskedAtMs: Long = 0
-    /** When the user last said no; we don't ask again on the 2 s poll for a while. */
-    @Volatile private var permissionDeniedAtMs: Long = 0
+    private var connection: UsbDeviceConnection? = null
+    private var reader: Thread? = null
+    private var wake: PowerManager.WakeLock? = null
+    private var pendingDeviceId: Int? = null
+    private var refusedDeviceId: Int? = null
+    private var released = false
+
+    val isOpen: Boolean get() = port != null
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context, intent: Intent) {
+            val device = intent.device()
             when (intent.action) {
-                ACTION_USB_PERMISSION -> {
-                    permissionAskedAtMs = 0
-                    val device = intent.usbDeviceExtra() ?: findDevice()
-                    // Trust the device's actual permission over the extra: some builds
-                    // deliver the answer without EXTRA_PERMISSION_GRANTED filled in.
-                    val granted = device != null && (usbManager.hasPermission(device) ||
-                        intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false))
-                    if (granted && device != null) {
-                        permissionDeniedAtMs = 0
-                        openDevice(device)
+                ACTION_PERMISSION -> h.post {
+                    val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
+                    pendingDeviceId = null
+                    val d = device ?: findDevice()
+                    if (d != null && (granted || usb.hasPermission(d))) {
+                        refusedDeviceId = null
+                        open(d)
                     } else {
-                        permissionDeniedAtMs = SystemClock.elapsedRealtime()
-                        onConnectionChanged(false, "USB permission denied")
+                        refusedDeviceId = d?.deviceId
+                        listener.onLinkState(LinkState.PERMISSION_NEEDED, "USB permission refused")
                     }
                 }
-                UsbManager.ACTION_USB_DEVICE_ATTACHED -> {
-                    // A fresh plug-in is a new chance to ask, even after an earlier "no".
-                    permissionDeniedAtMs = 0
-                    intent.usbDeviceExtra()?.let { requestOrOpen(it) }
+                UsbManager.ACTION_USB_DEVICE_ATTACHED -> h.post {
+                    refusedDeviceId = null
+                    poll()
                 }
-                ACTION_USB_DETACHED -> {
-                    val device = intent.usbDeviceExtra()
-                    val current = port?.device
-                    if (device == null || current?.deviceId == device.deviceId) close()
+                UsbManager.ACTION_USB_DEVICE_DETACHED -> h.post {
+                    val p = port
+                    if (p == null || device == null || p.device.deviceId == device.deviceId) close("USB unplugged")
+                    if (device != null && device.deviceId == pendingDeviceId) pendingDeviceId = null
+                    refusedDeviceId = null
                 }
             }
         }
     }
 
-    fun register() {
+    private val pollTask = object : Runnable {
+        override fun run() {
+            if (released) return
+            if (port == null) poll()
+            h.postDelayed(this, 3_000)
+        }
+    }
+
+    fun start() {
         val filter = IntentFilter().apply {
-            addAction(ACTION_USB_PERMISSION)
+            addAction(ACTION_PERMISSION)
             addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
-            addAction(ACTION_USB_DETACHED)
+            addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
         }
         if (Build.VERSION.SDK_INT >= 33) {
             context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
@@ -93,180 +105,155 @@ class UsbLink(
             @Suppress("UnspecifiedRegisterReceiverFlag")
             context.registerReceiver(receiver, filter)
         }
+        h.post(pollTask)
     }
 
-    fun unregister() { runCatching { context.unregisterReceiver(receiver) } }
+    /** A new attach intent arrived (from UsbAttachActivity): try now. */
+    fun kick() = h.post {
+        refusedDeviceId = null
+        if (port == null) poll()
+    }
 
-    fun findDevice(): UsbDevice? =
-        prober().findAllDrivers(usbManager).firstOrNull()?.device
-            ?: usbManager.deviceList.values.firstOrNull { isLikelySerialDevice(it) }
+    /** The user tapped "Allow USB": ask again even after a refusal. */
+    fun askPermission() = h.post {
+        refusedDeviceId = null
+        pendingDeviceId = null
+        if (port == null) poll()
+    }
 
-    fun requestOrOpen(device: UsbDevice) {
-        if (usbManager.hasPermission(device)) {
-            permissionAskedAtMs = 0
-            openDevice(device)
-            return
+    fun send(line: String) = h.post {
+        val p = port ?: return@post
+        try {
+            p.write((line + "\n").toByteArray(Charsets.UTF_8), 300)
+        } catch (_: Exception) {
+            close("Write failed")
         }
-        val now = SystemClock.elapsedRealtime()
-        // One dialog at a time: the 2 s poll must not stack new requests while one is open.
-        if (permissionAskedAtMs > 0 && now - permissionAskedAtMs < PERMISSION_WAIT_MS) return
-        // After a "no", wait before asking again (a re-plug asks at once).
-        if (permissionDeniedAtMs > 0 && now - permissionDeniedAtMs < DENIED_BACKOFF_MS) return
-        permissionAskedAtMs = now
-        // The system fills in EXTRA_DEVICE / EXTRA_PERMISSION_GRANTED, so the intent
-        // must be mutable on Android 12+; it is explicit (package set) as Android 14 requires.
-        val flags = if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
-        val intent = Intent(ACTION_USB_PERMISSION).setPackage(context.packageName)
-        val pending = PendingIntent.getBroadcast(context, 0, intent, flags)
-        usbManager.requestPermission(device, pending)
-        onConnectionChanged(false, "USB permission pending")
-    }
-
-    fun tryOpenExisting(): Boolean {
-        val device = findDevice() ?: return false
-        requestOrOpen(device)
-        return true
-    }
-
-    fun send(json: String) {
-        if (commandQueue.offer(json)) writeHandler.post { drainWrites() }
-    }
-
-    fun isOpen(): Boolean = port?.isOpen == true
-
-    fun close() {
-        running = false
-        val p = port
-        port = null
-        runCatching { p?.close() }
-        releaseWakeLock()
-        // Only report a close when something was actually open; openDevice() calls
-        // close() first and must not end the drive or flash "USB closed".
-        if (p != null) onConnectionChanged(false, "USB closed")
     }
 
     fun release() {
-        running = false
-        close()
-        writeThread.quitSafely()
-    }
-
-    private fun drainWrites() {
-        val p = port ?: return
-        while (true) {
-            val json = commandQueue.poll() ?: break
-            try {
-                p.write((json + "\r\n").toByteArray(Charsets.UTF_8), 200)
-            } catch (_: Exception) {
-                close()
-                break
-            }
+        released = true
+        try { context.unregisterReceiver(receiver) } catch (_: Exception) { }
+        h.post {
+            close("Stopped")
+            thread.quitSafely()
         }
     }
 
-    private fun openDevice(device: UsbDevice) {
-        if (port?.isOpen == true && port?.device?.deviceId == device.deviceId) return
-        close()
-        val driver = prober().probeDevice(device) ?: run {
-            onConnectionChanged(false, "Unsupported USB serial device")
+    private fun poll() {
+        val d = findDevice()
+        if (d == null) {
+            listener.onLinkState(LinkState.NO_DEVICE, "ESP32 not plugged in")
             return
         }
-        val candidatePort: UsbSerialPort = driver.ports.firstOrNull() ?: run {
-            onConnectionChanged(false, "No serial port on USB device")
+        if (usb.hasPermission(d)) {
+            open(d)
             return
         }
-        val connection = usbManager.openDevice(device) ?: run {
-            onConnectionChanged(false, "Could not open USB device")
+        if (d.deviceId == refusedDeviceId) {
+            listener.onLinkState(LinkState.PERMISSION_NEEDED, "Allow USB access for the ESP32")
+            return
+        }
+        if (d.deviceId == pendingDeviceId) return
+        pendingDeviceId = d.deviceId
+        val flags = if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
+        val pi = PendingIntent.getBroadcast(context, 0, Intent(ACTION_PERMISSION).setPackage(context.packageName), flags)
+        try {
+            usb.requestPermission(d, pi)
+            listener.onLinkState(LinkState.PERMISSION_PENDING, "Waiting for USB permission")
+        } catch (e: Exception) {
+            pendingDeviceId = null
+            listener.onLinkState(LinkState.ERROR, e.message ?: "USB permission request failed")
+        }
+    }
+
+    private fun open(d: UsbDevice) {
+        if (port != null) return
+        val driver = prober().probeDevice(d)
+        if (driver == null) {
+            listener.onLinkState(LinkState.ERROR, "Not a USB serial device")
+            return
+        }
+        val p = driver.ports.firstOrNull()
+        val conn = try { usb.openDevice(d) } catch (_: Exception) { null }
+        if (p == null || conn == null) {
+            listener.onLinkState(LinkState.ERROR, "Could not open the USB device")
             return
         }
         try {
-            candidatePort.open(connection)
-            candidatePort.setParameters(
-                921600, UsbSerialPort.DATABITS_8,
-                UsbSerialPort.STOPBITS_1, UsbSerialPort.PARITY_NONE
-            )
-            // Deliberately do not call setDTR/setRTS: the ESP32 DevKit auto-reset
-            // circuit would reset the firmware every time the app connects.
+            p.open(conn)
+            p.setParameters(921_600, UsbSerialPort.DATABITS_8, UsbSerialPort.STOPBITS_1, UsbSerialPort.PARITY_NONE)
         } catch (e: Exception) {
-            runCatching { candidatePort.close() }
-            runCatching { connection.close() }
-            onConnectionChanged(false, e.message ?: "USB open failed")
+            try { p.close() } catch (_: Exception) { }
+            try { conn.close() } catch (_: Exception) { }
+            listener.onLinkState(LinkState.ERROR, e.message ?: "USB open failed")
             return
         }
-        port = candidatePort
-        acquireWakeLock()
-        running = true
-        commandQueue.clear()
-        onConnectionChanged(true, null)
-        startReadLoop(candidatePort)
-        drainWrites()
+        port = p
+        connection = conn
+        acquireWake()
+        listener.onLinkState(LinkState.OPEN, "ESP32 connected")
+        listener.onOpened()
+        val t = Thread({ readLoop(p) }, "usb-read")
+        t.isDaemon = true
+        reader = t
+        t.start()
     }
 
-    private fun startReadLoop(activePort: UsbSerialPort) {
-        readThread?.interrupt()
-        val thread = Thread({
-            Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY)
-            while (running && port === activePort) {
-                try {
-                    val n = activePort.read(readBuffer, 200)
-                    if (n > 0) onBytes(readBuffer.copyOf(n), 0, n)
-                } catch (_: IOException) {
-                    if (running) close()
-                    break
-                } catch (_: Exception) {
-                    if (running) close()
-                    break
-                }
+    private fun readLoop(p: UsbSerialPort) {
+        Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY)
+        val buf = ByteArray(16 * 1024)
+        while (port === p) {
+            val n = try {
+                p.read(buf, 200)
+            } catch (_: Exception) {
+                h.post { if (port === p) close("USB read failed") }
+                return
             }
-        }, "usb-read")
-        thread.isDaemon = true
-        readThread = thread
-        thread.start()
+            if (n > 0) listener.onBytes(buf, n)
+        }
     }
+
+    private fun close(why: String) {
+        val p = port ?: return
+        port = null
+        try { p.close() } catch (_: Exception) { }
+        try { connection?.close() } catch (_: Exception) { }
+        connection = null
+        reader = null
+        releaseWake()
+        listener.onClosed()
+        listener.onLinkState(if (findDevice() == null) LinkState.NO_DEVICE else LinkState.ERROR, why)
+    }
+
+    private fun findDevice(): UsbDevice? =
+        prober().findAllDrivers(usb).firstOrNull()?.device
 
     private fun prober(): UsbSerialProber {
-        val table = ProbeTable().apply {
-            addProduct(0x1A86, 0x55D4, Ch34xSerialDriver::class.java) // CH9102
-        }
-        return object : UsbSerialProber(table) {
-            override fun probeDevice(device: UsbDevice): UsbSerialDriver? =
-                super.probeDevice(device) ?: UsbSerialProber.getDefaultProber().probeDevice(device)
-
-            override fun findAllDrivers(usbManager: UsbManager): MutableList<UsbSerialDriver> {
-                val found = mutableListOf<UsbSerialDriver>()
-                found.addAll(super.findAllDrivers(usbManager))
-                found.addAll(
-                    UsbSerialProber.getDefaultProber().findAllDrivers(usbManager)
-                        .filter { candidate -> found.none { it.device.deviceId == candidate.device.deviceId } }
-                )
-                return found
-            }
-        }
+        val table = UsbSerialProber.getDefaultProbeTable()
+        table.addProduct(0x1A86, 0x55D4, Ch34xSerialDriver::class.java)   // CH9102
+        return UsbSerialProber(table)
     }
 
-    private fun isLikelySerialDevice(device: UsbDevice): Boolean =
-        (device.vendorId == 0x10C4 && device.productId == 0xEA60) ||
-            (device.vendorId == 0x1A86 && (device.productId == 0x7523 || device.productId == 0x55D4))
-
-    private fun acquireWakeLock() {
-        if (wakeLock?.isHeld == true) return
+    private fun acquireWake() {
+        if (wake?.isHeld == true) return
         val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
-        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "AmazeCoPilot:usb")
-        wakeLock?.setReferenceCounted(false)
-        wakeLock?.acquire(TimeUnit.HOURS.toMillis(12))
+        wake = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "copilot:usb").apply {
+            setReferenceCounted(false)
+            acquire(12 * 60 * 60 * 1000L)
+        }
     }
 
-    private fun releaseWakeLock() {
-        runCatching { if (wakeLock?.isHeld == true) wakeLock?.release() }
-        wakeLock = null
+    private fun releaseWake() {
+        try { if (wake?.isHeld == true) wake?.release() } catch (_: Exception) { }
+        wake = null
+    }
+
+    private fun Intent.device(): UsbDevice? =
+        if (Build.VERSION.SDK_INT >= 33) getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+        else @Suppress("DEPRECATION") getParcelableExtra(UsbManager.EXTRA_DEVICE)
+
+    companion object {
+        const val ACTION_PERMISSION = "com.copilot.amaze.USB_PERMISSION"
     }
 }
-
-private fun Intent.usbDeviceExtra(): UsbDevice? =
-    if (Build.VERSION.SDK_INT >= 33) {
-        getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
-    } else {
-        @Suppress("DEPRECATION")
-        getParcelableExtra(UsbManager.EXTRA_DEVICE)
-    }
 

@@ -1,330 +1,189 @@
 package com.copilot.amaze.ui.screens
 
-import android.content.Context
-import android.view.Gravity
-import android.view.View
+import android.annotation.SuppressLint
+import android.os.SystemClock
 import android.view.ViewGroup
 import android.widget.LinearLayout
-import android.widget.TextView
-import com.copilot.amaze.R
-import com.copilot.amaze.proto.Proto
-import com.copilot.amaze.service.CopilotService
-import com.copilot.amaze.state.AppSideState
-import com.copilot.amaze.state.Snapshot
-import com.copilot.amaze.ui.Fmt
-import com.copilot.amaze.ui.SegmentedControl
+import com.copilot.amaze.core.Commands
+import com.copilot.amaze.core.Fmt
+import com.copilot.amaze.core.Snapshot
+import com.copilot.amaze.core.num
+import com.copilot.amaze.ui.Theme
 import com.copilot.amaze.ui.Ui
-import kotlin.math.abs
+import com.copilot.amaze.ui.widgets.ActionButton
+import com.copilot.amaze.ui.widgets.Dialogs
+import com.copilot.amaze.ui.widgets.Kit
+import com.copilot.amaze.ui.widgets.Segmented
+import com.copilot.amaze.ui.widgets.Tile
 
-/** Tools screen (§9.7 + §10.5 road memory): calibration, probes, speed helper, reboot. */
-class ToolsScreen(context: Context) : ScreenHost(context, "Tools") {
-    private val oledControl: SegmentedControl
-    private val mountStatus: TextView
-    private val gearStatus: TextView
-    private val bandsText: TextView
-    private val speedGps: TextView
-    private val speedObd: TextView
-    private val speedRatio: TextView
-    private val useSpeedButton: TextView
-    private val probesCard: LinearLayout
-    private val roadCard: LinearLayout
-    private val lockNote: TextView
-    private var lastSnapshot: Snapshot? = null
-    private var mountRunning = false
-    private var gearRunning = false
-    private var steadySinceMs: Long? = null
-    private var steadyRatio: Double? = null
-    private var lastGpsSpeed: Double? = null
-    private var lastObdSpeed: Double? = null
+/** Tools screen (plan 9.7, spec 5.6) + road memory (phase D). */
+@SuppressLint("ViewConstructor")
+class ToolsScreen(host: Host) : Screen(host) {
+    override val title = "Tools"
+
+    private val mountInfo = Kit.body(ctx, "")
+    private val gearInfo = Kit.col(ctx)
+    private val gpsTile = Tile(ctx, "GPS speed", 32f, 104)
+    private val obdTile = Tile(ctx, "OBD speed", 32f, 104)
+    private val calHint = Kit.body(ctx, "")
+    private val probes = Kit.col(ctx)
+    private val road = Kit.col(ctx)
+    private var oledSeg: Segmented? = null
+    private var useCal: ActionButton? = null
 
     init {
-        val (scroll, content) = ScreenKit.scrollPage(context)
-        body.addView(scroll)
+        // OLED page
+        val oled = cardWithTitle("OLED page")
+        oled.addView(Kit.body(ctx, "What the small screen on the ESP32 shows."), Kit.lp(topDp = 4))
+        val seg = Segmented(ctx, listOf("Gauges", "Trip", "Diagnostics"), 0) { i ->
+            if (!host.command(null, Commands.oledPage(i))) oledSeg?.selected = -1
+        }
+        oledSeg = seg
+        oled.addView(seg, Kit.lp(topDp = 16))
 
-        val oledCard = actionCard("OLED page", "Gauges, trip or diagnostics on the dash display.")
-        oledControl = SegmentedControl(context).apply {
-            setItems(listOf("Gauges", "Trip", "Diagnostics"), 0)
-            onSelect = { index, _ ->
-                CopilotService.instance?.sendJson(Proto.cmdOledPage(index))
+        // Restart ESP32
+        val restart = cardWithTitle("Restart ESP32")
+        restart.addView(Kit.body(ctx, "Needed after turning the CAN sniffer on or off. The current trip is kept."), Kit.lp(topDp = 4))
+        val reboot = button("Restart ESP32") { b ->
+            Dialogs.confirm(ctx, "Restart the ESP32?", "It reconnects in a few seconds. The trip and counters are kept.", "Restart") {
+                val sent = SystemClock.elapsedRealtime()
+                host.command(b, Commands.REBOOT) { it.boot != null && it.boot.rxMs > sent }
             }
         }
-        oledCard.addView(oledControl)
-        oledCard.addView(ScreenKit.vSpace(context, Ui.dimen(context, R.dimen.space_12)))
-        content.addView(oledCard)
-        content.addView(ScreenKit.vSpace(context, Ui.dimen(context, R.dimen.gutter)))
+        restart.addView(reboot, Kit.lp(ViewGroup.LayoutParams.WRAP_CONTENT, topDp = 16))
+        addCard(twoColumns(oled, restart))
 
-        val mountCard = actionCard("Mount calibration", "Start before an out-and-back drive; stop at the same spot after ≥ 0.5 km.")
-        mountStatus = Ui.text(context, "Idle", 20f, R.color.ink2)
-        mountCard.addView(mountStatus)
-        mountCard.addView(ScreenKit.vSpace(context, Ui.dimen(context, R.dimen.space_12)))
-        val mountButtons = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-        mountButtons.addView(Ui.button(context, "Start", primary = true).apply {
-            setOnClickListener {
-                mountRunning = true
-                CopilotService.instance?.sendJson("""{"cmd":"cal_mount_start"}""")
-                mountStatus.text = "Calibrating… drive out and back"
-            }
-        })
-        mountButtons.addView(ScreenKit.hSpace(context, Ui.dimen(context, R.dimen.space_16)))
-        mountButtons.addView(Ui.button(context, "Stop", primary = false).apply {
-            setOnClickListener {
-                mountRunning = false
-                CopilotService.instance?.sendJson("""{"cmd":"cal_mount_stop"}""")
-                mountStatus.text = "Stopped — see Settings for phi_deg"
-            }
-        })
-        mountCard.addView(mountButtons)
-        content.addView(mountCard)
-        content.addView(ScreenKit.vSpace(context, Ui.dimen(context, R.dimen.gutter)))
+        // Mount calibration
+        val mount = cardWithTitle("Mount calibration")
+        mount.addView(Kit.body(ctx, "Start, drive at least 0.5 km and come back to the same spot, then Stop. Corrects the grade for how the ESP32 is mounted."), Kit.lp(topDp = 4))
+        mount.addView(mountInfo, Kit.lp(topDp = 8))
+        val ms = button("Start", ActionButton.Style.PRIMARY) { host.command(it, Commands.CAL_MOUNT_START) }
+        val mst = button("Stop") { b ->
+            val sent = SystemClock.elapsedRealtime()
+            host.command(b, Commands.CAL_MOUNT_STOP) { it.configRxMs > sent }
+        }
+        mount.addView(buttonRow(ms, mst), Kit.lp(topDp = 16))
 
-        val gearCard = actionCard("Gear calibration", "Cruise 3–5 s steadily in each gear above 10 km/h.")
-        gearStatus = Ui.text(context, "Idle", 20f, R.color.ink2)
-        bandsText = Ui.text(context, "", 20f, R.color.ink2)
-        gearCard.addView(gearStatus)
-        gearCard.addView(bandsText)
-        gearCard.addView(ScreenKit.vSpace(context, Ui.dimen(context, R.dimen.space_12)))
-        val gearButtons = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-        gearButtons.addView(Ui.button(context, "Start", primary = true).apply {
-            setOnClickListener {
-                gearRunning = true
-                CopilotService.instance?.sendJson("""{"cmd":"cal_gear_start"}""")
-                gearStatus.text = "Calibrating…"
-            }
-        })
-        gearButtons.addView(ScreenKit.hSpace(context, Ui.dimen(context, R.dimen.space_16)))
-        gearButtons.addView(Ui.button(context, "Stop", primary = false).apply {
-            setOnClickListener {
-                gearRunning = false
-                CopilotService.instance?.sendJson("""{"cmd":"cal_gear_stop"}""")
-                gearStatus.text = "Stopped — bands below"
-            }
-        })
-        gearCard.addView(gearButtons)
-        content.addView(gearCard)
-        content.addView(ScreenKit.vSpace(context, Ui.dimen(context, R.dimen.gutter)))
+        // Gear calibration
+        val gear = cardWithTitle("Gear calibration")
+        gear.addView(Kit.body(ctx, "Start, then cruise 3–5 s steadily in each gear above 10 km/h, then Stop."), Kit.lp(topDp = 4))
+        gear.addView(gearInfo, Kit.lp(topDp = 8))
+        val gs = button("Start", ActionButton.Style.PRIMARY) { host.command(it, Commands.CAL_GEAR_START) }
+        val gst = button("Stop") { b ->
+            val sent = SystemClock.elapsedRealtime()
+            host.command(b, Commands.CAL_GEAR_STOP) { it.configRxMs > sent }
+        }
+        gear.addView(buttonRow(gs, gst), Kit.lp(topDp = 16))
+        addCard(twoColumns(mount, gear))
 
-        val speedCard = actionCard("Speed calibration", "GPS vs OBD on a steady straight road (40–90 km/h, 10 s).")
-        speedGps = Ui.text(context, "GPS -- km/h", 32f, R.color.ink, bold = true)
-        speedObd = Ui.text(context, "OBD -- km/h", 32f, R.color.ink, bold = true)
-        speedRatio = Ui.text(context, "Ratio --", 20f, R.color.ink2)
-        speedCard.addView(speedGps)
-        speedCard.addView(speedObd)
-        speedCard.addView(speedRatio)
-        speedCard.addView(ScreenKit.vSpace(context, Ui.dimen(context, R.dimen.space_12)))
-        useSpeedButton = Ui.button(context, "Use this value", primary = true).apply {
-            alpha = 0.4f
-            setOnClickListener {
-                val ratio = steadyRatio
-                if (ratio != null) {
-                    CopilotService.instance?.sendJson(Proto.cmdSet("speed_cal", ratio.coerceIn(0.8, 1.2)))
+        // Speed calibration
+        val speed = cardWithTitle("Speed calibration")
+        speed.addView(Kit.body(ctx, "Compares GPS speed with the car's speed. Hold a steady 40–90 km/h on a straight road."), Kit.lp(topDp = 4))
+        speed.addView(twoColumns(gpsTile, obdTile), Kit.lp(topDp = 12))
+        speed.addView(calHint, Kit.lp(topDp = 8))
+        val use = button("Use this value", ActionButton.Style.PRIMARY) { b ->
+            val r = host.snapshot().app.speedCal
+            val ratio = r?.ratio
+            if (r?.ready != true || ratio == null) {
+                host.toast("Not steady yet")
+            } else {
+                host.command(b, Commands.set("speed_cal", ratio)) { s -> (s.cfgNum("speed_cal") ?: 0.0).let { kotlin.math.abs(it - ratio) < 0.002 } }
+            }
+        }
+        useCal = use
+        speed.addView(use, Kit.lp(ViewGroup.LayoutParams.WRAP_CONTENT, topDp = 12))
+
+        // Temperature probes
+        val probeCard = cardWithTitle("Temperature probes")
+        probeCard.addView(Kit.body(ctx, "Hold a probe in your hand: the one that warms up is that probe."), Kit.lp(topDp = 4))
+        probeCard.addView(probes, Kit.lp(topDp = 8))
+        val refresh = button("Refresh") { b ->
+            val sent = SystemClock.elapsedRealtime()
+            host.command(b, Commands.DS_LIST) { it.probesRxMs > sent }
+        }
+        probeCard.addView(refresh, Kit.lp(ViewGroup.LayoutParams.WRAP_CONTENT, topDp = 12))
+        addCard(twoColumns(speed, probeCard))
+
+        // Road memory
+        val roadCard = cardWithTitle("Road memory")
+        roadCard.addView(Kit.body(ctx, "Speed breakers and potholes the car has felt. After two hits at the same place you are warned before reaching it."), Kit.lp(topDp = 4))
+        roadCard.addView(road, Kit.lp(topDp = 8))
+        val forget = button("Forget nearest", lock = true) { b ->
+            Dialogs.confirm(ctx, "Forget the nearest point?", "It will be learnt again if the car hits it again.", "Forget") {
+                host.engine.forgetNearestRoad(); b.done()
+            }
+        }
+        val clear = button("Delete all", ActionButton.Style.DANGER, lock = true) { b ->
+            Dialogs.confirm(ctx, "Delete all road memory?", "Every remembered breaker and pothole is deleted.", "Delete all", danger = true) {
+                host.engine.clearRoad(); b.done()
+            }
+        }
+        roadCard.addView(buttonRow(lockable(forget), lockable(clear)), Kit.lp(topDp = 12))
+        addCard(roadCard)
+
+        dynamic(gearInfo, { s -> s.config?.optJSONArray("bands")?.toString() }) { s, box ->
+            val bands = s.config?.optJSONArray("bands")
+            if (bands == null) {
+                box.addView(Kit.caption(ctx, "Gear bands appear when the ESP32 connects."))
+                return@dynamic
+            }
+            val text = (0 until bands.length()).joinToString("   ") { i ->
+                val b = bands.optJSONArray(i)
+                "${i + 1}: ${Fmt.int(b?.optDouble(0))}–${Fmt.int(b?.optDouble(1))}"
+            }
+            box.addView(Kit.caption(ctx, "rpm per km/h — $text"))
+        }
+        dynamic(probes, { s -> Triple(s.probes.map { it.idx to it.role }, s.probes.map { it.celsius?.let { c -> Math.round(c) } }, driving) }) { s, box ->
+            if (s.probes.isEmpty()) {
+                box.addView(Kit.caption(ctx, if (s.espConnected) "No DS18B20 probes found." else "Connect the ESP32 to list probes."))
+                return@dynamic
+            }
+            val roles = listOf("vent", "outside", "cabin")
+            for (p in s.probes) {
+                val row = Kit.row(ctx).apply { minimumHeight = Ui.dp(72) }
+                val left = Kit.col(ctx)
+                left.addView(Kit.text(ctx, "Probe ${p.idx + 1} · ${Fmt.celsius(p.celsius)} °C", 20f, Theme.p.ink))
+                left.addView(Kit.caption(ctx, p.rom.takeLast(6)))
+                row.addView(left, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                val seg = Segmented(ctx, listOf("Vent", "Outside", "Cabin"), roles.indexOf(p.role)) { i ->
+                    val sent = SystemClock.elapsedRealtime()
+                    host.command(null, Commands.dsRole(roles[i], p.idx)) { it.probesRxMs > sent }
                 }
+                seg.locked = driving
+                seg.onLockedTap = { host.toast("Available when parked") }
+                row.addView(seg, LinearLayout.LayoutParams(Ui.dp(320), ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = Ui.dp(12) })
+                box.addView(row)
             }
         }
-        speedCard.addView(useSpeedButton)
-        content.addView(speedCard)
-        content.addView(ScreenKit.vSpace(context, Ui.dimen(context, R.dimen.gutter)))
-
-        probesCard = actionCard(
-            "Temperature probes",
-            "Hold a probe in your hand: the one that warms up is that probe."
-        )
-        probesCard.addView(Ui.button(context, "Refresh probes", primary = false).apply {
-            setOnClickListener { CopilotService.instance?.sendJson("""{"cmd":"ds_list"}""") }
-        })
-        content.addView(probesCard)
-        content.addView(ScreenKit.vSpace(context, Ui.dimen(context, R.dimen.gutter)))
-
-        roadCard = actionCard("Road memory", "Speed breakers and potholes the car has learned.")
-        content.addView(roadCard)
-        content.addView(ScreenKit.vSpace(context, Ui.dimen(context, R.dimen.gutter)))
-
-        val rebootCard = actionCard("Restart ESP32", "The current trip survives the restart.")
-        rebootCard.addView(Ui.button(context, "Restart ESP32", primary = false, danger = true).apply {
-            setOnClickListener {
-                ScreenKit.confirmDialog(
-                    context,
-                    title = "Restart ESP32?",
-                    message = "The trip and counters survive. The app reconnects automatically.",
-                    confirmLabel = "Restart",
-                    danger = true
-                ) { CopilotService.instance?.sendJson("""{"cmd":"reboot"}""") }
+        dynamic(road, { s -> s.app.roadCounts to host.engine.roadNearest().take(5).map { it.type to it.distanceM.toInt() / 10 } }) { s, box ->
+            val counts = s.app.roadCounts
+            val total = counts.values.sum()
+            box.addView(Kit.body(ctx, if (total == 0) "Nothing remembered yet." else
+                "${counts["BREAKER"] ?: 0} breakers · ${counts["POTHOLE"] ?: 0} potholes · ${counts["BUMP"] ?: 0} bumps"))
+            for (n in host.engine.roadNearest().take(5)) {
+                val name = when (n.type) { "BREAKER" -> "Speed breaker"; "POTHOLE" -> "Pothole"; else -> "Bump" }
+                box.addView(listRow(name, "${Fmt.int(n.distanceM)} m", "hit ${n.hits} of ${n.passes} passes").first.apply { minimumHeight = Ui.dp(52) })
             }
-        })
-        content.addView(rebootCard)
-
-        lockNote = ScreenKit.lockedText(context).apply { visibility = View.GONE }
-        content.addView(ScreenKit.vSpace(context, Ui.dimen(context, R.dimen.space_12)))
-        content.addView(lockNote)
-    }
-
-    private fun actionCard(title: String, subtitle: String): LinearLayout {
-        val card = Ui.card(context)
-        card.addView(Ui.text(context, title, 24f, R.color.ink, bold = true))
-        card.addView(Ui.text(context, subtitle, 20f, R.color.ink2))
-        card.addView(ScreenKit.vSpace(context, Ui.dimen(context, R.dimen.space_12)))
-        return card
-    }
-
-
-    fun bind(snapshot: Snapshot?, service: CopilotService?) {
-        updateStatus(snapshot)
-        lastSnapshot = snapshot
-        val driving = ScreenKit.isDriving(snapshot)
-        lockNote.visibility = if (driving) View.VISIBLE else View.GONE
-
-        val config = snapshot?.config
-        val bands = config?.optJSONArray("bands")
-        if (bands != null && bands.length() == 5) {
-            val parts = mutableListOf<String>()
-            for (i in 0 until bands.length()) {
-                val b = bands.optJSONArray(i) ?: continue
-                parts += "${i + 1}: ${Fmt.oneDecimal(b.optDouble(0))}–${Fmt.oneDecimal(b.optDouble(1))}"
-            }
-            bandsText.text = parts.joinToString("  ")
-        }
-        if (mountRunning) {
-            mountStatus.text = "Calibrating… ${Fmt.distanceKm(snapshot?.tripKm)} km this trip"
-        }
-        bindProbes(snapshot, driving)
-        bindRoadMemory(service, driving)
-        bindSpeedHelper(snapshot, service)
-    }
-
-    private fun bindProbes(snapshot: Snapshot?, driving: Boolean) {
-        while (probesCard.childCount > 3) probesCard.removeViewAt(3)
-        val probes = snapshot?.probes ?: emptyList()
-        probesCard.addView(
-            Ui.text(
-                context,
-                if (probes.isEmpty()) "No probes found" else "${probes.size} probe(s)",
-                20f, R.color.ink2
-            )
-        )
-        probes.forEach { probe ->
-            val row = LinearLayout(context).apply {
-                orientation = LinearLayout.VERTICAL
-                minimumHeight = Ui.dimen(context, R.dimen.touch_min)
-            }
-            val head = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-            val temp = probe.celsius?.let { "${Fmt.oneDecimal(it)} °C" } ?: "-- °C"
-            head.addView(Ui.text(context, "Probe ${probe.idx}: $temp", 20f, R.color.ink, bold = true).apply {
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            })
-            head.addView(Ui.text(context, probe.role ?: "unassigned", 20f, R.color.ink2))
-            row.addView(head)
-            val roles = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-            listOf("vent" to "Vent", "outside" to "Outside", "cabin" to "Cabin").forEachIndexed { index, (role, label) ->
-                val selected = probe.role == role
-                val btn = Ui.button(context, label, primary = selected).apply {
-                    alpha = if (driving) 0.4f else 1f
-                    setOnClickListener {
-                        if (driving) {
-                            ScreenKit.showLockedToast(context)
-                        } else {
-                            CopilotService.instance?.sendJson(Proto.cmdDsRole(role, probe.idx))
-                        }
-                    }
-                }
-                roles.addView(btn)
-                if (index < 2) roles.addView(ScreenKit.hSpace(context, Ui.dimen(context, R.dimen.space_12)))
-            }
-            row.addView(roles)
-            probesCard.addView(row)
         }
     }
 
-
-    private fun bindRoadMemory(service: CopilotService?, driving: Boolean) {
-        while (roadCard.childCount > 3) roadCard.removeViewAt(3)
-        val appSide = service?.appSideState() ?: return
-        val points = appSide.roadPoints
-        val byType = points.groupingBy { it.type }.eachCount()
-        roadCard.addView(
-            Ui.text(
-                context,
-                if (points.isEmpty()) "No road points learned yet" else
-                    byType.entries.joinToString(" · ") { (type, count) -> "$type $count" },
-                20f, R.color.ink2
-            )
-        )
-        val latest = service.gpsRef().ringSnapshot().lastOrNull()
-        if (latest != null) {
-            points.map { it to AppSideState.distanceM(latest.lat, latest.lon, it.lat, it.lon) }
-                .sortedBy { it.second }.take(20)
-                .forEach { (point, dist) ->
-                    roadCard.addView(
-                        Ui.row(context, "${point.type} · ${dist.toInt()} m", "${point.hits}/${point.passes}")
-                    )
-                }
-        }
-        val buttons = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-        buttons.addView(Ui.button(context, "Forget nearest", primary = false).apply {
-            alpha = if (driving) 0.4f else 1f
-            setOnClickListener {
-                if (driving) {
-                    ScreenKit.showLockedToast(context)
-                } else if (latest != null) {
-                    appSide.forgetNearest(latest.lat, latest.lon)
-                    service.saveRoadPoints()
-                    bindRoadMemory(service, driving)
-                }
-            }
+    override fun bind(s: Snapshot) {
+        super.bind(s)
+        val km = s.app.calMountKm
+        Kit.setIfChanged(mountInfo, when {
+            s.app.calMount -> "Running · ${Fmt.two(km ?: 0.0)} km driven" + if ((km ?: 0.0) < 0.5) " (needs 0.5 km)" else " · ready to stop"
+            s.config?.num("phi_deg") != null -> "Mount offset now ${Fmt.signedOne(s.config.num("phi_deg"))}°"
+            else -> "Not running"
         })
-        buttons.addView(ScreenKit.hSpace(context, Ui.dimen(context, R.dimen.space_16)))
-        buttons.addView(Ui.button(context, "Delete all", primary = false, danger = true).apply {
-            alpha = if (driving) 0.4f else 1f
-            setOnClickListener {
-                if (driving) {
-                    ScreenKit.showLockedToast(context)
-                } else {
-                    ScreenKit.confirmDialog(
-                        context,
-                        title = "Delete all road points?",
-                        message = "Learned speed breakers and potholes are forgotten.",
-                        confirmLabel = "Delete all",
-                        danger = true
-                    ) {
-                        appSide.deleteAllRoadPoints()
-                        service.saveRoadPoints()
-                        bindRoadMemory(service, driving)
-                    }
-                }
-            }
+        val r = s.app.speedCal
+        val gps = s.app.gps
+        gpsTile.set(Fmt.one(gps?.speedKmh?.takeIf { gps.ageMs < 3_000 }), "km/h", gps?.accuracyM?.let { "accuracy ${Fmt.int(it)} m" } ?: "no GPS fix")
+        obdTile.set(Fmt.one(s.obdSpeedRaw), "km/h", "now ${Fmt.two(s.cfgNum("speed_cal"))} correction")
+        Kit.setIfChanged(calHint, when {
+            r == null -> if (gps == null) "Waiting for GPS (allow location in Setup)." else "Drive to calibrate."
+            r.ready -> "Steady for ${Fmt.int(r.steadySeconds)} s · new correction ${String.format(java.util.Locale.US, "%.3f", r.ratio ?: 1.0)}"
+            else -> r.hint + if (r.steadySeconds > 0) " · ${Fmt.int(r.steadySeconds)} s of 10" else ""
         })
-        roadCard.addView(buttons)
-    }
-
-    private fun bindSpeedHelper(snapshot: Snapshot?, service: CopilotService?) {
-        val gps = service?.gpsRef()?.ringSnapshot()?.lastOrNull()
-        val gpsSpeed = gps?.speedKmh
-        val obdRaw = snapshot?.speedCorrected?.let { corrected ->
-            val cal = snapshot.config?.optDouble("speed_cal", 1.0) ?: 1.0
-            if (cal != 0.0) corrected / cal else corrected
-        }
-        speedGps.text = "GPS ${if (gpsSpeed == null) "--" else Fmt.intRounded(gpsSpeed)} km/h"
-        speedObd.text = "OBD ${if (obdRaw == null) "--" else Fmt.intRounded(obdRaw)} km/h"
-
-        val accOk = (gps?.accuracyM ?: 999f) <= 10f
-        val inRange = gpsSpeed != null && obdRaw != null && gpsSpeed in 40.0..90.0 && obdRaw in 40.0..90.0
-        val steady = inRange && lastGpsSpeed != null && lastObdSpeed != null &&
-            abs(gpsSpeed!! - (lastGpsSpeed ?: 0.0)) <= 1.0 && abs(obdRaw!! - (lastObdSpeed ?: 0.0)) <= 1.0
-        val now = snapshot?.nowElapsedMs ?: System.currentTimeMillis()
-        if (accOk && steady) {
-            if (steadySinceMs == null) steadySinceMs = now
-            steadyRatio = if (obdRaw!! > 0) gpsSpeed!! / obdRaw else null
-        } else {
-            steadySinceMs = null
-            steadyRatio = null
-        }
-        lastGpsSpeed = gpsSpeed
-        lastObdSpeed = obdRaw
-        val ready = steadySinceMs != null && now - (steadySinceMs ?: now) >= 10_000L && steadyRatio != null
-        useSpeedButton.alpha = if (ready) 1f else 0.4f
-        speedRatio.text = when {
-            gpsSpeed == null || obdRaw == null || obdRaw == 0.0 -> "Ratio --"
-            ready -> "Ratio ${Fmt.oneDecimal(steadyRatio!!)} — steady, ready"
-            else -> "Ratio ${Fmt.oneDecimal(gpsSpeed / obdRaw)} — keep steady…"
-        }
+        useCal?.alpha = if (r?.ready == true) 1f else 0.5f
     }
 }
-

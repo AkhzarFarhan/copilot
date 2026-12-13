@@ -1,520 +1,244 @@
 package com.copilot.amaze.ui.screens
 
-import android.content.Context
-import android.view.Gravity
-import android.view.View
+import android.annotation.SuppressLint
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.SystemClock
+import android.provider.Settings
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.TextView
-import com.copilot.amaze.R
-import com.copilot.amaze.data.AppPrefs
-import com.copilot.amaze.proto.Proto
+import com.copilot.amaze.BuildConfig
+import com.copilot.amaze.core.Commands
+import com.copilot.amaze.core.Fmt
+import com.copilot.amaze.core.Snapshot
+import com.copilot.amaze.core.Voice
+import com.copilot.amaze.core.int
+import com.copilot.amaze.core.num
 import com.copilot.amaze.service.CopilotService
-import com.copilot.amaze.state.Snapshot
-import com.copilot.amaze.ui.SegmentedControl
-import com.copilot.amaze.ui.ToggleView
-import com.copilot.amaze.ui.ThemeManager
+import com.copilot.amaze.ui.Theme
 import com.copilot.amaze.ui.Ui
+import com.copilot.amaze.ui.widgets.ActionButton
+import com.copilot.amaze.ui.widgets.Chip
+import com.copilot.amaze.ui.widgets.Dialogs
+import com.copilot.amaze.ui.widgets.Kit
+import com.copilot.amaze.ui.widgets.Segmented
 
-/** Settings (§9.8): two-pane section list + rows; ESP32-backed rows echo via CONFIG. */
-class SettingsScreen(context: Context) : ScreenHost(context, "Settings") {
-    private val sectionList: LinearLayout
-    private val sectionBody: LinearLayout
-    private val sections = listOf("Car", "Inputs fitted", "Alerts", "Overlay", "Logging", "Display", "Advanced", "App")
-    private var selectedSection = 0
-    private var lastSnapshot: Snapshot? = null
-    private var service: CopilotService? = null
-    private val pendingButtons = mutableMapOf<String, ScreenKit.Feedback>()
-    private var advancedExpanded = false
+/** Settings (plan 9.8, spec 5.7). ESP32 rows show CONFIG values and wait for the echo. */
+@SuppressLint("ViewConstructor")
+class SettingsScreen(host: Host, private val onThemeChanged: () -> Unit) : Screen(host) {
+    override val title = "Settings"
+
+    private val prefs = host.engine.prefs
+    private val valueViews = HashMap<String, TextView>()
+    private val toggles = HashMap<String, LockRow>()
+    private var people: Segmented? = null
+    private val logUsed = Kit.caption(ctx, "")
 
     init {
-        val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-        row.layoutParams = LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
-        )
-        sectionList = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                Ui.dimen(context, R.dimen.space_48) * 5,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
-            setPadding(0, 0, Ui.dimen(context, R.dimen.space_16), 0)
+        // ---- Car
+        val car = cardWithTitle("Car")
+        car.addView(Kit.text(ctx, "People in the car", 20f, Theme.p.ink), Kit.lp(topDp = 12))
+        val ppl = Segmented(ctx, listOf("1", "2", "3", "4", "5"), -1) { i ->
+            val mass = 975.0 + 75.0 * (i + 1)
+            host.command(null, Commands.set("mass", mass)) { s -> s.cfgNum("mass") == mass }
         }
-        sections.forEachIndexed { index, name ->
-            val item = Ui.text(context, name, 20f, R.color.ink2).apply {
-                gravity = Gravity.CENTER_VERTICAL
-                minimumHeight = Ui.dimen(context, R.dimen.touch_min)
-                setPadding(Ui.dimen(context, R.dimen.space_16), 0, Ui.dimen(context, R.dimen.space_16), 0)
-                setOnClickListener { selectSection(index) }
-                tag = "section_$index"
-            }
-            sectionList.addView(item)
+        people = ppl
+        car.addView(lockable(ppl), Kit.lp(topDp = 8))
+        car.addView(numberRow("Fuel price", "price", "₹ per litre", 50.0, 250.0, 2))
+        car.addView(Kit.divider(ctx))
+        car.addView(numberRow("Redline", "redline", "rpm for the redline beep", 4000.0, 6500.0, 0))
+        car.addView(Kit.divider(ctx))
+        car.addView(infoRow("Fuel correction", "fuel_cal", "set by fill-ups (Trip)"))
+        car.addView(Kit.divider(ctx))
+        car.addView(infoRow("Speed correction", "speed_cal", "set in Tools"))
+
+        // ---- Inputs fitted
+        val inputs = cardWithTitle("Inputs fitted")
+        inputs.addView(espToggle("Handbrake sensor", "Check the polarity first", "hb", "handbrake"))
+        inputs.addView(Kit.divider(ctx))
+        inputs.addView(espToggle("Headlight dimming", "Dims the OLED when headlights are on", "ill", "ill_dim"))
+        inputs.addView(Kit.divider(ctx))
+        inputs.addView(espToggle("ESP32 buzzer", "Sounds critical alerts when the app is not running", "buzzer", "buzzer"))
+        inputs.addView(Kit.divider(ctx))
+        inputs.addView(espToggle("CAN sniffer", "Needs Restart ESP32 (Tools)", "can", "can_sniff"))
+        addCard(twoColumns(car, inputs))
+
+        // ---- Alerts
+        val alerts = cardWithTitle("Alerts")
+        alerts.addView(Kit.text(ctx, "Spoken alerts", 20f, Theme.p.ink), Kit.lp(topDp = 12))
+        alerts.addView(Segmented(ctx, listOf("Safety only", "Driving + safety", "All"), Voice.values().indexOf(prefs.voice)) { i ->
+            prefs.setVoice(Voice.values()[i])
+        }, Kit.lp(topDp = 8))
+        alerts.addView(Kit.text(ctx, "Sound channel", 20f, Theme.p.ink), Kit.lp(topDp = 16))
+        val channels = listOf("navigation", "alarm", "media")
+        alerts.addView(Segmented(ctx, listOf("Navigation", "Alarm", "Media"), channels.indexOf(prefs.alertChannel).coerceAtLeast(0)) { i ->
+            prefs.setAlertChannel(channels[i]); host.engine.onAudioSettingsChanged()
+        }, Kit.lp(topDp = 8))
+        alerts.addView(Kit.text(ctx, "Chime volume", 20f, Theme.p.ink), Kit.lp(topDp = 16))
+        val boosts = listOf(0, 25, 50)
+        alerts.addView(Segmented(ctx, listOf("Normal", "+25 %", "+50 %"), boosts.indexOf(prefs.boost).coerceAtLeast(0)) { i ->
+            prefs.setBoost(boosts[i]); host.engine.onAudioSettingsChanged()
+        }, Kit.lp(topDp = 8))
+        val testChimes = button("Test chimes") { host.engine.testChimes(); it.done() }
+        val testVoice = button("Test voice") {
+            if (host.engine.player.ttsReady == false) host.toast("No speech engine found. Install Google Speech Services or RHVoice.")
+            host.engine.testVoice(); it.done()
         }
-        val (scroll, sectionScrollContent) = ScreenKit.scrollPage(context)
-        sectionBody = sectionScrollContent
-        val rightScroll = scroll
-        val rightWrap = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
-            addView(rightScroll)
+        alerts.addView(buttonRow(testChimes, testVoice), Kit.lp(topDp = 16))
+
+        // ---- Display and pill
+        val display = cardWithTitle("Display")
+        display.addView(Kit.text(ctx, "Theme", 20f, Theme.p.ink), Kit.lp(topDp = 12))
+        val themes = listOf("auto", "light", "dark")
+        display.addView(Segmented(ctx, listOf("Auto", "Light", "Dark"), themes.indexOf(prefs.theme).coerceAtLeast(0)) { i ->
+            prefs.setTheme(themes[i]); onThemeChanged()
+        }, Kit.lp(topDp = 8))
+        display.addView(Kit.text(ctx, "Centre panel", 20f, Theme.p.ink), Kit.lp(topDp = 16))
+        display.addView(Segmented(ctx, listOf("Adaptive", "Always efficiency"), if (prefs.alwaysEfficiency) 1 else 0) { i ->
+            prefs.setAlwaysEfficiency(i == 1)
+        }, Kit.lp(topDp = 8))
+        display.addView(toggleRow("Floating pill", "Over Android Auto and other apps", false, prefs.pillOn) { prefs.setPillOn(it) }, Kit.lp(topDp = 8))
+        display.addView(Kit.divider(ctx))
+        display.addView(toggleRow("Compact pill", "Gear and coolant only", false, prefs.pillCompact) { prefs.setPillCompact(it) })
+        val resetPill = button("Reset pill position") { prefs.pillX = null; prefs.pillY = null; it.done() }
+        val overlay = button("Allow over other apps") {
+            try {
+                ctx.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${ctx.packageName}")))
+            } catch (_: Exception) { host.toast("Open Android settings → Apps → Amaze Co-Pilot → Display over other apps") }
         }
-        row.addView(sectionList)
-        row.addView(rightWrap)
-        body.addView(row)
-        selectSection(0)
-    }
+        display.addView(buttonRow(resetPill, overlay), Kit.lp(topDp = 12))
+        addCard(twoColumns(alerts, display))
 
-    private fun selectSection(index: Int) {
-        selectedSection = index
-        for (i in 0 until sectionList.childCount) {
-            val child = sectionList.getChildAt(i) as? TextView ?: continue
-            val selected = i == index
-            child.background = if (selected) Ui.roundedFill(context, R.color.accent_tint, 16f) else null
-            child.setTextColor(Ui.color(context, if (selected) R.color.accent else R.color.ink2))
+        // ---- Logging
+        val logs = cardWithTitle("Drive logs")
+        logs.addView(Kit.caption(ctx, "Saved in Android/data/com.copilot.amaze/files/logs. Full adds motion data (about 30 MB per hour)."), Kit.lp(topDp = 4))
+        val modes = listOf("off", "events", "full")
+        logs.addView(Segmented(ctx, listOf("Off", "Events only", "Full"), modes.indexOf(prefs.logMode).coerceAtLeast(0)) { i ->
+            prefs.setLogMode(modes[i]); host.engine.onLogSettingsChanged()
+        }, Kit.lp(topDp = 12))
+        logs.addView(Kit.text(ctx, "Storage limit", 20f, Theme.p.ink), Kit.lp(topDp = 16))
+        val caps = listOf(512, 1024, 2048, 4096)
+        logs.addView(Segmented(ctx, listOf("512 MB", "1 GB", "2 GB", "4 GB"), caps.indexOf(prefs.logCapMb).coerceAtLeast(1)) { i ->
+            prefs.setLogCapMb(caps[i]); host.engine.onLogSettingsChanged()
+        }, Kit.lp(topDp = 8))
+        logs.addView(logUsed, Kit.lp(topDp = 12))
+        val export = button("Save latest log") { host.exportLog(); it.done() }
+        val del = button("Delete all logs", ActionButton.Style.DANGER, lock = true) { b ->
+            Dialogs.confirm(ctx, "Delete all logs?", "Every saved drive log is deleted.", "Delete", danger = true) {
+                host.engine.logger.deleteAll(); b.done()
+            }
         }
-        sectionBody.removeAllViews()
-        when (index) {
-            0 -> buildCarSection()
-            1 -> buildInputsSection()
-            2 -> buildAlertsSection()
-            3 -> buildOverlaySection()
-            4 -> buildLoggingSection()
-            5 -> buildDisplaySection()
-            6 -> buildAdvancedSection()
-            else -> buildAppSection()
+        logs.addView(buttonRow(export, lockable(del)), Kit.lp(topDp = 12))
+
+        // ---- App
+        val app = cardWithTitle("App")
+        app.addView(Kit.body(ctx, "Version ${BuildConfig.VERSION_NAME}"), Kit.lp(topDp = 8))
+        val setup = button("Run setup again") { host.reopenOnboarding() }
+        val demo = button("Play demo drive", icon = com.copilot.amaze.ui.Icon.PLAY) {
+            if (host.engine.isDemo) host.toast("The demo is already playing")
+            else if (!host.engine.startDemo()) host.toast("Unplug the ESP32 to play the demo")
+            else host.open(0)
         }
-    }
-
-    private fun buildCarSection() {
-        val config = lastSnapshot?.config
-        val mass = config?.optDouble("mass", 1050.0) ?: 1050.0
-        val people = ((mass - 975.0) / 75.0).toInt().coerceIn(1, 5)
-        sectionBody.addView(sectionTitle("Car"))
-        sectionBody.addView(Ui.text(context, "People in car", 20f, R.color.ink))
-        sectionBody.addView(ScreenKit.vSpace(context, Ui.dimen(context, R.dimen.space_8)))
-        val peopleRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-        (1..5).forEach { n ->
-            val btn = Ui.button(context, n.toString(), primary = n == people).apply {
-                layoutParams = (layoutParams as LinearLayout.LayoutParams).apply {
-                    width = 0; weight = 1f
-                    if (n > 1) leftMargin = Ui.dimen(context, R.dimen.space_8)
-                }
-                setOnClickListener {
-                    if (locked()) return@setOnClickListener
-                    val newMass = 975.0 + 75.0 * n
-                    sendSet("mass", newMass, this)
-                    selectSection(0)
-                }
+        app.addView(buttonRow(setup, demo), Kit.lp(topDp = 12))
+        app.addView(Kit.caption(ctx, "Quit stops the app and its heartbeat; the ESP32 buzzer then sounds critical alerts itself."), Kit.lp(topDp = 16))
+        val quit = button("Quit app", ActionButton.Style.DANGER) {
+            Dialogs.confirm(ctx, "Quit Co-Pilot?", "Alerts stop until the app starts again (it restarts when the ESP32 is plugged in).", "Quit", danger = true) {
+                CopilotService.quit(ctx)
+                host.activity.finishAndRemoveTask()
             }
-            peopleRow.addView(btn)
         }
-        sectionBody.addView(peopleRow)
-        sectionBody.addView(ScreenKit.vSpace(context, Ui.dimen(context, R.dimen.space_16)))
-        sectionBody.addView(
-            numericRow("Fuel price", "₹/L", configValue("price"), 50.0, 200.0) { v ->
-                sendSet("price", v, null)
-            }
+        app.addView(quit, Kit.lp(ViewGroup.LayoutParams.WRAP_CONTENT, topDp = 8))
+        addCard(twoColumns(logs, app))
+
+        // ---- Advanced
+        val adv = cardWithTitle("Advanced", Chip(ctx).apply { set("For tuning from logs", Chip.Kind.WARN) })
+        adv.addView(Kit.caption(ctx, "Detector thresholds. Defaults are in PROTOCOL.md. Change only when tuning from logs."), Kit.lp(topDp = 4))
+        val rows = listOf(
+            Triple("road_thr", "Road spike threshold (g)", 0.05 to 1.0),
+            Triple("road_thr_kmh", "Added per km/h (g)", 0.0 to 0.05),
+            Triple("scrape_thr", "Scrape threshold", 0.05 to 5.0),
+            Triple("rb_drop", "Rollback force drop (g)", 0.01 to 0.5),
+            Triple("rb_hold_ms", "Rollback hold (ms)", 0.0 to 5000.0),
+            Triple("ac_delta", "AC cooling delta (°C)", 1.0 to 20.0),
+            Triple("ac_vent_max", "Weak AC vent above (°C)", 5.0 to 30.0),
+            Triple("ac_cabin_min", "Weak AC cabin above (°C)", 15.0 to 45.0),
+            Triple("brake_k1", "Brake heat gain", 0.00001 to 0.01),
+            Triple("brake_k2", "Brake cooling rate", 0.0 to 0.1)
         )
-        sectionBody.addView(
-            Ui.row(context, "Fuel correction", configValue("fuel_cal"), "Set by the fill-up wizard on the Trip screen")
-        )
-        sectionBody.addView(
-            numericRow("Speed correction", "speed_cal", configValue("speed_cal"), 0.8, 1.2) { v ->
-                sendSet("speed_cal", v, null)
-            }
-        )
-        sectionBody.addView(
-            numericRow("Redline", "rpm", configValue("redline"), 4000.0, 8000.0) { v ->
-                sendSet("redline", v, null)
-            }
-        )
-    }
-
-    private fun sectionTitle(text: String): TextView =
-        Ui.text(context, text, 24f, R.color.ink, bold = true)
-
-    private fun configValue(key: String): String {
-        val config = lastSnapshot?.config ?: return "--"
-        if (!config.has(key)) return "--"
-        return config.optString(key)
-    }
-
-    private fun locked(): Boolean {
-        val driving = ScreenKit.isDriving(lastSnapshot)
-        if (driving) ScreenKit.showLockedToast(context)
-        return driving
-    }
-
-    private fun sendSet(key: String, value: Number, button: TextView?) {
-        val svc = service ?: return
-        button?.let { pendingButtons[key] = ScreenKit.Feedback(context, it).apply { begin() } }
-        svc.sendJson(Proto.cmdSet(key, value))
-    }
-
-
-    private fun buildInputsSection() {
-        val config = lastSnapshot?.config
-        sectionBody.addView(sectionTitle("Inputs fitted"))
-        sectionBody.addView(
-            toggleRow("Handbrake sensor", "Check polarity first", config?.optInt("hb", 0) == 1) { on ->
-                sendSet("handbrake", if (on) 1 else 0, null)
-            }
-        )
-        sectionBody.addView(
-            toggleRow("Headlight dimming", "Dims the OLED when headlights are on", config?.optInt("ill", 0) == 1) { on ->
-                sendSet("ill_dim", if (on) 1 else 0, null)
-            }
-        )
-        sectionBody.addView(
-            toggleRow("Buzzer", "Local ESP32 buzzer for critical alerts", config?.optInt("buzzer", 1) == 1) { on ->
-                sendSet("buzzer", if (on) 1 else 0, null)
-            }
-        )
-        sectionBody.addView(
-            toggleRow("CAN sniffer", "Needs Restart ESP32 to take effect", config?.optInt("can", 0) == 1) { on ->
-                sendSet("can_sniff", if (on) 1 else 0, null)
-            }
-        )
-    }
-
-    private fun buildAlertsSection() {
-        val prefs = service?.prefs() ?: AppPrefs(context)
-        sectionBody.addView(sectionTitle("Alerts"))
-        sectionBody.addView(Ui.label(context, "VOICE LEVEL"))
-        sectionBody.addView(SegmentedControl(context).apply {
-            setItems(
-                listOf("All", "Driving + safety", "Safety only"),
-                when (prefs.voiceLevel) {
-                    "all" -> 0
-                    "safety" -> 2
-                    else -> 1
-                }
-            )
-            onSelect = { index, _ ->
-                prefs.voiceLevel = when (index) {
-                    0 -> "all"
-                    2 -> "safety"
-                    else -> "driving"
-                }
-            }
-        })
-        sectionBody.addView(ScreenKit.vSpace(context, Ui.dimen(context, R.dimen.space_16)))
-        sectionBody.addView(Ui.label(context, "ALERT SOUND CHANNEL"))
-        sectionBody.addView(SegmentedControl(context).apply {
-            setItems(
-                listOf("Navigation", "Alarm", "Media"),
-                when (prefs.alertChannel) {
-                    "alarm" -> 1
-                    "media" -> 2
-                    else -> 0
-                }
-            )
-            onSelect = { index, _ ->
-                prefs.alertChannel = when (index) {
-                    1 -> "alarm"
-                    2 -> "media"
-                    else -> "navigation"
-                }
-            }
-        })
-        sectionBody.addView(ScreenKit.vSpace(context, Ui.dimen(context, R.dimen.space_16)))
-        sectionBody.addView(Ui.label(context, "VOLUME BOOST"))
-        sectionBody.addView(SegmentedControl(context).apply {
-            setItems(listOf("0 %", "+25 %", "+50 %"), when (prefs.volumeBoostPercent) {
-                25 -> 1
-                50 -> 2
-                else -> 0
-            })
-            onSelect = { index, _ ->
-                prefs.volumeBoostPercent = when (index) {
-                    1 -> 25
-                    2 -> 50
-                    else -> 0
-                }
-            }
-        })
-        sectionBody.addView(ScreenKit.vSpace(context, Ui.dimen(context, R.dimen.space_16)))
-        val testRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-        testRow.addView(Ui.button(context, "Test sounds", primary = false).apply {
-            setOnClickListener {
-                com.copilot.amaze.audio.ChimeSynth.NAMES.forEachIndexed { i, name ->
-                    android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-                        service?.testChime(name)
-                    }, (i * 900).toLong())
-                }
-            }
-        })
-        testRow.addView(ScreenKit.hSpace(context, Ui.dimen(context, R.dimen.space_16)))
-        testRow.addView(Ui.button(context, "Test voice", primary = false).apply {
-            setOnClickListener { service?.testSpeech() }
-        })
-        sectionBody.addView(testRow)
-    }
-
-
-    private fun buildOverlaySection() {
-        val prefs = service?.prefs() ?: AppPrefs(context)
-        sectionBody.addView(sectionTitle("Overlay"))
-        sectionBody.addView(
-            toggleRow("Floating pill", "Shows over Android Auto", prefs.pillEnabled) { on ->
-                prefs.pillEnabled = on
-                service?.onPillSettingsChanged()
-            }
-        )
-        sectionBody.addView(
-            toggleRow("Compact by default", "Gear and coolant only", prefs.pillCompactDefault) { on ->
-                prefs.pillCompactDefault = on
-                service?.onPillSettingsChanged()
-            }
-        )
-        sectionBody.addView(Ui.button(context, "Reset pill position", primary = false).apply {
-            layoutParams = (layoutParams as LinearLayout.LayoutParams).apply {
-                topMargin = Ui.dimen(context, R.dimen.space_16)
-            }
-            setOnClickListener {
-                prefs.pillXPx = Int.MIN_VALUE
-                prefs.pillYPx = Int.MIN_VALUE
-                service?.resetPillPosition()
-            }
-        })
-    }
-
-    private fun buildLoggingSection() {
-        val prefs = service?.prefs() ?: AppPrefs(context)
-        sectionBody.addView(sectionTitle("Logging"))
-        sectionBody.addView(Ui.label(context, "LOG DRIVES"))
-        sectionBody.addView(SegmentedControl(context).apply {
-            setItems(
-                listOf("Off", "Events only", "Full"),
-                when (prefs.logMode) {
-                    "off" -> 0
-                    "events" -> 1
-                    else -> 2
-                }
-            )
-            onSelect = { index, _ ->
-                val mode = when (index) {
-                    0 -> "off"
-                    1 -> "events"
-                    else -> "full"
-                }
-                prefs.logMode = mode
-                val svc = service
-                if (svc != null) {
-                    svc.sessionLogger().mode = mode
-                    val wanted = if (mode == "full") 1 else 0
-                    val current = lastSnapshot?.imuOut
-                    if (current != null && current != wanted) {
-                        svc.sendJson(Proto.cmdSet("imu_out", wanted))
-                    }
-                }
-            }
-        })
-        sectionBody.addView(ScreenKit.vSpace(context, Ui.dimen(context, R.dimen.space_16)))
-        val usedMb = (service?.sessionLogger()?.totalBytes() ?: 0L) / (1024 * 1024)
-        sectionBody.addView(Ui.row(context, "Log storage used", "$usedMb MB"))
-        sectionBody.addView(
-            numericRow("Storage cap", "MB", prefs.logCapMb.toString(), 100.0, 4096.0) { v ->
-                prefs.logCapMb = v.toLong()
-            }
-        )
-        sectionBody.addView(Ui.button(context, "Delete all logs", primary = false, danger = true).apply {
-            layoutParams = (layoutParams as LinearLayout.LayoutParams).apply {
-                topMargin = Ui.dimen(context, R.dimen.space_16)
-            }
-            setOnClickListener {
-                if (locked()) return@setOnClickListener
-                ScreenKit.confirmDialog(
-                    context,
-                    title = "Delete all logs?",
-                    message = "All recorded drives from this device are deleted.",
-                    confirmLabel = "Delete all",
-                    danger = true
-                ) {
-                    service?.sessionLogger()?.deleteAll()
-                    selectSection(4)
-                }
-            }
-        })
-    }
-
-    private fun buildDisplaySection() {
-        val prefs = service?.prefs() ?: AppPrefs(context)
-        sectionBody.addView(sectionTitle("Display"))
-        sectionBody.addView(Ui.label(context, "THEME"))
-        sectionBody.addView(SegmentedControl(context).apply {
-            setItems(
-                listOf("Light", "Dark", "Auto"),
-                when (prefs.themeMode) {
-                    ThemeManager.DARK -> 1
-                    ThemeManager.AUTO -> 2
-                    else -> 0
-                }
-            )
-            onSelect = { index, _ ->
-                val mode = when (index) {
-                    1 -> ThemeManager.DARK
-                    2 -> ThemeManager.AUTO
-                    else -> ThemeManager.LIGHT
-                }
-                val activity = context as? com.copilot.amaze.ui.MainActivity
-                if (activity != null) activity.applyTheme(mode) else prefs.themeMode = mode
-            }
-        })
-        sectionBody.addView(
-            Ui.text(context, "Auto follows the head unit's day and night setting. The theme button at the bottom of the left rail switches it in one tap.", 15f, R.color.ink2)
-        )
-        sectionBody.addView(ScreenKit.vSpace(context, Ui.dimen(context, R.dimen.space_16)))
-        sectionBody.addView(Ui.label(context, "FOCUS PANEL"))
-        sectionBody.addView(SegmentedControl(context).apply {
-            setItems(
-                listOf("Auto", "Always efficiency"),
-                if (prefs.alwaysEfficiency) 1 else 0
-            )
-            onSelect = { index, _ -> prefs.alwaysEfficiency = index == 1 }
-        })
-    }
-
-
-
-    private fun buildAdvancedSection() {
-        sectionBody.addView(sectionTitle("Advanced"))
-        sectionBody.addView(Ui.chip(context, "For tuning from logs", "warn"))
-        sectionBody.addView(ScreenKit.vSpace(context, Ui.dimen(context, R.dimen.space_12)))
-        if (!advancedExpanded) {
-            sectionBody.addView(Ui.button(context, "Show thresholds", primary = false).apply {
-                setOnClickListener {
-                    if (locked()) return@setOnClickListener
-                    advancedExpanded = true
-                    selectSection(6)
-                }
-            })
-            return
+        val left = Kit.col(ctx)
+        val right = Kit.col(ctx)
+        rows.forEachIndexed { i, (key, label, range) ->
+            (if (i % 2 == 0) left else right).addView(numberRow(label, key, null, range.first, range.second, 5, thr = true))
         }
-        val defaults = linkedMapOf<String, Triple<String, String, Pair<Double, Double>>>(
-            "road_thr" to Triple("Road threshold", "g", 0.0 to 1.0),
-            "road_thr_kmh" to Triple("Road threshold per km/h", "g", 0.0 to 0.05),
-            "scrape_thr" to Triple("Scrape threshold", "", 0.0 to 2.0),
-            "rb_drop" to Triple("Rollback drop", "g", 0.01 to 0.3),
-            "rb_hold_ms" to Triple("Rollback hold", "ms", 50.0 to 1000.0),
-            "ac_delta" to Triple("AC delta", "°C", 1.0 to 10.0),
-            "ac_vent_max" to Triple("AC vent max", "°C", 5.0 to 25.0),
-            "ac_cabin_min" to Triple("AC cabin min", "°C", 15.0 to 35.0),
-            "brake_k1" to Triple("Brake K1", "", 0.0 to 0.001),
-            "brake_k2" to Triple("Brake K2", "", 0.0 to 0.05),
-            "latency_ms" to Triple("IMU latency", "ms", 0.0 to 1000.0),
-            "wheel_r" to Triple("Wheel radius", "m", 0.2 to 0.4)
-        )
-        val config = lastSnapshot?.config
-        val thr = config?.optJSONObject("thr")
-        defaults.forEach { (key, spec) ->
-            val current = thr?.optDouble(key, Double.NaN) ?: config?.optDouble(key, Double.NaN) ?: Double.NaN
-            val valueText = if (current.isNaN()) "--" else current.toString()
-            sectionBody.addView(
-                numericRow(spec.first, spec.second, valueText, spec.third.first, spec.third.second) { v ->
-                    sendSet(key, v, null)
-                }
-            )
-        }
-        listOf("axis_fwd", "axis_left", "axis_up").forEach { key ->
-            sectionBody.addView(
-                numericRow(key.replace('_', ' ').uppercase(), "code", config?.optInt(key, -1)?.toString() ?: "--", 0.0, 5.0) { v ->
-                    sendSet(key, v.toInt(), null)
-                }
-            )
-        }
-        sectionBody.addView(
-            Ui.row(
-                context,
-                "ELM327 MAC",
-                config?.optString("elm_mac", "")?.ifBlank { "By name (OBDII)" } ?: "--",
-                "Saved address; empty means connect by name"
-            )
-        )
-        sectionBody.addView(
-            Ui.text(context, "Defaults: road 0.18 g · scrape 0.5 · rb_drop 0.06 g · ac_delta 4 °C · brake_k1 0.00019 · brake_k2 0.004 · latency 200 ms · wheel_r 0.29 m", 15f, R.color.ink3)
-        )
+        right.addView(numberRow("OBD latency (ms)", "latency_ms", null, 0.0, 1000.0, 0))
+        left.addView(numberRow("Wheel radius (m)", "wheel_r", null, 0.2, 0.45, 3))
+        adv.addView(twoColumns(left, right), Kit.lp(topDp = 8))
+        addCard(adv)
     }
 
+    private fun cfgValue(s: Snapshot, key: String, thr: Boolean): Double? =
+        if (thr) s.cfgThr(key) else s.cfgNum(key)
 
-    private fun buildAppSection() {
-        sectionBody.addView(sectionTitle("App"))
-        sectionBody.addView(Ui.row(context, "Version", "1.0"))
-        sectionBody.addView(Ui.button(context, "Open onboarding again", primary = false).apply {
-            layoutParams = (layoutParams as LinearLayout.LayoutParams).apply {
-                topMargin = Ui.dimen(context, R.dimen.space_16)
-            }
-            setOnClickListener {
-                (context as? com.copilot.amaze.ui.MainActivity)?.reopenOnboarding()
-            }
-        })
-        sectionBody.addView(Ui.button(context, "Quit app", primary = false, danger = true).apply {
-            layoutParams = (layoutParams as LinearLayout.LayoutParams).apply {
-                topMargin = Ui.dimen(context, R.dimen.space_16)
-            }
-            setOnClickListener {
-                ScreenKit.confirmDialog(
-                    context,
-                    title = "Quit Co-Pilot?",
-                    message = "The service stops and heartbeats stop, so the ESP32 buzzer takes over critical alerts.",
-                    confirmLabel = "Quit",
-                    danger = true
-                ) {
-                    CopilotService.quit(context)
-                    (context as? android.app.Activity)?.finish()
-                }
-            }
-        })
-    }
-
-    private fun numericRow(title: String, unit: String, valueText: String, min: Double, max: Double, onValue: (Double) -> Unit): LinearLayout {
-        val row = Ui.row(context, title, valueText, if (unit.isBlank()) null else unit)
+    private fun numberRow(label: String, key: String, sub: String?, min: Double, max: Double, decimals: Int, thr: Boolean = false): LinearLayout {
+        val (row, value) = listRow(label, Fmt.DASH, sub)
+        row.minimumHeight = Ui.dp(72)
+        valueViews[(if (thr) "thr." else "") + key] = value
+        row.isClickable = true
         row.setOnClickListener {
-            if (locked()) return@setOnClickListener
-            val initial = valueText.toDoubleOrNull()
-            ScreenKit.numericKeypad(context, title, initial, min, max, unit) { v -> onValue(v) }
+            val s = host.snapshot()
+            if (s.isDriving) { host.toast("Available when parked"); return@setOnClickListener }
+            if (!s.espConnected && !s.demo) { host.toast("Connect the ESP32 to change ESP32 settings"); return@setOnClickListener }
+            Dialogs.keypad(ctx, label, cfgValue(s, key, thr), min, max, "", decimals) { v ->
+                host.command(null, Commands.set(key, v)) { snap -> cfgValue(snap, key, thr)?.let { kotlin.math.abs(it - v) < 1e-6 + kotlin.math.abs(v) * 1e-4 } == true }
+            }
         }
         return row
     }
 
-    private fun toggleRow(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit): LinearLayout {
-        val row = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = Ui.dimen(context, R.dimen.touch_min)
-        }
-        val left = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        left.addView(Ui.text(context, title, 20f, R.color.ink))
-        left.addView(Ui.text(context, subtitle, 15f, R.color.ink3))
-        row.addView(left)
-        val toggle = ToggleView(context).apply {
-            this.checked = checked
-            this.onChange = { on -> onChange(on) }
-        }
-        row.addView(toggle)
-        row.setOnClickListener {
-            if (locked()) return@setOnClickListener
-            toggle.checked = !toggle.checked
-            onChange(toggle.checked)
-        }
+    private fun infoRow(label: String, key: String, sub: String): LinearLayout {
+        val (row, value) = listRow(label, Fmt.DASH, sub)
+        valueViews[key] = value
         return row
     }
 
-    fun bind(snapshot: Snapshot?, service: CopilotService?) {
-        updateStatus(snapshot)
-        lastSnapshot = snapshot
-        this.service = service
-        val replied = snapshot?.config != null
-        pendingButtons.values.forEach { it.onSnapshot(replied) }
-        pendingButtons.entries.removeIf { !it.value.isPending() }
+    private fun espToggle(label: String, sub: String, cfgKey: String, setKey: String): LockRow {
+        val r = toggleRow(label, sub, lock = true, initial = false) { on ->
+            val v = if (on) 1.0 else 0.0
+            host.command(null, Commands.set(setKey, v)) { s -> s.config?.int(cfgKey) == v.toInt() }
+        }
+        toggles[cfgKey] = r
+        return r
     }
 
-    fun release() {
-        pendingButtons.values.forEach { it.release() }
-        pendingButtons.clear()
+    override fun bind(s: Snapshot) {
+        super.bind(s)
+        for ((k, tv) in valueViews) {
+            val thr = k.startsWith("thr.")
+            val key = k.removePrefix("thr.")
+            val v = cfgValue(s, key, thr)
+            Kit.setIfChanged(tv, when {
+                v == null -> Fmt.DASH
+                key == "price" -> "${Fmt.RUPEE}${Fmt.two(v)}"
+                key == "redline" -> Fmt.rpm(v)
+                key == "fuel_cal" || key == "speed_cal" -> String.format(java.util.Locale.US, "%.3f", v)
+                else -> Commands.plain(v)
+            }, if (v == null) Theme.p.stale else Theme.p.ink2)
+        }
+        for ((k, row) in toggles) {
+            val v = s.config?.num(k) ?: continue
+            row.checked = v != 0.0
+        }
+        val mass = s.cfgNum("mass")
+        people?.selected = if (mass == null) -1 else (((mass - 975) / 75).toInt() - 1).let { if (it in 0..4) it else -1 }
+        if (SystemClock.elapsedRealtime() - usedAt > 5_000) {
+            usedAt = SystemClock.elapsedRealtime()
+            val mb = host.engine.logger.totalBytes() / (1024.0 * 1024.0)
+            Kit.setIfChanged(logUsed, "Using ${Fmt.one(mb)} MB of ${prefs.logCapMb} MB" +
+                if (Build.VERSION.SDK_INT >= 30) "" else " · ${host.engine.logger.dir.absolutePath}")
+        }
     }
+
+    private var usedAt = 0L
 }
-

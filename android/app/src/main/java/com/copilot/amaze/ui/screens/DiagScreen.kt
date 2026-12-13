@@ -1,200 +1,131 @@
 package com.copilot.amaze.ui.screens
 
-import android.content.Context
-import android.view.View
+import android.annotation.SuppressLint
+import android.graphics.Typeface
+import android.os.SystemClock
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.TextView
-import com.copilot.amaze.R
-import com.copilot.amaze.proto.Proto
-import com.copilot.amaze.service.CopilotService
-import com.copilot.amaze.state.Snapshot
+import com.copilot.amaze.core.Commands
+import com.copilot.amaze.core.Fmt
+import com.copilot.amaze.core.Snapshot
+import com.copilot.amaze.ui.Icon
+import com.copilot.amaze.ui.Theme
 import com.copilot.amaze.ui.Ui
+import com.copilot.amaze.ui.widgets.ActionButton
+import com.copilot.amaze.ui.widgets.Kit
 import org.json.JSONObject
 
-/** Diagnostics (§9.9): ESP32 + App mono tables, Discovery card, Send status. */
-class DiagScreen(context: Context) : ScreenHost(context, "Diagnostics") {
-    private val espBody: LinearLayout
-    private val appBody: LinearLayout
-    private val discoveryBody: LinearLayout
-    private val sendButton: TextView
-    private val feedback: ScreenKit.Feedback
-    private val replayButton: TextView
-    private val replayNote: TextView
+/** Diagnostics (plan 9.9, spec 5.8): ESP32 and app counters in monospace. */
+@SuppressLint("ViewConstructor")
+class DiagScreen(host: Host) : Screen(host) {
+    override val title = "Diagnostics"
+
+    private val esp = Kit.col(ctx)
+    private val app = Kit.col(ctx)
+    private val disc = Kit.col(ctx)
+    private val link = Kit.body(ctx, "")
+    private var demoBtn: ActionButton? = null
 
     init {
-        val (scroll, content) = ScreenKit.scrollPage(context)
-        body.addView(scroll)
+        val top = cardWithTitle("Connection")
+        top.addView(link, Kit.lp(topDp = 8))
+        val status = button("Send status") { b ->
+            val sent = SystemClock.elapsedRealtime()
+            host.command(b, Commands.STATUS) { it.configRxMs > sent }
+        }
+        val usb = button("Allow USB") { host.engine.askUsbPermission(); it.done() }
+        val demo = button("Play demo drive", icon = Icon.PLAY) {
+            if (host.engine.isDemo) host.engine.stopDemo()
+            else if (!host.engine.startDemo()) host.toast("Unplug the ESP32 to play the demo")
+            it.done()
+        }
+        demoBtn = demo
+        top.addView(buttonRow(status, usb, demo), Kit.lp(topDp = 16))
+        addCard(top)
 
-        val cardsRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-        espBody = diagCard("ESP32")
-        appBody = diagCard("App")
-        cardsRow.addView(espBody, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        cardsRow.addView(ScreenKit.hSpace(context, Ui.dimen(context, R.dimen.gutter)))
-        cardsRow.addView(appBody, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        content.addView(cardsRow)
-        content.addView(ScreenKit.vSpace(context, Ui.dimen(context, R.dimen.gutter)))
+        val espCard = cardWithTitle("ESP32")
+        espCard.addView(esp, Kit.lp(topDp = 8))
+        val appCard = cardWithTitle("App")
+        appCard.addView(app, Kit.lp(topDp = 8))
+        addCard(twoColumns(espCard, appCard))
+        val discCard = cardWithTitle("OBDII adapter")
+        discCard.addView(disc, Kit.lp(topDp = 8))
+        addCard(discCard)
+    }
 
-        discoveryBody = diagCard("Discovery")
-        content.addView(discoveryBody)
-        content.addView(ScreenKit.vSpace(context, Ui.dimen(context, R.dimen.space_16)))
+    override fun bind(s: Snapshot) {
+        super.bind(s)
+        Kit.setIfChanged(link, "${s.linkText} · ESP32 ${if (s.espConnected) "sending" else "silent"} · OBDII ${s.elm ?: if (s.obdConnected) "connected" else "--"}")
+        demoBtn?.label = if (s.demo) "Stop demo" else "Play demo drive"
+        demoBtn?.invalidate()
 
-        sendButton = Ui.button(context, "Send status", primary = false).apply {
-            setOnClickListener {
-                feedback.begin()
-                CopilotService.instance?.sendJson(Proto.CMD_STATUS)
+        val d = s.diag
+        val b = s.boot
+        val espRows = ArrayList<Triple<String, String, Boolean>>()
+        espRows += Triple("firmware", b?.fw ?: Fmt.DASH, false)
+        espRows += Triple("boots", b?.boots?.toString() ?: Fmt.DASH, false)
+        espRows += Triple("reset", b?.rstName ?: d?.optString("rst_name") ?: Fmt.DASH, (b?.rstName ?: "").let { it == "PANIC" || it.contains("WDT") || it == "BROWNOUT" })
+        espRows += Triple("trip restored", (b?.tripRestored ?: false).toString(), false)
+        if (d != null) {
+            fun n(k: String) = d.opt(k)?.toString() ?: Fmt.DASH
+            espRows += Triple("dropped lines", n("drop"), d.optLong("drop", 0) > 0)
+            espRows += Triple("heap / min / max", "${n("heap")} / ${n("heap_min")} / ${n("heap_max")}", false)
+            espRows += Triple("stack obd / loop", "${n("stk_obd")} / ${n("stk_loop")}", false)
+            espRows += Triple("i2c errors / restarts", "${n("i2c_err")} / ${n("i2c_rec")}", d.optLong("i2c_rec", 0) > 0)
+            espRows += Triple("imu ok / overflows", "${n("imu_ok")} / ${n("imu_ovf")}", !d.optBoolean("imu_ok", true))
+            espRows += Triple("oled / ina / lead", "${n("oled_ok")} / ${n("ina_ok")} / ${n("ina_lead")}", false)
+            espRows += Triple("ds18b20 probes", n("ds_n"), false)
+            espRows += Triple("obd age ms", n("obd_age_ms"), false)
+            espRows += Triple("elm reconnects", n("elm_reconn"), false)
+            espRows += Triple("handbrake fault", n("hb_fault"), d.optBoolean("hb_fault", false))
+            espRows += Triple("diag age", "${(s.now - s.diagRxMs) / 1000} s", s.now - s.diagRxMs > 12_000)
+        } else {
+            espRows += Triple("DIAG", "not received", false)
+        }
+        table(esp, espRows)
+
+        val c = s.app.counters
+        val appRows = ArrayList<Triple<String, String, Boolean>>()
+        appRows += Triple("lines/s", c.linesPerSec.entries.sortedBy { it.key }.joinToString(" ") { "${it.key}${it.value}" }.ifEmpty { "0" }, false)
+        appRows += Triple("imu lines/s", c.imuPerSec.toString(), false)
+        appRows += Triple("parse errors", c.parseErrors.toString(), c.parseErrors > 0)
+        appRows += Triple("too-long lines", c.tooLong.toString(), c.tooLong > 0)
+        appRows += Triple("oversize (ESP32)", "${s.oversizeCount}${s.oversize?.let { " ${it.what} ${it.len}" } ?: ""}", s.oversizeCount > 0)
+        appRows += Triple("log chunks dropped", c.logDrops.toString(), c.logDrops > 0)
+        appRows += Triple("heartbeats sent", c.heartbeats.toString(), false)
+        appRows += Triple("status round trip", c.lastRoundTripMs?.let { "$it ms" } ?: Fmt.DASH, false)
+        appRows += Triple("audio / speech", "${if (s.app.audioReady) "ready" else "not ready"} / ${when (s.app.ttsReady) { true -> "ready"; false -> "missing"; null -> "starting" }}",
+            !s.app.audioReady || s.app.ttsReady == false)
+        appRows += Triple("gps", s.app.gps?.let { "${Fmt.int(it.accuracyM)} m · ${it.ageMs / 1000} s ago" } ?: "no fix", false)
+        appRows += Triple("recording", if (s.recording) "yes" else "no", false)
+        table(app, appRows)
+
+        val disco: JSONObject? = s.discovery
+        val discRows = ArrayList<Triple<String, String, Boolean>>()
+        if (disco == null) discRows += Triple("DISCOVERY", "not received", false)
+        else for (k in listOf("elm_ver", "proto", "volt", "suffix", "multi", "maf", "m06_misfire", "ms_plain5", "ms_suffix5")) {
+            disco.opt(k)?.let { discRows += Triple(k, it.toString(), false) }
+        }
+        disco?.optJSONArray("pids")?.let { discRows += Triple("pids", it.join(" ").replace("\"", ""), false) }
+        s.can?.let { discRows += Triple("can ids", it.length().toString(), false) }
+        table(disc, discRows)
+    }
+
+    private fun table(box: LinearLayout, rows: List<Triple<String, String, Boolean>>) {
+        val p = Theme.p
+        while (box.childCount > rows.size) box.removeViewAt(box.childCount - 1)
+        rows.forEachIndexed { i, (k, v, bad) ->
+            val row = box.getChildAt(i) as? LinearLayout ?: Kit.row(ctx).also { r ->
+                r.minimumHeight = Ui.dp(34)
+                r.addView(mono(""), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                r.addView(mono(""), Kit.lp(ViewGroup.LayoutParams.WRAP_CONTENT, startDp = 12))
+                box.addView(r)
             }
+            Kit.setIfChanged(row.getChildAt(0) as TextView, k, p.ink3)
+            Kit.setIfChanged(row.getChildAt(1) as TextView, v, if (bad) p.critText else p.ink)
         }
-        feedback = ScreenKit.Feedback(context, sendButton)
-        replayButton = Ui.button(context, "Play sample drive", primary = false).apply {
-            visibility = View.GONE
-            setOnClickListener {
-                val service = CopilotService.instance ?: return@setOnClickListener
-                if (service.replayRunning()) {
-                    service.stopReplay()
-                    replayNote.text = "Sample drive stopped."
-                } else {
-                    val problem = service.startSampleReplay()
-                    replayNote.text = problem ?: "Playing the 5-minute sample drive. Open Drive to watch the Focus panel."
-                }
-                updateReplayButton(service)
-            }
-        }
-        replayNote = Ui.text(context, "", 15f, R.color.ink2)
-        val buttonRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            addView(sendButton)
-            addView(ScreenKit.hSpace(context, Ui.dimen(context, R.dimen.space_16)))
-            addView(replayButton)
-        }
-        content.addView(buttonRow)
-        content.addView(ScreenKit.vSpace(context, Ui.dimen(context, R.dimen.space_8)))
-        content.addView(replayNote)
     }
 
-    private fun updateReplayButton(service: CopilotService?) {
-        val available = service?.replayAvailable() == true
-        replayButton.visibility = if (available) View.VISIBLE else View.GONE
-        replayNote.visibility = if (available) View.VISIBLE else View.GONE
-        replayButton.text = if (service?.replayRunning() == true) "Stop sample drive" else "Play sample drive"
-    }
-
-    private fun diagCard(title: String): LinearLayout {
-        val card = Ui.card(context)
-        card.addView(Ui.text(context, title, 24f, R.color.ink, bold = true))
-        card.addView(ScreenKit.vSpace(context, Ui.dimen(context, R.dimen.space_12)))
-        return card
-    }
-
-    fun bind(snapshot: Snapshot?, service: CopilotService?) {
-        updateStatus(snapshot)
-        feedback.onSnapshot(snapshot?.config != null)
-        rebuild(espBody, espRows(snapshot))
-        rebuild(appBody, appRows(snapshot, service))
-        rebuild(discoveryBody, discoveryRows(snapshot))
-        updateReplayButton(service)
-    }
-
-    fun release() {
-        feedback.release()
-    }
-
-    private fun rebuild(card: LinearLayout, rows: List<Pair<String, String>>) {
-        while (card.childCount > 2) card.removeViewAt(2)
-        if (rows.isEmpty()) {
-            card.addView(Ui.text(context, "—", 15f, R.color.ink3, mono = true))
-            return
-        }
-        rows.forEach { (key, value) -> card.addView(monoRow(key, value)) }
-    }
-
-    private fun monoRow(key: String, value: String): LinearLayout {
-        val danger = isDangerValue(key, value)
-        val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-        row.addView(Ui.text(context, key, 15f, R.color.ink3, mono = true).apply {
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        })
-        row.addView(Ui.text(context, value, 15f, if (danger) R.color.crit_text else R.color.ink, mono = true))
-        return row
-    }
-
-    private fun isDangerValue(key: String, value: String): Boolean = when (key) {
-        "drop" -> value != "0" && value != "--"
-        "i2c_rec" -> value != "0" && value != "--"
-        "hb_fault" -> value == "true"
-        "imu_ok" -> value == "false"
-        "ina_lead" -> value == "false"
-        "oversize" -> value != "0" && value != "--"
-        "parse_errors" -> value != "0" && value != "--"
-        "log_dropped" -> value != "0" && value != "--"
-        else -> false
-    }
-
-    private fun espRows(snapshot: Snapshot?): List<Pair<String, String>> {
-        val diag: JSONObject? = snapshot?.diag
-        fun d(key: String): String = diag?.opt(key)?.toString() ?: "--"
-        fun b(key: String): String = diag?.takeIf { it.has(key) }?.optBoolean(key)?.toString() ?: "--"
-        return listOf(
-            "fw" to "copilot-1.0",
-            "boots" to (snapshot?.boots?.toString() ?: "--"),
-            "rst" to (snapshot?.resetReason ?: d("rst_name")),
-            "drop" to (snapshot?.droppedLines?.toString() ?: d("drop")),
-            "heap" to d("heap"),
-            "heap_min" to d("heap_min"),
-            "heap_max" to d("heap_max"),
-            "stk_obd" to d("stk_obd"),
-            "stk_loop" to d("stk_loop"),
-            "i2c_err" to (snapshot?.i2cErrors?.toString() ?: d("i2c_err")),
-            "i2c_rec" to (snapshot?.i2cRecoveries?.toString() ?: d("i2c_rec")),
-            "imu_ovf" to (snapshot?.imuOverflows?.toString() ?: d("imu_ovf")),
-            "imu_ok" to b("imu_ok"),
-            "oled_ok" to (if (snapshot?.oledOk == true) "true" else b("oled_ok")),
-            "ina_ok" to (if (snapshot?.inaOk == true) "true" else b("ina_ok")),
-            "ina_lead" to (if (snapshot?.inaLeadOff == true) "false" else b("ina_lead")),
-            "ds_n" to (snapshot?.dsCount?.toString() ?: d("ds_n")),
-            "obd_age_ms" to (snapshot?.obdAgeMs?.toString() ?: d("obd_age_ms")),
-            "elm_reconn" to (snapshot?.elmReconn?.toString() ?: d("elm_reconn")),
-            "hb_fault" to (snapshot?.handbrakeFault?.toString() ?: b("hb_fault")),
-            "trip_restored" to (snapshot?.tripRestored?.toString() ?: "--")
-        )
-    }
-
-    private fun appRows(snapshot: Snapshot?, service: CopilotService?): List<Pair<String, String>> {
-        val parser = service?.parserRef()
-        val counts = parser?.countLines() ?: emptyMap()
-        val total = counts.values.sum()
-        val rows = mutableListOf<Pair<String, String>>()
-        rows += "lines_total" to total.toString()
-        counts.entries.sortedBy { it.key }.forEach { (kind, count) ->
-            rows += "lines_$kind" to count.toString()
-        }
-        rows += "parse_errors" to (parser?.parseErrors?.toString() ?: "--")
-        rows += "oversize" to (snapshot?.oversizeLines?.toString() ?: "--")
-        rows += "log_dropped" to (service?.sessionLogger()?.droppedChunks?.toString() ?: "--")
-        rows += "heartbeat_sent" to (service?.heartbeatSentCount()?.toString() ?: "--")
-        rows += "cmd_roundtrip_ms" to (service?.lastRoundTripMs()?.toString() ?: "--")
-        val can = snapshot?.canLine
-        rows += "can_ids" to if (can == null) "--" else can.length().toString()
-        return rows
-    }
-
-    private fun discoveryRows(snapshot: Snapshot?): List<Pair<String, String>> {
-        val disc = snapshot?.discovery ?: return listOf("discovery" to "(waiting for ELM connection)")
-        fun v(key: String): String = disc.opt(key)?.toString() ?: "--"
-        return listOf(
-            "elm_ver" to v("elm_ver"),
-            "proto" to v("proto"),
-            "volt" to v("volt"),
-            "pids" to (disc.optJSONArray("pids")?.let { arr ->
-                (0 until arr.length()).joinToString(" ") { arr.optString(it) }
-            } ?: v("pids")),
-            "m06_misfire" to v("m06_misfire"),
-            "maf" to v("maf"),
-            "ms_plain5" to v("ms_plain5"),
-            "ms_suffix5" to v("ms_suffix5"),
-            "suffix" to v("suffix"),
-            "multi" to v("multi")
-        )
-    }
+    private fun mono(s: String): TextView = Kit.text(ctx, s, 15f, Theme.p.ink, Typeface.MONOSPACE, 2)
 }
-

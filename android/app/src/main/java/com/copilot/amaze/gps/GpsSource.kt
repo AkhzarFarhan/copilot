@@ -8,125 +8,44 @@ import android.location.LocationListener
 import android.location.LocationManager
 import android.os.Bundle
 import android.os.HandlerThread
-import android.os.Looper
-import java.util.ArrayDeque
-import org.json.JSONObject
 
-data class GpsPoint(
-    val esp32Ms: Long,
-    val lat: Double,
-    val lon: Double,
-    val speedKmh: Double?,
-    val bearingDeg: Float?,
-    val accuracyM: Float?
-)
-
-class GpsSource(
-    private val context: Context,
-    private val clock: GpsClock,
-    private val onPoint: (GpsPoint, String) -> Unit = { _, _ -> }
-) {
-    private val manager = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+/** GPS at 1 Hz on its own thread (plan 8.2). No Play Services. */
+class GpsSource(private val context: Context, private val onFix: (Location) -> Unit) {
+    private val lm = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
     private val thread = HandlerThread("gps").apply { start() }
-    private val ring = ArrayDeque<GpsPoint>()
-    private var listener: LocationListener? = null
+    private var listening = false
 
-    fun ringSnapshot(): List<GpsPoint> = synchronized(ring) { ring.toList() }
+    private val listener = object : LocationListener {
+        override fun onLocationChanged(location: Location) = onFix(location)
+        @Deprecated("Deprecated in Java")
+        override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
+        override fun onProviderEnabled(provider: String) {}
+        override fun onProviderDisabled(provider: String) {}
+    }
 
-    fun start() {
-        if (context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) return
-        stop()
-        val newListener = object : LocationListener {
-            override fun onLocationChanged(location: Location) { handle(location) }
-            override fun onLocationChanged(locations: MutableList<Location>) { locations.forEach { handle(it) } }
-            override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) = Unit
-            override fun onProviderEnabled(provider: String) = Unit
-            override fun onProviderDisabled(provider: String) = Unit
-        }
-        listener = newListener
-        runCatching {
-            manager.requestLocationUpdates(
-                LocationManager.GPS_PROVIDER, 1000L, 0f,
-                newListener, thread.looper
-            )
+    fun permitted(): Boolean =
+        context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
+    /** Starts if allowed and not already running. Safe to call repeatedly. */
+    @Synchronized fun ensureStarted() {
+        if (listening || !permitted()) return
+        try {
+            if (!lm.allProviders.contains(LocationManager.GPS_PROVIDER)) return
+            lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1_000L, 0f, listener, thread.looper)
+            listening = true
+        } catch (_: SecurityException) {
+        } catch (_: Exception) {
         }
     }
 
-    fun stop() {
-        listener?.let { runCatching { manager.removeUpdates(it) } }
-        listener = null
+    @Synchronized fun stop() {
+        if (!listening) return
+        try { lm.removeUpdates(listener) } catch (_: Exception) { }
+        listening = false
     }
 
     fun release() {
         stop()
         thread.quitSafely()
-    }
-
-    private fun handle(location: Location) {
-        val androidMs = location.elapsedRealtimeNanos / 1_000_000L
-        val espMs = clock.toEsp32Time(androidMs) ?: return
-        val speedKmh = if (location.hasSpeed()) location.speed * 3.6 else null
-        val point = GpsPoint(
-            esp32Ms = espMs,
-            lat = location.latitude,
-            lon = location.longitude,
-            speedKmh = speedKmh,
-            bearingDeg = if (location.hasBearing()) location.bearing else null,
-            accuracyM = if (location.hasAccuracy()) location.accuracy else null
-        )
-        synchronized(ring) {
-            ring.addLast(point)
-            while (ring.size > 120) ring.removeFirst()
-        }
-        val line = JSONObject()
-            .put("k", "G")
-            .put("t", espMs)
-            .put("lat", point.lat)
-            .put("lon", point.lon)
-            .apply {
-                point.speedKmh?.let { put("gspd", it) }
-                point.bearingDeg?.let { put("brg", it.toDouble()) }
-                point.accuracyM?.let { put("acc", it.toDouble()) }
-            }
-            .toString()
-        onPoint(point, line)
-    }
-
-    /**
-     * Sample-drive replay: a recorded {"k":"G"} row goes into the same ring and
-     * callback as a live fix. Its "t" is already on the ESP32 clock.
-     */
-    fun inject(line: String) {
-        val obj = runCatching { JSONObject(line) }.getOrNull() ?: return
-        if (!obj.has("lat") || !obj.has("lon")) return
-        val point = GpsPoint(
-            esp32Ms = obj.optLong("t", 0L),
-            lat = obj.optDouble("lat"),
-            lon = obj.optDouble("lon"),
-            speedKmh = if (obj.has("gspd")) obj.optDouble("gspd") else null,
-            bearingDeg = if (obj.has("brg")) obj.optDouble("brg").toFloat() else null,
-            accuracyM = if (obj.has("acc")) obj.optDouble("acc").toFloat() else null
-        )
-        synchronized(ring) {
-            ring.addLast(point)
-            while (ring.size > 120) ring.removeFirst()
-        }
-        onPoint(point, line)
-    }
-
-    fun latest(): GpsPoint? = synchronized(ring) { ring.peekLast() }
-
-    fun interpolatedAt(esp32Ms: Long): GpsPoint? {
-        val points = synchronized(ring) { ring.toList() }
-        if (points.isEmpty()) return null
-        val before = points.lastOrNull { it.esp32Ms <= esp32Ms } ?: return null
-        val after = points.firstOrNull { it.esp32Ms >= esp32Ms } ?: return before
-        if (after.esp32Ms == before.esp32Ms) return before
-        val fraction = (esp32Ms - before.esp32Ms).toDouble() / (after.esp32Ms - before.esp32Ms).toDouble()
-        return before.copy(
-            lat = before.lat + (after.lat - before.lat) * fraction,
-            lon = before.lon + (after.lon - before.lon) * fraction,
-            bearingDeg = before.bearingDeg
-        )
     }
 }

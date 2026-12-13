@@ -1,202 +1,195 @@
 package com.copilot.amaze.overlay
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.graphics.PixelFormat
+import android.hardware.display.DisplayManager
 import android.os.Build
-import android.os.SystemClock
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
+import android.view.Display
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
-import com.copilot.amaze.R
-import com.copilot.amaze.data.AppPrefs
-import com.copilot.amaze.state.AlertSnapshot
-import com.copilot.amaze.state.Snapshot
+import com.copilot.amaze.engine.Engine
 import com.copilot.amaze.ui.MainActivity
-import com.copilot.amaze.ui.ThemeManager
+import com.copilot.amaze.ui.Theme
 import com.copilot.amaze.ui.Ui
 import kotlin.math.abs
 
 /**
- * The floating pill over Android Auto (UI spec §5.3). Owned by the background
- * service, not the dashboard: it shows whenever the dashboard is not on screen
- * (including at key-on, when only the service starts) and goes away with the
- * service, so it can never show old numbers after the service has stopped.
- * All calls on the main thread.
+ * Owns the floating pill window. Lives in the service (not the activity), so it
+ * works from key-on with no app opened. Refreshes at 2 Hz on the main thread.
+ *
+ * Shown when: the pill is enabled, overlay permission is granted, the app's own
+ * dashboard is not in front, and the ESP32 is plugged in (or the demo runs).
  */
-class PillOverlay(private val service: Context, private val prefs: AppPrefs) {
-    companion object {
-        fun canDraw(context: Context): Boolean =
-            Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(context)
-
-        private const val REDRAW_EVERY_MS = 500L // spec: pill ≤ 2 Hz
-    }
-
-    private val windowManager = service.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+class PillOverlay(service: Context, private val engine: Engine) {
+    private val ctx: Context = windowContext(service)
+    private val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+    private val main = Handler(Looper.getMainLooper())
     private var view: PillView? = null
     private var params: WindowManager.LayoutParams? = null
-    private var lastDrawMs = 0L
-    private var lastAlertKey: Long = Long.MIN_VALUE
+    private var running = false
 
-    val isShowing: Boolean get() = view != null
+    private val refresh = object : Runnable {
+        override fun run() {
+            if (!running) return
+            update()
+            main.postDelayed(this, 500)
+        }
+    }
 
-    /** Show (or keep showing) the pill, if it is turned on and allowed. */
-    fun show(snapshot: Snapshot?, alert: AlertSnapshot?) {
-        if (!prefs.pillEnabled || !canDraw(service)) {
+    fun start() {
+        if (running) return
+        running = true
+        main.post(refresh)
+    }
+
+    fun stop() {
+        running = false
+        main.removeCallbacks(refresh)
+        hide()
+    }
+
+    private fun wanted(): Boolean {
+        val prefs = engine.prefs
+        if (!prefs.pillOn || engine.dashboardVisible) return false
+        if (!Settings.canDrawOverlays(ctx)) return false
+        return engine.isLinkOpen || engine.isDemo
+    }
+
+    private fun update() {
+        if (!wanted()) {
             hide()
             return
         }
-        if (view != null) return
-        val themed = ThemeManager.themedContext(service, prefs)
-        val pill = PillView(themed).apply {
-            compact = prefs.pillCompactDefault
-            this.snapshot = snapshot
-            bannerAlert = alert
-        }
-        val margin = Ui.dimen(themed, R.dimen.space_16)
-        val metrics = service.resources.displayMetrics
-        val estimatedWidth = Ui.dimen(themed, R.dimen.pill_height) * 5
-        val lp = WindowManager.LayoutParams(
+        Theme.refresh(ctx, engine.prefs)
+        val v = view ?: show() ?: return
+        v.compact = engine.prefs.pillCompact
+        v.bind(engine.snapshot())
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun show(): PillView? {
+        val v = PillView(ctx)
+        v.compact = engine.prefs.pillCompact
+        v.bind(engine.snapshot())
+        v.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
+        val dm = ctx.resources.displayMetrics
+        val margin = Ui.raw(16f).toInt()
+        val p = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-            } else {
-                @Suppress("DEPRECATION")
-                WindowManager.LayoutParams.TYPE_PHONE
-            },
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = if (prefs.pillXPx != Int.MIN_VALUE) prefs.pillXPx
-                else PillMath.defaultX(estimatedWidth, metrics.widthPixels, margin)
-            y = if (prefs.pillYPx != Int.MIN_VALUE) prefs.pillYPx else margin
+            x = engine.prefs.pillX ?: (dm.widthPixels - v.measuredWidth - margin)
+            y = engine.prefs.pillY ?: margin
+            x = x.coerceIn(0, (dm.widthPixels - v.measuredWidth).coerceAtLeast(0))
+            y = y.coerceIn(0, (dm.heightPixels - v.measuredHeight).coerceAtLeast(0))
         }
-        pill.setOnTouchListener(DragListener(themed, lp))
-        val added = runCatching { windowManager.addView(pill, lp) }.isSuccess
-        if (added) {
-            view = pill
-            params = lp
-            lastDrawMs = SystemClock.elapsedRealtime()
+        v.setOnTouchListener(Drag(v, p))
+        return try {
+            wm.addView(v, p)
+            view = v
+            params = p
+            v
+        } catch (_: Exception) {
+            null
         }
     }
 
-    fun hide() {
+    private fun hide() {
         val v = view ?: return
-        runCatching { windowManager.removeView(v) }
+        try { wm.removeView(v) } catch (_: Exception) { }
         view = null
         params = null
     }
 
-    /** New data: redraw at most twice a second, but at once when the alert state changes. */
-    fun update(snapshot: Snapshot?, alert: AlertSnapshot?) {
-        val v = view ?: return
-        val now = SystemClock.elapsedRealtime()
-        val alertKey = alert?.receivedElapsedMs ?: -1L
-        val alertChanged = alertKey != lastAlertKey
-        if (!alertChanged && now - lastDrawMs < REDRAW_EVERY_MS) return
-        lastAlertKey = alertKey
-        lastDrawMs = now
-        v.snapshot = snapshot
-        v.bannerAlert = alert
-        v.requestLayout()
-        v.invalidate()
-    }
-
-    /** Theme or size setting changed: build the pill again with the new colors. */
-    fun rebuild(snapshot: Snapshot?, alert: AlertSnapshot?) {
-        if (view == null) return
-        hide()
-        show(snapshot, alert)
-    }
-
-    fun resetPosition() {
-        prefs.pillXPx = Int.MIN_VALUE
-        prefs.pillYPx = Int.MIN_VALUE
-        val v = view ?: return
-        val lp = params ?: return
-        val margin = Ui.dimen(v.context, R.dimen.space_16)
-        val width = v.width.takeIf { it > 0 } ?: (Ui.dimen(v.context, R.dimen.pill_height) * 5)
-        lp.x = PillMath.defaultX(width, service.resources.displayMetrics.widthPixels, margin)
-        lp.y = margin
-        runCatching { windowManager.updateViewLayout(v, lp) }
-    }
-
-    private inner class DragListener(
-        private val ctx: Context,
-        private val lp: WindowManager.LayoutParams
-    ) : View.OnTouchListener {
+    private inner class Drag(private val v: PillView, private val p: WindowManager.LayoutParams) : View.OnTouchListener {
         private var downX = 0f
         private var downY = 0f
         private var startX = 0
         private var startY = 0
-        private var downTime = 0L
         private var moved = false
-
-        override fun onTouch(v: View, event: MotionEvent): Boolean {
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    downX = event.rawX
-                    downY = event.rawY
-                    startX = lp.x
-                    startY = lp.y
-                    downTime = SystemClock.elapsedRealtime()
-                    moved = false
-                    return true
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    val dx = (event.rawX - downX).toInt()
-                    val dy = (event.rawY - downY).toInt()
-                    val slop = Ui.dp(ctx, 8f)
-                    if (abs(dx) > slop || abs(dy) > slop) moved = true
-                    if (moved) {
-                        // Gravity is TOP|START, so x grows to the right: the pill follows the finger.
-                        lp.x = startX + dx
-                        lp.y = startY + dy
-                        runCatching { windowManager.updateViewLayout(v, lp) }
-                    }
-                    return true
-                }
-                MotionEvent.ACTION_UP -> {
-                    if (!moved) {
-                        val heldMs = SystemClock.elapsedRealtime() - downTime
-                        if (heldMs >= 600L) {
-                            val pill = v as PillView
-                            pill.compact = !pill.compact
-                            prefs.pillCompactDefault = pill.compact
-                        } else {
-                            val intent = Intent(service, MainActivity::class.java).apply {
-                                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
-                            }
-                            runCatching { service.startActivity(intent) }
-                        }
-                        return true
-                    }
-                    snapToEdge(v)
-                    return true
-                }
-                MotionEvent.ACTION_CANCEL -> {
-                    if (moved) snapToEdge(v)
-                    return true
-                }
-            }
-            return false
+        private var longPressed = false
+        private val longPress = Runnable {
+            longPressed = true
+            engine.prefs.setPillCompact(!engine.prefs.pillCompact)
+            v.compact = engine.prefs.pillCompact
+            v.bind(engine.snapshot())
         }
 
-        private fun snapToEdge(v: View) {
-            val metrics = service.resources.displayMetrics
-            val margin = Ui.dimen(ctx, R.dimen.space_16)
-            val width = v.width.takeIf { it > 0 } ?: (Ui.dimen(ctx, R.dimen.pill_height) * 5)
-            val height = v.height.takeIf { it > 0 } ?: Ui.dimen(ctx, R.dimen.pill_height)
-            lp.x = PillMath.snapX(lp.x, width, metrics.widthPixels, margin)
-            lp.y = PillMath.clampY(lp.y, height, metrics.heightPixels, margin)
-            prefs.pillXPx = lp.x
-            prefs.pillYPx = lp.y
-            runCatching { windowManager.updateViewLayout(v, lp) }
+        @SuppressLint("ClickableViewAccessibility")
+        override fun onTouch(view: View, e: MotionEvent): Boolean {
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = e.rawX; downY = e.rawY
+                    startX = p.x; startY = p.y
+                    moved = false; longPressed = false
+                    main.postDelayed(longPress, 600)
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = e.rawX - downX
+                    val dy = e.rawY - downY
+                    if (!moved && (abs(dx) > Ui.raw(8f) || abs(dy) > Ui.raw(8f))) {
+                        moved = true
+                        main.removeCallbacks(longPress)
+                    }
+                    if (moved) {
+                        p.x = startX + dx.toInt()
+                        p.y = startY + dy.toInt()
+                        try { wm.updateViewLayout(v, p) } catch (_: Exception) { }
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    main.removeCallbacks(longPress)
+                    if (moved) {
+                        val dm = ctx.resources.displayMetrics
+                        val margin = Ui.raw(16f).toInt()
+                        val center = p.x + v.width / 2
+                        p.x = if (center < dm.widthPixels / 2) margin else dm.widthPixels - v.width - margin
+                        p.y = p.y.coerceIn(0, (dm.heightPixels - v.height).coerceAtLeast(0))
+                        try { wm.updateViewLayout(v, p) } catch (_: Exception) { }
+                        engine.prefs.pillX = p.x
+                        engine.prefs.pillY = p.y
+                    } else if (!longPressed && e.actionMasked == MotionEvent.ACTION_UP) {
+                        openApp()
+                    }
+                }
+            }
+            return true
+        }
+    }
+
+    private fun openApp() {
+        val i = Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+        try { ctx.startActivity(i) } catch (_: Exception) { }
+    }
+
+    fun resetPosition() {
+        engine.prefs.pillX = null
+        engine.prefs.pillY = null
+        hide()
+    }
+
+    private companion object {
+        fun windowContext(base: Context): Context {
+            if (Build.VERSION.SDK_INT < 30) return base
+            return try {
+                val dm = base.getSystemService(DisplayManager::class.java)
+                val display = dm.getDisplay(Display.DEFAULT_DISPLAY)
+                base.createDisplayContext(display)
+                    .createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, null)
+            } catch (_: Exception) {
+                base
+            }
         }
     }
 }

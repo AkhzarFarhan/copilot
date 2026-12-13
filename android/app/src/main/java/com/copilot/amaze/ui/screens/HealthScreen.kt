@@ -1,498 +1,326 @@
 package com.copilot.amaze.ui.screens
 
-import android.content.Context
-import android.view.Gravity
-import android.view.View
+import android.annotation.SuppressLint
 import android.view.ViewGroup
 import android.widget.LinearLayout
-import android.widget.TextView
-import com.copilot.amaze.R
-import com.copilot.amaze.data.DtcTable
-import com.copilot.amaze.data.Ledger
-import com.copilot.amaze.data.Reports
-import com.copilot.amaze.service.CopilotService
-import com.copilot.amaze.state.Snapshot
-import com.copilot.amaze.ui.BarView
-import com.copilot.amaze.ui.Fmt
-import com.copilot.amaze.ui.SparkView
+import com.copilot.amaze.core.Commands
+import com.copilot.amaze.core.Fmt
+import com.copilot.amaze.core.ServiceSchedule
+import com.copilot.amaze.core.Snapshot
+import com.copilot.amaze.core.num
+import com.copilot.amaze.engine.Store
+import com.copilot.amaze.ui.Theme
 import com.copilot.amaze.ui.Ui
-import java.text.SimpleDateFormat
-import java.util.Calendar
+import com.copilot.amaze.ui.widgets.ActionButton
+import com.copilot.amaze.ui.widgets.BarView
+import com.copilot.amaze.ui.widgets.Chip
+import com.copilot.amaze.ui.widgets.Dialogs
+import com.copilot.amaze.ui.widgets.Kit
+import com.copilot.amaze.ui.widgets.Spark
+import com.copilot.amaze.ui.widgets.Tile
 import java.util.Locale
-import org.json.JSONArray
 
-/** Health screen (§9.6): summary while moving; full cards while parked. */
-class HealthScreen(context: Context) : ScreenHost(context, "Health") {
-    private val movingCard: LinearLayout
-    private val movingText: TextView
-    private val parkedContent: LinearLayout
-    private val codesCard: LinearLayout
-    private val misfireCard: LinearLayout
-    private val trimsCard: LinearLayout
-    private val batteryCard: LinearLayout
-    private val tempsCard: LinearLayout
-    private val lifetimeCard: LinearLayout
-    private val ledgerCard: LinearLayout
-    private val alertsCard: LinearLayout
-    private var lastSnapshot: Snapshot? = null
-    private var ledger: Ledger? = null
+/** Health screen (plan 9.6, spec 5.5) with service ledger and mechanic report (phase C). */
+@SuppressLint("ViewConstructor")
+class HealthScreen(host: Host) : Screen(host) {
+    override val title = "Health"
+
+    private val summary = Kit.body(ctx, "")
+    private val summaryChips = Kit.row(ctx)
+    private val parkedOnly = Kit.col(ctx)
+    private val codes = Kit.col(ctx)
+    private val misfire = Kit.col(ctx)
+    private val trimIdle = Tile(ctx, "Idle trim", 32f, 104)
+    private val trimCruise = Tile(ctx, "Cruise trim", 32f, 104)
+    private val trimSpark = Spark(ctx)
+    private val trimLive = Kit.caption(ctx, "")
+    private val battNow = Tile(ctx, "Battery now", 32f, 104)
+    private val crank = Tile(ctx, "Last start", 32f, 104)
+    private val crankSpark = Spark(ctx)
+    private val vent = Tile(ctx, "Vent", 32f, 104)
+    private val cabin = Tile(ctx, "Cabin", 32f, 104)
+    private val outside = Tile(ctx, "Outside", 32f, 104)
+    private val ac = Chip(ctx)
+    private val lifetime = Kit.col(ctx)
+    private val service = Kit.col(ctx)
+    private val alerts = Kit.col(ctx)
 
     init {
-        val (scroll, content) = ScreenKit.scrollPage(context)
-        body.addView(scroll)
+        val sum = cardWithTitle("Summary")
+        sum.addView(summary, Kit.lp(topDp = 8))
+        sum.addView(summaryChips, Kit.lp(topDp = 12))
+        addCard(sum)
+        addCard(parkedOnly)
 
-        movingCard = Ui.card(context)
-        movingText = Ui.text(context, "--", 24f, R.color.ink, bold = true)
-        movingCard.addView(movingText)
-        content.addView(movingCard)
-
-        parkedContent = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-        content.addView(parkedContent)
-
-        codesCard = sectionCard("Engine codes")
-        parkedContent.addView(codesCard)
-        parkedContent.addView(ScreenKit.vSpace(context, Ui.dimen(context, R.dimen.gutter)))
-
-        misfireCard = sectionCard("Misfire counters")
-        parkedContent.addView(misfireCard)
-        parkedContent.addView(ScreenKit.vSpace(context, Ui.dimen(context, R.dimen.gutter)))
-
-        trimsCard = sectionCard("Fuel trims")
-        parkedContent.addView(trimsCard)
-        parkedContent.addView(ScreenKit.vSpace(context, Ui.dimen(context, R.dimen.gutter)))
-
-        batteryCard = sectionCard("Battery")
-        parkedContent.addView(batteryCard)
-        parkedContent.addView(ScreenKit.vSpace(context, Ui.dimen(context, R.dimen.gutter)))
-
-        tempsCard = sectionCard("Temperatures & AC")
-        parkedContent.addView(tempsCard)
-        parkedContent.addView(ScreenKit.vSpace(context, Ui.dimen(context, R.dimen.gutter)))
-
-        lifetimeCard = sectionCard("Lifetime")
-        parkedContent.addView(lifetimeCard)
-        parkedContent.addView(ScreenKit.vSpace(context, Ui.dimen(context, R.dimen.gutter)))
-
-        ledgerCard = sectionCard("Service ledger")
-        parkedContent.addView(ledgerCard)
-        parkedContent.addView(ScreenKit.vSpace(context, Ui.dimen(context, R.dimen.gutter)))
-
-        alertsCard = sectionCard("Recent alerts")
-        parkedContent.addView(alertsCard)
-    }
-
-    private fun sectionCard(title: String): LinearLayout {
-        val card = Ui.card(context)
-        card.addView(Ui.text(context, title, 24f, R.color.ink, bold = true))
-        card.addView(ScreenKit.vSpace(context, Ui.dimen(context, R.dimen.space_12)))
-        return card
-    }
-
-    fun bind(snapshot: Snapshot?, service: CopilotService?) {
-        updateStatus(snapshot)
-        lastSnapshot = snapshot
-        val driving = ScreenKit.isDriving(snapshot)
-        movingCard.visibility = if (driving) View.VISIBLE else View.GONE
-        parkedContent.visibility = if (driving) View.GONE else View.VISIBLE
-        if (driving) {
-            movingText.text = summaryText(snapshot)
-            return
+        // Engine codes
+        val codeCard = cardWithTitle("Engine codes")
+        codeCard.addView(codes, Kit.lp(topDp = 8))
+        val read = commandButton("Read codes", Commands.READ_DTC) { it.dtc != null && it.dtc.rxMs > (lastSent ?: 0) }
+        val clear = button("Clear codes", ActionButton.Style.DANGER, lock = true) { b ->
+            Dialogs.confirm(ctx, "Clear engine codes?", "Clearing erases evidence the mechanic may need. The freeze frame is saved first.",
+                "Clear codes", danger = true) {
+                val sent = android.os.SystemClock.elapsedRealtime()
+                host.command(b, Commands.CLEAR_DTC) { it.dtc != null && it.dtc.rxMs > sent }
+            }
         }
-        if (service != null && ledger == null) {
-            ledger = Ledger(service.store().ledgerFile).apply { load() }
+        read.onTap = { lastSent = android.os.SystemClock.elapsedRealtime(); host.command(read, Commands.READ_DTC) { s -> s.dtc != null && s.dtc.rxMs > (lastSent ?: 0) } }
+        codeCard.addView(buttonRow(read, lockable(clear)), Kit.lp(topDp = 16))
+
+        val misCard = cardWithTitle("Misfire counters")
+        misCard.addView(misfire, Kit.lp(topDp = 8))
+        parkedOnly.addView(twoColumns(codeCard, misCard))
+
+        // Trims and battery
+        val trimCard = cardWithTitle("Fuel trims")
+        val trimRow = twoColumns(trimIdle, trimCruise)
+        trimCard.addView(trimRow, Kit.lp(topDp = 12))
+        trimCard.addView(trimSpark, Kit.lp(topDp = 12))
+        trimCard.addView(trimLive, Kit.lp(topDp = 8))
+        val battCard = cardWithTitle("Battery")
+        battCard.addView(twoColumns(battNow, crank), Kit.lp(topDp = 12))
+        battCard.addView(crankSpark, Kit.lp(topDp = 12))
+        parkedOnly.addView(twoColumns(trimCard, battCard), Kit.lp(topDp = 16))
+
+        // Temperatures and lifetime
+        val tempCard = cardWithTitle("Temperatures and AC", ac)
+        tempCard.addView(grid(listOf(vent, cabin, outside), 3), Kit.lp(topDp = 12))
+        val lifeCard = cardWithTitle("Lifetime")
+        lifeCard.addView(lifetime, Kit.lp(topDp = 8))
+        parkedOnly.addView(twoColumns(tempCard, lifeCard), Kit.lp(topDp = 16))
+
+        // Service ledger and alerts
+        val serviceCard = cardWithTitle("Service")
+        serviceCard.addView(Kit.caption(ctx, "Typical Honda Amaze intervals; your service booklet is the authority."), Kit.lp(topDp = 4))
+        serviceCard.addView(service, Kit.lp(topDp = 8))
+        val alertCard = cardWithTitle("Recent alerts")
+        alertCard.addView(alerts, Kit.lp(topDp = 8))
+        parkedOnly.addView(twoColumns(serviceCard, alertCard), Kit.lp(topDp = 16))
+
+        // Report
+        val report = cardWithTitle("Mechanic report")
+        report.addView(Kit.caption(ctx, "Codes with plain-English names, freeze frame, misfires, trims, battery and recent alerts."), Kit.lp(topDp = 4))
+        val share = button("Share report") { host.shareText("Amaze Co-Pilot report", Report.build(host.snapshot(), host.engine)) ; it.done() }
+        val save = button("Save as file") {
+            host.exportText("amaze_report_" + Store.dayKey(System.currentTimeMillis()) + ".txt", Report.build(host.snapshot(), host.engine))
         }
-        bindCodes(snapshot, service)
-        bindMisfire(snapshot)
-        bindTrims(snapshot)
-        bindBattery(snapshot)
-        bindTemps(snapshot)
-        bindLifetime(snapshot)
-        bindLedger(snapshot, service)
-        bindAlerts(snapshot)
+        report.addView(buttonRow(share, save), Kit.lp(topDp = 16))
+        parkedOnly.addView(report, Kit.lp(topDp = 16))
+
+        setupDynamic()
     }
 
-    private fun summaryText(snapshot: Snapshot?): String {
-        val dtc = snapshot?.dtcSummary
-        val stored = dtc?.optJSONArray("stored")?.length() ?: 0
-        val pending = dtc?.optJSONArray("pending")?.length() ?: 0
-        val voltage = snapshot?.batteryVoltage?.let { Fmt.oneDecimal(it) + " V" } ?: "--"
-        val ac = acState(snapshot)
-        return "Engine: $stored codes · Battery $voltage · AC $ac" +
-            if (pending > 0) " · $pending pending" else ""
+    private var lastSent: Long? = null
+
+    private fun setupDynamic() {
+        dynamic(codes, { s -> s.dtc?.let { it.stored to it.pending } to (s.freeze?.toString()) }) { s, box ->
+            val d = s.dtc
+            if (d == null) {
+                box.addView(Kit.caption(ctx, if (s.espConnected) "Codes are read when the OBDII adapter connects." else "Connect the ESP32 to read codes."))
+                return@dynamic
+            }
+            if (d.stored.isEmpty() && d.pending.isEmpty()) {
+                val c = Chip(ctx).apply { set(if (d.ok) "No codes" else "Last read failed", if (d.ok) Chip.Kind.GOOD else Chip.Kind.WARN) }
+                box.addView(c, Kit.lp(ViewGroup.LayoutParams.WRAP_CONTENT))
+            }
+            for ((code, stored) in d.stored.map { it to true } + d.pending.filter { it !in d.stored }.map { it to false }) {
+                val row = Kit.row(ctx).apply { minimumHeight = Ui.dp(56) }
+                row.addView(Chip(ctx).apply { set(code, if (stored) Chip.Kind.CRIT else Chip.Kind.WARN) })
+                row.addView(Kit.text(ctx, host.engine.dtc.phrase(code) + if (stored) "" else " (pending)", 20f, Theme.p.ink, lines = 2),
+                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = Ui.dp(12) })
+                box.addView(row)
+            }
+            s.freeze?.let { f ->
+                box.addView(Kit.label(ctx, "Freeze frame" + (f.optString("dtc").takeIf { it.isNotEmpty() }?.let { " · $it" } ?: "")), Kit.lp(topDp = 12))
+                val pairs = listOf(
+                    Triple("rpm", "Engine speed", "rpm"), Triple("spd", "Road speed", "km/h"), Triple("ect", "Coolant", "\u00B0C"),
+                    Triple("lod", "Load", "%"), Triple("thr", "Throttle", "%"), Triple("map", "Intake pressure", "kPa"),
+                    Triple("stft", "Short fuel trim", "%"), Triple("ltft", "Long fuel trim", "%"))
+                for ((k, name, unit) in pairs) {
+                    val v = f.num(k) ?: continue
+                    val text = when (k) { "rpm", "spd", "ect", "map" -> Fmt.int(v); "stft", "ltft" -> Fmt.signedOne(v); else -> Fmt.one(v) }
+                    val (row, _) = listRow(name, "$text $unit")
+                    row.minimumHeight = Ui.dp(40)
+                    box.addView(row)
+                }
+            }
+        }
+        dynamic(misfire, { s -> s.misfire }) { s, box ->
+            if (s.misfire.isEmpty()) {
+                box.addView(Kit.caption(ctx, "Shown when the car's computer reports misfire counts (Mode 06)."))
+                return@dynamic
+            }
+            for (c in s.misfire) {
+                val others = s.misfire.filter { it.n != c.n }.mapNotNull { it.cur }
+                val avgOthers = if (others.isEmpty()) 0.0 else others.average()
+                val cur = c.cur ?: 0.0
+                val bad = cur > 2 * avgOthers && cur > 5
+                val row = Kit.row(ctx).apply { minimumHeight = Ui.dp(48) }
+                row.addView(Kit.label(ctx, "Cyl ${c.n}"), Kit.lp(Ui.dp(72)))
+                val max = s.misfire.maxOf { maxOf(it.cur ?: 0.0, it.ewma ?: 0.0) }.coerceAtLeast(10.0)
+                row.addView(BarView(ctx).apply {
+                    set((cur / max).toFloat(), if (bad) Theme.p.crit else Theme.p.good, "${Fmt.int(c.cur)}/${Fmt.int(c.ewma)}")
+                }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                box.addView(row)
+            }
+            box.addView(Kit.caption(ctx, "This drive / average of the last 10 drives."), Kit.lp(topDp = 4))
+        }
+        dynamic(lifetime, { s -> s.lifetime?.toString() }) { s, box ->
+            val l = s.lifetime
+            if (l == null) {
+                box.addView(Kit.caption(ctx, "Arrives from the ESP32 when it connects."))
+                return@dynamic
+            }
+            val eng = l.num("eng_h")
+            val idle = l.num("idle_h")
+            val rows = listOf(
+                "Engine hours" to Fmt.one(eng),
+                "Idle" to if (eng != null && idle != null && eng > 0) "${Fmt.one(idle)} h (${Fmt.int(idle / eng * 100)} %)" else Fmt.DASH,
+                "Total distance" to "${Fmt.int(l.num("total_km"))} km",
+                "Cold starts" to Fmt.int(l.num("cold_starts")),
+                "Short trips" to Fmt.int(l.num("short_trips")),
+                "Clutch heat" to "${Fmt.int(l.num("clutch_kj_life")?.div(1000))} MJ"
+            )
+            rows.forEachIndexed { i, (k, v) ->
+                if (i > 0) box.addView(Kit.divider(ctx))
+                box.addView(listRow(k, v).first.apply { minimumHeight = Ui.dp(52) })
+            }
+        }
+        dynamic(service, { s -> Triple(s.lifetime?.num("total_km")?.toInt(), host.engine.service.toString(), driving) }) { s, box ->
+            val l = s.lifetime
+            val total = l?.num("total_km")
+            val severe = ServiceSchedule.severe(l?.num("eng_h"), l?.num("idle_h"), l?.num("cold_starts"), l?.num("short_trips"))
+            ServiceSchedule.ITEMS.forEachIndexed { i, item ->
+                if (i > 0) box.addView(Kit.divider(ctx))
+                val rec = host.engine.service[item.key]
+                val st = ServiceSchedule.status(item, rec?.first, rec?.second, System.currentTimeMillis(), total, severe)
+                val row = Kit.row(ctx).apply { minimumHeight = Ui.dp(72) }
+                val left = Kit.col(ctx)
+                left.addView(Kit.text(ctx, item.title, 20f, Theme.p.ink))
+                left.addView(Kit.caption(ctx, st.text + if (severe && item.severeKm != null) " (severe use)" else ""), Kit.lp(topDp = 2))
+                row.addView(left, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                val chip = Chip(ctx).apply {
+                    when (st.level) {
+                        ServiceSchedule.Level.DUE -> set("Due", Chip.Kind.CRIT)
+                        ServiceSchedule.Level.SOON -> set("Soon", Chip.Kind.WARN)
+                        ServiceSchedule.Level.OK -> set("OK", Chip.Kind.GOOD)
+                        ServiceSchedule.Level.UNKNOWN -> set("Not set", Chip.Kind.NEUTRAL)
+                    }
+                }
+                row.addView(chip, Kit.lp(ViewGroup.LayoutParams.WRAP_CONTENT, startDp = 12))
+                val done = ActionButton(ctx, "Done today", ActionButton.Style.SECONDARY, heightDp = 56)
+                done.locked = driving
+                done.onLockedTap = { host.toast("Available when parked") }
+                done.onTap = {
+                    Dialogs.confirm(ctx, item.title, "Mark as done today${if (total != null) " at ${Fmt.int(total)} km" else ""}?", "Mark done") {
+                        host.engine.markServiceDone(item.key, total)
+                        host.toast("${item.title}: marked done")
+                    }
+                }
+                row.addView(done, Kit.lp(ViewGroup.LayoutParams.WRAP_CONTENT, startDp = 12))
+                box.addView(row)
+            }
+        }
+        dynamic(alerts, { s -> s.alerts.lastOrNull()?.rxMs to s.alerts.size }) { s, box ->
+            val list = s.alerts.filter { it.audio }.takeLast(15).reversed()
+            if (list.isEmpty()) {
+                box.addView(Kit.caption(ctx, "No alerts yet."))
+                return@dynamic
+            }
+            for (e in list) {
+                val row = Kit.row(ctx).apply { minimumHeight = Ui.dp(48) }
+                row.addView(Dot(ctx, when (e.prio) { 1 -> Theme.p.crit; 2 -> Theme.p.warn; else -> Theme.p.info }))
+                row.addView(Kit.text(ctx, Store.time(e.wallMs), 17f, Theme.p.ink3), Kit.lp(ViewGroup.LayoutParams.WRAP_CONTENT, startDp = 12))
+                row.addView(Kit.text(ctx, e.msg ?: e.id, 18f, Theme.p.ink, lines = 1),
+                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = Ui.dp(12) })
+                box.addView(row)
+            }
+        }
     }
 
-    private fun acState(snapshot: Snapshot?): String {
-        val vent = snapshot?.ventCelsius ?: return "—"
-        val cabin = snapshot?.cabinCelsius
+    override fun bind(s: Snapshot) {
+        super.bind(s)
+        val p = Theme.p
+        parkedOnly.visibility = if (s.isDriving) GONE else VISIBLE
+        val n = (s.dtc?.stored?.size ?: 0) + (s.dtc?.pending?.filter { it !in (s.dtc.stored) }?.size ?: 0)
+        val acState = acState(s)
+        Kit.setIfChanged(summary, buildString {
+            append("Engine: ")
+            append(if (s.dtc == null) "codes not read yet" else if (n == 0) "no codes" else "$n code${if (n > 1) "s" else ""}")
+            append(" · Battery ${Fmt.one(s.batteryV)} V")
+            acState?.let { append(" · AC ${it.first.lowercase(Locale.US)}") }
+            if (s.isDriving) append("\nMore details when parked.")
+        })
+        if (summaryChips.childCount == 0) {
+            summaryChips.addView(Chip(ctx))
+            summaryChips.addView(Chip(ctx), Kit.lp(ViewGroup.LayoutParams.WRAP_CONTENT, startDp = 12))
+        }
+        (summaryChips.getChildAt(0) as Chip).set(
+            if (n == 0) "Engine OK" else "$n code${if (n > 1) "s" else ""}",
+            if (s.dtc == null) Chip.Kind.NEUTRAL else if (n == 0) Chip.Kind.GOOD else if (s.dtc.stored.isNotEmpty()) Chip.Kind.CRIT else Chip.Kind.WARN
+        )
+        val v = s.batteryV
+        (summaryChips.getChildAt(1) as Chip).set("Battery ${Fmt.one(v)} V", when {
+            v == null -> Chip.Kind.NEUTRAL
+            (s.rpm ?: 0.0) > 400 && v < 12.4 -> Chip.Kind.WARN
+            (s.rpm ?: 0.0) > 400 && v > 15.0 -> Chip.Kind.WARN
+            else -> Chip.Kind.GOOD
+        })
+        if (s.isDriving) return
+
+        val last = s.trims.lastOrNull()
+        trimIdle.set(Fmt.signedOne(last?.idle), "%", "", trimColor(last?.idle))
+        trimCruise.set(Fmt.signedOne(last?.cruise), "%", "", trimColor(last?.cruise))
+        trimSpark.set(s.trims.mapNotNull { it.cruise ?: it.idle }, -5.0 to 5.0)
+        Kit.setIfChanged(trimLive, "Live: short ${Fmt.signedOne(s.stft)} % · long ${Fmt.signedOne(s.ltft)} % · total ${Fmt.signedOne(s.trimTotal)} %. " +
+            "±5 % is healthy.")
+        val running = (s.rpm ?: 0.0) > 400
+        battNow.set(Fmt.one(v), "V", if (running) "charging" else "engine off", when {
+            v == null -> null
+            running && v < 12.4 -> p.warnText
+            running && v > 15.0 -> p.warnText
+            else -> null
+        })
+        val c = s.cranks.lastOrNull()
+        crank.set(Fmt.one(c?.vmin), "V", c?.ms?.let { "minimum · $it ms crank" } ?: "needs the INA226 module",
+            if (c?.vmin != null && c.vmin < 9.6) p.warnText else null)
+        crankSpark.set(s.cranks.mapNotNull { it.vmin })
+        val t = s.t
+        vent.set(Fmt.celsius(t?.ventC), "°C")
+        cabin.set(Fmt.celsius(t?.cabinC), "°C")
+        outside.set(Fmt.celsius(t?.ambC), "°C")
+        if (acState != null) ac.set("AC ${acState.first}", acState.second) else ac.set("AC --", Chip.Kind.NEUTRAL)
+    }
+
+    private fun acState(s: Snapshot): Pair<String, Chip.Kind>? {
+        val v = s.t?.ventC ?: return null
+        val c = s.t.cabinC ?: return null
+        val delta = s.cfgThr("ac_delta") ?: 4.0
+        val ventMax = s.cfgThr("ac_vent_max") ?: 14.0
+        val cabinMin = s.cfgThr("ac_cabin_min") ?: 27.0
         return when {
-            cabin == null -> "vent ${Fmt.oneDecimal(vent)} °C"
-            vent < cabin - 4 -> "cooling"
-            vent > 14 && cabin > 27 -> "weak"
-            else -> "off"
+            c - v < delta -> "Off" to Chip.Kind.NEUTRAL
+            v > ventMax && c > cabinMin -> "Weak" to Chip.Kind.WARN
+            else -> "Cooling" to Chip.Kind.GOOD
         }
     }
 
-    private fun clearCard(card: LinearLayout) {
-        while (card.childCount > 2) card.removeViewAt(2)
-    }
-
-    private fun bindCodes(snapshot: Snapshot?, service: CopilotService?) {
-        clearCard(codesCard)
-        val dtc = snapshot?.dtcSummary
-        val stored = codesFrom(dtc?.optJSONArray("stored"))
-        val pending = codesFrom(dtc?.optJSONArray("pending"))
-        if (stored.isEmpty() && pending.isEmpty()) {
-            codesCard.addView(Ui.text(context, "No codes reported", 20f, R.color.ink2))
-        } else {
-            stored.forEach { code ->
-                codesCard.addView(codeRow(code, "Stored: ${DtcTable.phrase(context, code)}", "crit"))
-            }
-            pending.forEach { code ->
-                codesCard.addView(codeRow(code, "Pending: ${DtcTable.phrase(context, code)}", "warn"))
-            }
-        }
-        val ff = snapshot?.freezeFrame
-        if (ff != null) {
-            codesCard.addView(ScreenKit.vSpace(context, Ui.dimen(context, R.dimen.space_12)))
-            codesCard.addView(Ui.label(context, "FREEZE FRAME — ${ff.optString("dtc")}"))
-            for (key in listOf("lod", "ect", "stft", "ltft", "map", "rpm", "spd", "thr")) {
-                if (ff.has(key)) codesCard.addView(kvRow(key.uppercase(Locale.US), ff.optString(key)))
-            }
-        }
-        codesCard.addView(ScreenKit.vSpace(context, Ui.dimen(context, R.dimen.space_16)))
-        val buttons = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-        val readButton = Ui.button(context, "Read codes", primary = false).apply {
-            setOnClickListener { service?.sendJson("""{"cmd":"read_dtc"}""") }
-        }
-        val clearButton = Ui.button(context, "Clear codes", primary = false, danger = true).apply {
-            setOnClickListener {
-                if (ScreenKit.isDriving(snapshot)) {
-                    ScreenKit.showLockedToast(context)
-                } else {
-                    ScreenKit.confirmDialog(
-                        context,
-                        title = "Clear codes?",
-                        message = "Clearing erases evidence. Freeze frame is saved first.",
-                        confirmLabel = "Clear codes",
-                        danger = true
-                    ) { service?.sendJson(com.copilot.amaze.proto.Proto.cmdClearDtc()) }
-                }
-            }
-        }
-        buttons.addView(readButton)
-        buttons.addView(ScreenKit.hSpace(context, Ui.dimen(context, R.dimen.space_16)))
-        buttons.addView(clearButton)
-        codesCard.addView(buttons)
-        val reportButton = Ui.button(context, "Mechanic report", primary = false).apply {
-            setOnClickListener { snapshot?.let { Reports.writeAndShare(context, it) } }
-            layoutParams = (layoutParams as LinearLayout.LayoutParams).apply {
-                topMargin = Ui.dimen(context, R.dimen.space_16)
-            }
-        }
-        codesCard.addView(reportButton)
-    }
-
-    private fun codeRow(code: String, phrase: String, variant: String): LinearLayout {
-        val row = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        row.addView(Ui.chip(context, code, variant))
-        row.addView(ScreenKit.hSpace(context, Ui.dimen(context, R.dimen.space_12)))
-        row.addView(Ui.text(context, phrase, 20f, R.color.ink))
-        return row
-    }
-
-    private fun kvRow(key: String, value: String): LinearLayout {
-        val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-        row.addView(Ui.text(context, key, 15f, R.color.ink3).apply {
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        })
-        row.addView(Ui.text(context, value, 20f, R.color.ink))
-        return row
-    }
-
-    private fun codesFrom(arr: JSONArray?): List<String> {
-        if (arr == null) return emptyList()
-        val out = mutableListOf<String>()
-        for (i in 0 until arr.length()) {
-            val code = arr.optString(i)
-            if (code.isNotBlank()) out += code
-        }
-        return out
-    }
-
-    private fun bindMisfire(snapshot: Snapshot?) {
-        clearCard(misfireCard)
-        val misfire = snapshot?.misfire
-        val cyl = misfire?.optJSONArray("cyl")
-        if (cyl == null || cyl.length() == 0) {
-            misfireCard.addView(Ui.text(context, "Not supported or no data", 20f, R.color.ink2))
-            return
-        }
-        val curs = mutableListOf<Double>()
-        for (i in 0 until cyl.length()) {
-            val c = cyl.optJSONObject(i) ?: continue
-            curs += c.optDouble("cur", 0.0)
-        }
-        val avg = if (curs.isEmpty()) 0.0 else curs.average()
-        for (i in 0 until cyl.length()) {
-            val c = cyl.optJSONObject(i) ?: continue
-            val cur = c.optDouble("cur", 0.0)
-            val ewma = c.optDouble("ewma", 0.0)
-            val highlight = avg > 0 && cur > 2 * avg
-            val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-            row.addView(Ui.label(context, "CYL ${c.optInt("n")}"))
-            val bar = BarView(context).apply {
-                fraction = (cur.coerceAtMost(100.0) / 100.0).toFloat()
-                fillColorRes = if (highlight) R.color.crit else R.color.ink2
-                layoutParams = LinearLayout.LayoutParams(0, Ui.dimen(context, R.dimen.space_16), 1f).apply {
-                    leftMargin = Ui.dimen(context, R.dimen.space_12)
-                    rightMargin = Ui.dimen(context, R.dimen.space_12)
-                }
-            }
-            row.addView(bar)
-            row.addView(Ui.text(context, "cur ${cur.toInt()} / ewma ${Fmt.oneDecimal(ewma)}", 20f, R.color.ink))
-            misfireCard.addView(row)
-            misfireCard.addView(ScreenKit.vSpace(context, Ui.dimen(context, R.dimen.space_8)))
+    private fun trimColor(v: Double?): Int? {
+        val p = Theme.p
+        val a = kotlin.math.abs(v ?: return null)
+        return when {
+            a > 10 -> p.critText
+            a > 5 -> p.warnText
+            else -> p.good
         }
     }
 
-
-    private fun bindTrims(snapshot: Snapshot?) {
-        clearCard(trimsCard)
-        val history = snapshot?.trimHistory ?: emptyList()
-        val latest = history.lastOrNull()
-        if (latest == null) {
-            trimsCard.addView(Ui.text(context, "No trim samples yet", 20f, R.color.ink2))
-            return
-        }
-        val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-        row.addView(trimTile("IDLE", latest.optDouble("idle", Double.NaN), history.map { it.optDouble("idle", Double.NaN) }.filter { !it.isNaN() }))
-        row.addView(ScreenKit.hSpace(context, Ui.dimen(context, R.dimen.gutter)))
-        row.addView(trimTile("CRUISE", latest.optDouble("cruise", Double.NaN), history.map { it.optDouble("cruise", Double.NaN) }.filter { !it.isNaN() }))
-        trimsCard.addView(row)
-    }
-
-    private fun trimTile(label: String, value: Double, series: List<Double>): LinearLayout {
-        val tile = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            background = Ui.roundedStroke(context, R.color.surface_sunken, R.color.line, 16f)
-            val pad = Ui.dimen(context, R.dimen.space_16)
-            setPadding(pad, pad, pad, pad)
-        }
-        tile.addView(Ui.label(context, label))
-        val valid = !value.isNaN()
-        val text = if (!valid) "-- %" else (if (value >= 0) "+${Fmt.oneDecimal(value)}" else Fmt.oneDecimal(value)) + " %"
-        val colorRes = when {
-            !valid -> R.color.stale
-            kotlin.math.abs(value) <= 5 -> R.color.good
-            kotlin.math.abs(value) <= 10 -> R.color.warn_text
-            else -> R.color.crit_text
-        }
-        tile.addView(Ui.text(context, text, 32f, colorRes, bold = true))
-        val spark = SparkView(context).apply {
-            values = series
-            bandLow = -5.0
-            bandHigh = 5.0
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                Ui.dimen(context, R.dimen.space_48)
-            )
-        }
-        tile.addView(spark)
-        return tile
-    }
-
-    private fun bindBattery(snapshot: Snapshot?) {
-        clearCard(batteryCard)
-        val voltage = snapshot?.batteryVoltage
-        batteryCard.addView(
-            kvRow("CHARGING", if (voltage == null) "-- V" else "${Fmt.oneDecimal(voltage)} V")
-        )
-        val cranks = snapshot?.cranks ?: emptyList()
-        val last = cranks.lastOrNull()
-        batteryCard.addView(
-            kvRow("LAST CRANK", if (last?.vmin == null) "--" else "${Fmt.oneDecimal(last.vmin)} V" +
-                (last.durationMs?.let { " · ${it} ms" } ?: ""))
-        )
-        if (cranks.isNotEmpty()) {
-            val spark = SparkView(context).apply {
-                values = cranks.mapNotNull { it.vmin }
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    Ui.dimen(context, R.dimen.space_48)
-                ).apply { topMargin = Ui.dimen(context, R.dimen.space_12) }
-            }
-            batteryCard.addView(spark)
-        }
-        val chargingAlert = snapshot?.alerts?.lastOrNull { it.id.startsWith("CHARGING") }
-        if (chargingAlert != null) {
-            batteryCard.addView(Ui.text(context, chargingAlert.message, 20f, R.color.ink2))
-        }
-    }
-
-    private fun bindTemps(snapshot: Snapshot?) {
-        clearCard(tempsCard)
-        tempsCard.addView(kvRow("VENT", tempText(snapshot?.ventCelsius)))
-        tempsCard.addView(kvRow("CABIN", tempText(snapshot?.cabinCelsius)))
-        tempsCard.addView(kvRow("OUTSIDE", tempText(snapshot?.outsideCelsius)))
-        tempsCard.addView(ScreenKit.vSpace(context, Ui.dimen(context, R.dimen.space_12)))
-        val chip = Ui.chip(context, "AC: ${acState(snapshot)}", if (acState(snapshot) == "weak") "warn" else "good")
-        tempsCard.addView(chip)
-    }
-
-    private fun tempText(v: Double?): String = if (v == null) "-- °C" else "${Fmt.oneDecimal(v)} °C"
-
-    private fun bindLifetime(snapshot: Snapshot?) {
-        clearCard(lifetimeCard)
-        val life = snapshot?.lifetime
-        if (life == null) {
-            lifetimeCard.addView(Ui.text(context, "No LIFETIME line yet", 20f, R.color.ink2))
-            return
-        }
-        fun num(key: String): Double? = if (life.has(key)) life.optDouble(key) else null
-        val engH = num("eng_h")
-        val idleH = num("idle_h")
-        val idlePct = if (engH != null && engH > 0 && idleH != null) idleH / engH * 100 else null
-        lifetimeCard.addView(kvRow("ENGINE HOURS", Fmt.oneDecimal(engH)))
-        lifetimeCard.addView(kvRow("IDLE HOURS", Fmt.oneDecimal(idleH) + if (idlePct != null) " (${idlePct.toInt()} %)" else ""))
-        lifetimeCard.addView(kvRow("TOTAL KM", Fmt.distanceKm(num("total_km"))))
-        lifetimeCard.addView(kvRow("COLD STARTS", fmtInt(num("cold_starts"))))
-        lifetimeCard.addView(kvRow("SHORT TRIPS", fmtInt(num("short_trips"))))
-        lifetimeCard.addView(kvRow("CLUTCH HEAT LIFE", (num("clutch_kj_life")?.toInt()?.toString() ?: "--") + " kJ"))
-    }
-
-    private fun fmtInt(v: Double?): String = v?.toInt()?.toString() ?: "--"
-
-
-    private fun bindLedger(snapshot: Snapshot?, service: CopilotService?) {
-        clearCard(ledgerCard)
-        val current = ledger ?: run {
-            ledgerCard.addView(Ui.text(context, "No service history yet", 20f, R.color.ink2))
-            return
-        }
-        val totalKm = snapshot?.lifetime?.optDouble("total_km")
-        val engH = snapshot?.lifetime?.optDouble("eng_h")
-        val idleH = snapshot?.lifetime?.optDouble("idle_h")
-        val idlePct = if (engH != null && engH > 0 && idleH != null) idleH / engH * 100 else 0.0
-        val severe = idlePct > 25 || shortTripFractionHigh(snapshot)
-        val oilKmLimit = if (severe) 5000.0 else 10000.0
-        val oilMonthsLimit = if (severe) 6 else 12
-        ledgerCard.addView(
-            ledgerRow("Oil", current.oilDate, kmSince(current.oilKm, totalKm), oilKmLimit, current.oilDate, oilMonthsLimit)
-        )
-        ledgerCard.addView(ScreenKit.vSpace(context, Ui.dimen(context, R.dimen.space_12)))
-        ledgerCard.addView(Ui.text(context, "Severe use: ${if (severe) "yes" else "no"} (idle ${idlePct.toInt()} %)", 20f, R.color.ink2))
-        ledgerCard.addView(kvRow("AIR FILTER", ledgerText(current.airFilterDate, current.airFilterKm, totalKm)))
-        ledgerCard.addView(kvRow("COOLANT", ledgerText(current.coolantDate, current.coolantKm, totalKm)))
-        ledgerCard.addView(kvRow("BRAKE FLUID", current.brakeFluidDate ?: "—"))
-        ledgerCard.addView(kvRow("BATTERY FITTED", current.batteryDate ?: "—"))
-        val markOil = Ui.button(context, "Mark oil done today", primary = false).apply {
-            layoutParams = (layoutParams as LinearLayout.LayoutParams).apply {
-                topMargin = Ui.dimen(context, R.dimen.space_16)
-            }
-            setOnClickListener {
-                if (ScreenKit.isDriving(snapshot)) {
-                    ScreenKit.showLockedToast(context)
-                    return@setOnClickListener
-                }
-                val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(java.util.Date())
-                current.oilDate = today
-                current.oilKm = totalKm
-                current.save()
-                bindLedger(snapshot, service)
-            }
-        }
-        ledgerCard.addView(markOil)
-    }
-
-    private fun shortTripFractionHigh(snapshot: Snapshot?): Boolean {
-        val life = snapshot?.lifetime ?: return false
-        val cold = life.optDouble("cold_starts", 0.0)
-        val shortTrips = life.optDouble("short_trips", 0.0)
-        if (cold <= 0) return false
-        return shortTrips / cold > 0.4
-    }
-
-    private fun kmSince(sinceKm: Double?, totalKm: Double?): Double? =
-        if (sinceKm != null && totalKm != null) totalKm - sinceKm else null
-
-    private fun ledgerText(date: String?, sinceKmAtRecord: Double?, totalKm: Double?): String {
-        val since = kmSince(sinceKmAtRecord, totalKm)
-        return "${date ?: "—"}" + if (since != null) " · +${Fmt.distanceKm(since)} km" else ""
-    }
-
-
-    private fun ledgerRow(
-        name: String,
-        date: String?,
-        sinceKm: Double?,
-        limitKm: Double,
-        dateForMonths: String?,
-        limitMonths: Int
-    ): LinearLayout {
-        val row = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-        val head = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-        head.addView(Ui.text(context, "$name — ${date ?: "—"}", 20f, R.color.ink, bold = true).apply {
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        })
-        val due = isDue(sinceKm, limitKm, dateForMonths, limitMonths)
-        head.addView(Ui.chip(context, if (due) "Due" else "OK", if (due) "warn" else "good"))
-        row.addView(head)
-        row.addView(
-            Ui.text(
-                context,
-                if (sinceKm == null) "Odometer not recorded" else "+${Fmt.distanceKm(sinceKm)} km since last change",
-                15f, R.color.ink3
-            )
-        )
-        return row
-    }
-
-    private fun isDue(sinceKm: Double?, limitKm: Double, date: String?, limitMonths: Int): Boolean {
-        if (sinceKm != null && sinceKm >= limitKm) return true
-        if (date != null) {
-            val parsed = runCatching {
-                SimpleDateFormat("yyyy-MM-dd", Locale.US).parse(date)
-            }.getOrNull() ?: return false
-            val months = ((System.currentTimeMillis() - parsed.time) / (30.44 * 24 * 3600 * 1000)).toInt()
-            if (months >= limitMonths) return true
-        }
-        return false
-    }
-
-    private fun bindAlerts(snapshot: Snapshot?) {
-        clearCard(alertsCard)
-        val alerts = snapshot?.alerts ?: emptyList()
-        if (alerts.isEmpty()) {
-            alertsCard.addView(Ui.text(context, "No alerts yet", 20f, R.color.ink2))
-            return
-        }
-        alerts.takeLast(20).reversed().forEach { alert ->
-            val row = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                minimumHeight = Ui.dimen(context, R.dimen.touch_min)
-            }
-            val dotColor = when (alert.priority) {
-                1 -> R.color.crit
-                2 -> R.color.warn
-                else -> R.color.info
-            }
-            val dot = View(context).apply {
-                val s = Ui.dimen(context, R.dimen.space_8)
-                layoutParams = LinearLayout.LayoutParams(s, s).apply {
-                    rightMargin = Ui.dimen(context, R.dimen.space_12)
-                }
-                background = Ui.roundedFill(context, dotColor, 999f)
-            }
-            row.addView(dot)
-            val time = SimpleDateFormat("HH:mm", Locale.US).format(java.util.Date(alert.receivedElapsedMs))
-            row.addView(Ui.text(context, "$time  ${alert.message.ifBlank { alert.id }}", 20f, R.color.ink))
-            alertsCard.addView(row)
+    @SuppressLint("ViewConstructor")
+    private class Dot(ctx: android.content.Context, private val color: Int) : android.view.View(ctx) {
+        private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+        override fun onMeasure(w: Int, h: Int) = setMeasuredDimension(Ui.dp(12), Ui.dp(12))
+        override fun onDraw(c: android.graphics.Canvas) {
+            paint.color = color
+            c.drawCircle(width / 2f, height / 2f, Ui.dp(4f), paint)
         }
     }
 }
-

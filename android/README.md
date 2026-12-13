@@ -1,45 +1,81 @@
-# Amaze Co-Pilot Android app
+# Amaze Co-Pilot — Android app
 
-This directory contains the Android head-unit companion app described in
-[`../ANDROID_APP_PLAN.md`](../ANDROID_APP_PLAN.md) and
-[`../ANDROID_UI_SPEC.md`](../ANDROID_UI_SPEC.md).
+The head-unit app for the ESP32 co-pilot: dashboard, floating pill over Android
+Auto, spoken alerts, drive logs, trip history, fill-up ledger, service ledger and
+speed-breaker memory. It follows [`../ANDROID_APP_PLAN.md`](../ANDROID_APP_PLAN.md),
+[`../ANDROID_UI_SPEC.md`](../ANDROID_UI_SPEC.md) and the serial format in
+[`../PROTOCOL.md`](../PROTOCOL.md).
 
-## Build in Android Studio
+## Try it without the car
 
-1. Open this `android/` directory in Android Studio.
-2. Let Gradle sync. The project uses JDK 17, Android Gradle Plugin 8.7.3,
-   Gradle 8.9, Kotlin 2.0.20, compile/target SDK 34, and min SDK 26.
-3. Run the unit tests and a debug build:
+Open the app and tap **Play demo drive** on the Drive screen (or Settings → App,
+or Diag). A 5½-minute recorded-style drive plays through the same code the car
+uses: cruising, fuel cut, a climb with a lugging warning, a long descent with hot
+brakes, a remembered speed breaker, a lost OBDII connection, an idle stop and a
+coolant alarm. A blue **DEMO ✕** chip shows at the top right; tap it to stop.
+Nothing is sent to the ESP32 and nothing is saved during the demo. The demo is
+refused while the ESP32 is plugged in.
 
-   ```powershell
-   .\gradlew.bat testDebugUnitTest assembleDebug
-   ```
+The layout scales to the screen: it is designed for a 1024×600 head unit and
+shrinks proportionally on a phone in landscape.
 
-4. Install on the head unit with Android Studio, `adb install`, or by copying
-   the APK to a USB stick and opening it with the head unit file manager.
+## Build
 
-## Developer options and ADB
+* Android Studio (JDK 17, Android SDK 34). Open this `android/` folder.
+* Or from a terminal in `android/`:
 
-On the head unit, enable Developer options (usually by tapping the build
-number seven times in About), then enable USB debugging and/or wireless ADB
-if offered by the unit firmware. The PC and head unit must be on the same
-network for wireless ADB. Verify with:
+  ```bash
+  ./gradlew testDebugUnitTest assembleDebug
+  ```
 
-```powershell
-adb devices
-adb install -r app\build\outputs\apk\debug\app-debug.apk
+  The APK is `app/build/outputs/apk/debug/app-debug.apk`.
+* GitHub Actions builds a release APK for every push to `main` that touches
+  `android/` and publishes it under **Releases**.
+
+Install with Android Studio, `adb install -r app-debug.apk`, or copy the APK to a
+USB stick and open it with the head unit's file manager. An APK signed with a
+different key (for example a local debug build over a GitHub build) can't install
+over the old one: uninstall the old app first.
+
+## First start
+
+The **Set up Co-Pilot** checklist asks for: display over other apps (the pill),
+location (GPS logs, speed calibration, road memory; "Allow all the time" is
+optional), notifications, and no battery optimisation. Nothing is mandatory:
+**Finish later** opens the app anyway; the checklist is in Settings → App.
+
+When the ESP32 is plugged in, Android asks whether to open Co-Pilot for it: tick
+**Use by default** so it never asks again. The app then starts by itself at every
+key-on.
+
+## How it is built
+
+| Layer | Where | Notes |
+| :--- | :--- | :--- |
+| Pure logic (JVM-tested) | `core/` | line splitter, parser, car state, Focus panel rules, trip book, fuel ledger, road memory, alert policy, formatting |
+| Engine | `engine/Engine.kt` | one per process; parses lines on its own thread, runs the rules, plays alerts, keeps ledgers; the UI only reads `snapshot()` |
+| Service | `service/CopilotService.kt` | foreground service: USB link, GPS, floating pill, heartbeat |
+| USB | `link/UsbLink.kt` | 921600 baud, never touches DTR/RTS (would reset the ESP32), asks USB permission once per plug-in |
+| Audio | `audio/` | synthesized chimes + text-to-speech, P1 interrupts everything |
+| UI | `ui/` | one activity, Canvas-drawn Drive screen and widgets, colour tokens in `ui/Theme.kt` |
+
+Only one library: `usb-serial-for-android`. No AndroidX, Compose, Play Services
+or images.
+
+## Tests and screenshots
+
+```bash
+./gradlew testDebugUnitTest
 ```
 
-## Signing
+runs the JVM tests for the core logic. Screenshots of every screen (head unit
+1024×600 and 1280×720, a phone, day and night) are rendered with Robolectric:
 
-The app remains debug-signed through Phase A3. At the end of Phase A3,
-create a local release keystore outside Git. Store only property references
-in local Gradle configuration such as `~/.gradle/gradle.properties`; never
-commit the keystore or passwords.
+```bash
+./gradlew :app:testDebugUnitTest -Pscreenshots --tests '*ScreenshotTest*'
+```
 
-## Notes
+They land in `app/build/screenshots/`.
 
-- There is no AndroidX, Compose, Fragments, Navigation component, Room,
-  coroutines, or Google Play Services dependency.
-- USB serial support comes from `usb-serial-for-android` via JitPack.
-- The committed `local.properties` is only for this workstation and is ignored.
+The demo drive is generated by `tools/make_demo_drive.py` (run it from `android/`
+after changing the script).

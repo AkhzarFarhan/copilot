@@ -1,275 +1,151 @@
 package com.copilot.amaze.ui.screens
 
-import android.content.Context
-import android.view.Gravity
-import android.view.View
+import android.annotation.SuppressLint
 import android.view.ViewGroup
 import android.widget.LinearLayout
-import android.widget.TextView
-import com.copilot.amaze.R
-import com.copilot.amaze.data.TripHistory
-import com.copilot.amaze.service.CopilotService
-import com.copilot.amaze.state.Snapshot
-import com.copilot.amaze.ui.Fmt
-import com.copilot.amaze.ui.Ui
+import com.copilot.amaze.core.Commands
+import com.copilot.amaze.core.Fmt
+import com.copilot.amaze.core.FuelLedger
+import com.copilot.amaze.core.Snapshot
+import com.copilot.amaze.engine.Store
+import com.copilot.amaze.ui.Theme
+import com.copilot.amaze.ui.widgets.ActionButton
+import com.copilot.amaze.ui.widgets.Chip
+import com.copilot.amaze.ui.widgets.Dialogs
+import com.copilot.amaze.ui.widgets.Kit
+import com.copilot.amaze.ui.widgets.Tile
 
-/** Trip screen (§9.5): tile grid, chips, trip history, fill-up wizard, Reset trip. */
-class TripScreen(context: Context) : ScreenHost(context, "Trip") {
-    private val tiles = mutableMapOf<String, TextView>()
-    private val captions = mutableMapOf<String, TextView>()
-    private val luggingChip: TextView
-    private val harshAccelChip: TextView
-    private val harshBrakeChip: TextView
-    private val historyList: LinearLayout
-    private val resetButton: TextView
-    private val resetFeedback: ScreenKit.Feedback
-    private val lockNote: TextView
-    private var lastSnapshot: Snapshot? = null
+/** Trip screen (plan 9.5, spec 5.4) + fill-up wizard and trip history (phase C). */
+@SuppressLint("ViewConstructor")
+class TripScreen(host: Host) : Screen(host) {
+    override val title = "Trip"
+
+    private val distance = Tile(ctx, "Distance")
+    private val fuel = Tile(ctx, "Fuel used")
+    private val cost = Tile(ctx, "Cost")
+    private val average = Tile(ctx, "Average")
+    private val duration = Tile(ctx, "Duration")
+    private val idle = Tile(ctx, "Idle")
+    private val cut = Tile(ctx, "Fuel cut")
+    private val clutch = Tile(ctx, "Clutch heat")
+    private val maxEct = Tile(ctx, "Max coolant")
+    private val lug = Chip(ctx)
+    private val accel = Chip(ctx)
+    private val brake = Chip(ctx)
+    private val fillInfo = Kit.body(ctx, "")
+    private val realKml = Kit.caption(ctx, "")
+    private val history = Kit.col(ctx)
 
     init {
-        val (scroll, content) = ScreenKit.scrollPage(context)
-        body.addView(scroll)
-        val grid = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-        val rows = listOf(
-            listOf("Distance" to "km", "Fuel used" to "L", "Cost" to "₹"),
-            listOf("Average" to "km/L", "Duration" to "", "Idle" to ""),
-            listOf("Fuel cut" to "%", "Clutch heat" to "kJ", "Max coolant" to "°C")
-        )
-        rows.forEachIndexed { rowIndex, row ->
-            val rowView = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-            row.forEachIndexed { colIndex, (label, unit) ->
-                val (card, value, caption) = tile(label, unit)
-                tiles[label] = value
-                captions[label] = caption
-                rowView.addView(card, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                if (colIndex < 2) rowView.addView(ScreenKit.hSpace(context, Ui.dimen(context, R.dimen.gutter)))
+        addCard(grid(listOf(distance, fuel, cost, average, duration, idle, cut, clutch, maxEct), 3))
+        val chips = Kit.row(ctx)
+        chips.addView(lug)
+        chips.addView(accel, Kit.lp(ViewGroup.LayoutParams.WRAP_CONTENT, startDp = 12))
+        chips.addView(brake, Kit.lp(ViewGroup.LayoutParams.WRAP_CONTENT, startDp = 12))
+        chips.addView(android.view.View(ctx), LinearLayout.LayoutParams(0, 1, 1f))
+        val reset = button("Reset trip", lock = true) { b ->
+            Dialogs.confirm(ctx, "Reset trip?", "Distance, fuel, cost and clutch heat start again from zero.", "Reset trip") {
+                host.command(b, Commands.RESET_TRIP)
             }
-            grid.addView(rowView)
-            if (rowIndex < 2) grid.addView(ScreenKit.vSpace(context, Ui.dimen(context, R.dimen.gutter)))
         }
-        content.addView(grid)
-        content.addView(ScreenKit.vSpace(context, Ui.dimen(context, R.dimen.space_16)))
+        chips.addView(lockable(reset))
+        addCard(chips)
 
-        val chipRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-        luggingChip = Ui.chip(context, "Lugging 0", "neutral")
-        harshAccelChip = Ui.chip(context, "Harsh accel 0", "neutral")
-        harshBrakeChip = Ui.chip(context, "Harsh braking 0", "neutral")
-        listOf(luggingChip, harshAccelChip, harshBrakeChip).forEachIndexed { index, chip ->
-            chipRow.addView(chip)
-            if (index < 2) chipRow.addView(ScreenKit.hSpace(context, Ui.dimen(context, R.dimen.space_8)))
-        }
-        content.addView(chipRow)
-        content.addView(ScreenKit.vSpace(context, Ui.dimen(context, R.dimen.space_16)))
+        val fill = cardWithTitle("Fill-up")
+        fill.addView(fillInfo, Kit.lp(topDp = 8))
+        fill.addView(realKml, Kit.lp(topDp = 6))
+        val start = button("Record a fill-up", ActionButton.Style.PRIMARY, lock = true) { b -> fillWizard(b) }
+        fill.addView(lockable(start), Kit.lp(topDp = 16))
 
-        val historyCard = Ui.card(context)
-        historyCard.addView(Ui.text(context, "Trip history", 24f, R.color.ink, bold = true))
-        historyList = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-        historyCard.addView(historyList)
-        content.addView(historyCard)
-        content.addView(ScreenKit.vSpace(context, Ui.dimen(context, R.dimen.space_16)))
+        val hist = cardWithTitle("Recent drives")
+        hist.addView(history, Kit.lp(topDp = 8))
+        addCard(twoColumns(fill, hist))
 
-        lockNote = ScreenKit.lockedText(context).apply { visibility = View.GONE }
-        val actions = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.END
-        }
-        val fillButton = Ui.button(context, "Fill up", primary = false).apply {
-            setOnClickListener { showFillWizard() }
-        }
-        resetButton = Ui.button(context, "Reset trip", primary = false).apply {
-            setOnClickListener { confirmResetTrip() }
-        }
-        resetFeedback = ScreenKit.Feedback(context, resetButton)
-        actions.addView(fillButton)
-        actions.addView(ScreenKit.hSpace(context, Ui.dimen(context, R.dimen.space_16)))
-        actions.addView(resetButton)
-        content.addView(actions)
-        content.addView(lockNote)
-        refreshHistory()
-    }
-
-    private fun tile(label: String, unit: String): Triple<LinearLayout, TextView, TextView> {
-        val card = Ui.card(context)
-        card.addView(Ui.label(context, label))
-        val value = Ui.text(context, "-- $unit", 48f, R.color.ink, bold = true)
-        val caption = Ui.text(context, "", 15f, R.color.ink3)
-        card.addView(value)
-        card.addView(caption)
-        return Triple(card, value, caption)
-    }
-
-    fun bind(snapshot: Snapshot?, service: CopilotService?) {
-        updateStatus(snapshot)
-        lastSnapshot = snapshot
-        val appSide = service?.appSideState()
-        val driving = ScreenKit.isDriving(snapshot)
-        lockNote.visibility = if (driving) View.VISIBLE else View.GONE
-        resetButton.alpha = if (driving) 0.4f else 1f
-
-        val km = snapshot?.tripKm
-        val litres = snapshot?.tripLitres
-        val cost = snapshot?.tripCostRupees
-        tiles["Distance"]?.text = if (km == null) "-- km" else "${Fmt.distanceKm(km)} km"
-        tiles["Fuel used"]?.text = if (litres == null) "-- L" else "${Fmt.oneDecimal(litres)} L"
-        tiles["Cost"]?.text = if (cost == null) "--" else Fmt.money(cost)
-        captions["Cost"]?.text = if (km != null && km > 0 && cost != null) "₹${Fmt.oneDecimal(cost / km)} per km" else ""
-        val avg = if (km != null && litres != null && litres > 0) km / litres else null
-        tiles["Average"]?.text = if (avg == null) "-- km/L" else "${Fmt.oneDecimal(avg)} km/L"
-        tiles["Duration"]?.text = durationText(snapshot)
-        tiles["Idle"]?.text = Fmt.durationWords(snapshot?.idleSeconds)
-        captions["Idle"]?.text = idleLitresText(snapshot)
-        val cutPercent = fuelCutPercent(snapshot)
-        tiles["Fuel cut"]?.text = if (cutPercent == null) "-- %" else "${cutPercent.toInt()} %"
-        val clutch = snapshot?.clutchKj
-        tiles["Clutch heat"]?.text = if (clutch == null) "-- kJ" else "${clutch.toInt()} kJ"
-        captions["Clutch heat"]?.text =
-            if (clutch != null && km != null && km > 0) "${Fmt.oneDecimal(clutch / km)} kJ/km" else ""
-        val maxCoolant = appSide?.maxCoolantCelsius ?: snapshot?.coolant
-        tiles["Max coolant"]?.text = if (maxCoolant == null) "-- °C" else "${maxCoolant.toInt()} °C"
-
-        updateChip(luggingChip, "Lugging", appSide?.luggingCount ?: 0)
-        updateChip(harshAccelChip, "Harsh accel", appSide?.harshAccelCount ?: 0)
-        updateChip(harshBrakeChip, "Harsh braking", appSide?.harshBrakeCount ?: 0)
-        resetFeedback.onSnapshot(snapshot != null)
-    }
-
-    fun release() {
-        resetFeedback.release()
-    }
-
-    private fun updateChip(chip: TextView, label: String, count: Int) {
-        chip.text = "$label $count"
-        val variant = if (count > 0) "warn" else "neutral"
-        val swapped = Ui.chip(context, chip.text.toString(), variant)
-        chip.background = swapped.background
-        chip.setTextColor(swapped.currentTextColor)
-    }
-
-    private fun durationText(snapshot: Snapshot?): String {
-        val km = snapshot?.tripKm ?: return "--"
-        val speed = snapshot.speedCorrected ?: return "--"
-        if (speed <= 0) return "--"
-        return Fmt.duration(km / speed * 3600.0)
-    }
-
-    private fun idleLitresText(snapshot: Snapshot?): String {
-        val lph = snapshot?.fuelLph ?: return ""
-        val idleS = snapshot.idleSeconds ?: return ""
-        val litres = lph * idleS / 3600.0
-        return if (litres > 0) "${Fmt.oneDecimal(litres)} L at idle" else ""
-    }
-
-    private fun fuelCutPercent(snapshot: Snapshot?): Double? {
-        val cutKm = snapshot?.cutKm ?: return null
-        val km = snapshot.tripKm ?: return null
-        if (km <= 0) return 0.0
-        return (cutKm / km * 100.0).coerceIn(0.0, 100.0)
-    }
-
-    private fun refreshHistory() {
-        historyList.removeAllViews()
-        val service = CopilotService.instance ?: return
-        val rows = TripHistory.lastRows(service.store().tripsFile, 30)
-        val realAvg = TripHistory.lastThreeFillsRealKmPerLitre(service.store().fillsFile)
-        if (realAvg != null) {
-            historyList.addView(
-                Ui.text(context, "Real km/L (last 3 fills): ${Fmt.oneDecimal(realAvg)}", 15f, R.color.ink3)
-            )
-        }
-        if (rows.isEmpty()) {
-            historyList.addView(Ui.text(context, "No trips yet", 20f, R.color.ink3))
-            return
-        }
-        rows.forEach { row ->
-            val line = "${row.startTime} · ${Fmt.distanceKm(row.km)} km · ${Fmt.money(row.costRupees)} · " +
-                (row.avgKmPerLitre?.let { "${Fmt.oneDecimal(it)} km/L" } ?: "-- km/L")
-            historyList.addView(Ui.row(context, line, ""))
+        dynamic(history, { s -> s.app.tripHistory.size to s.app.tripHistory.firstOrNull()?.startWallMs }) { s, box ->
+            if (s.app.tripHistory.isEmpty()) {
+                box.addView(Kit.caption(ctx, "Finished drives appear here."))
+                return@dynamic
+            }
+            for ((i, r) in s.app.tripHistory.take(30).withIndex()) {
+                if (i > 0) box.addView(Kit.divider(ctx))
+                val (row, _) = listRow(
+                    "${Store.dateTime(r.startWallMs)} · ${Fmt.km(r.km)} km",
+                    "${Fmt.money(r.rupees)} · ${r.kml?.let { Fmt.one(it) } ?: Fmt.DASH} km/L",
+                    "${Fmt.duration(r.durationS)} · idle ${Fmt.duration(r.idleS)}" +
+                        (if (r.p1 + r.p2 > 0) " · ${r.p1 + r.p2} alerts" else "")
+                )
+                box.addView(row)
+            }
         }
     }
 
+    override fun bind(s: Snapshot) {
+        super.bind(s)
+        val p = Theme.p
+        val t = s.t
+        val tr = s.app.trip
+        val km = t?.tripKm
+        val l = t?.tripL
+        distance.set(Fmt.km(km), "km")
+        fuel.set(if (l == null) Fmt.DASH else String.format(java.util.Locale.US, "%.2f", l), "L")
+        cost.set(Fmt.money(t?.tripRs).removePrefix(Fmt.RUPEE).let { if (it == Fmt.DASH) it else Fmt.RUPEE + it }, "",
+            if (km != null && km > 0.2 && t.tripRs != null) "${Fmt.RUPEE}${Fmt.one(t.tripRs / km)} per km" else "")
+        val avg = s.tripAvgKml
+        average.set(Fmt.one(avg), "km/L")
+        duration.set(if (tr.tripSeconds > 0) Fmt.clock(tr.tripSeconds) else Fmt.DASH, "h:mm")
+        idle.set(t?.idleS?.let { Fmt.duration(it) } ?: Fmt.DASH, "",
+            if (tr.idleLitres > 0) "${String.format(java.util.Locale.US, "%.2f", tr.idleLitres)} L at idle" else "")
+        cut.set(if (tr.movingSeconds > 30) Fmt.int(tr.cutMovingSeconds / tr.movingSeconds * 100) else Fmt.DASH, "%",
+            if (t?.cutKm != null) "${Fmt.one(t.cutKm)} km on zero fuel" else "")
+        clutch.set(Fmt.int(t?.clutchKj), "kJ",
+            if (km != null && km > 0.5 && t.clutchKj != null) "${Fmt.one(t.clutchKj / km)} kJ/km" else "")
+        val max = tr.maxCoolant
+        maxEct.set(Fmt.celsius(max), "°C", "", when {
+            max == null -> null
+            max >= 103 -> p.critText
+            max >= 100 -> p.warnText
+            else -> null
+        })
+        lug.set("Lugging ${tr.lugging}", if (tr.lugging > 0) Chip.Kind.WARN else Chip.Kind.NEUTRAL)
+        accel.set("Harsh accel ${tr.harshAccel}", if (tr.harshAccel > 0) Chip.Kind.WARN else Chip.Kind.NEUTRAL)
+        brake.set("Harsh braking ${tr.harshBrake}", if (tr.harshBrake > 0) Chip.Kind.WARN else Chip.Kind.NEUTRAL)
 
-    private fun confirmResetTrip() {
-        if (ScreenKit.isDriving(lastSnapshot)) {
-            ScreenKit.showLockedToast(context)
-            return
-        }
-        ScreenKit.confirmDialog(
-            context,
-            title = "Reset trip?",
-            message = "Trip distance, fuel, cost and clutch heat return to zero. This cannot be undone.",
-            confirmLabel = "Reset trip"
-        ) {
-            resetFeedback.begin()
-            CopilotService.instance?.sendJson("""{"cmd":"reset_trip"}""")
-        }
+        Kit.setIfChanged(fillInfo, "Since the last fill: ${String.format(java.util.Locale.US, "%.1f", tr.fuelSinceFillL)} L · ${Fmt.km(tr.kmSinceFill)} km")
+        val fills = fillsCache ?: host.engine.store.fills().also { fillsCache = it }
+        val real = fills.mapNotNull { it.realKml }.takeLast(3)
+        Kit.setIfChanged(realKml, if (real.isEmpty()) "Real km/L appears after two fills to full." else
+            "Real km/L (last ${real.size} fills): " + real.joinToString(" · ") { Fmt.one(it) })
     }
 
-    private fun showFillWizard() {
-        if (ScreenKit.isDriving(lastSnapshot)) {
-            ScreenKit.showLockedToast(context)
-            return
-        }
-        val service = CopilotService.instance ?: return
-        ScreenKit.confirmDialog(
-            context,
-            title = "Did you fill to full?",
-            message = "Only full fills update the fuel correction. The fill is always recorded.",
-            confirmLabel = "Yes, filled to full"
-        ) {
-            promptFillLitres(service, wasFull = true)
-        }
+    private var fillsCache: List<Store.Fill>? = null
+
+    private fun fillWizard(b: ActionButton) {
+        Dialogs.confirm(ctx, "Fill-up", "Did you fill the tank to full?", "Yes, full", cancel = "No",
+            onCancel = { askLitres(b, full = false) }) { askLitres(b, full = true) }
     }
 
-    private fun promptFillLitres(service: CopilotService, wasFull: Boolean) {
-        ScreenKit.numericKeypad(
-            context,
-            title = "Litres added",
-            initial = null,
-            min = 0.1,
-            max = 100.0,
-            unit = "L"
-        ) { litres ->
-            promptFillPrice(service, wasFull, litres)
+    private fun askLitres(b: ActionButton, full: Boolean) {
+        Dialogs.keypad(ctx, "Litres added", null, 0.5, 60.0, "L") { litres ->
+            val s = host.snapshot()
+            Dialogs.keypad(ctx, "Price per litre (${Fmt.RUPEE})", s.price, 50.0, 250.0, Fmt.RUPEE) { price ->
+                val now = host.snapshot()
+                val oldCal = now.cfgNum("fuel_cal") ?: 1.0
+                val r = FuelLedger.compute(oldCal, litres, now.app.trip.fuelSinceFillL, now.app.trip.kmSinceFill, full, host.engine.previousFillFull)
+                host.engine.recordFill(
+                    Store.Fill(System.currentTimeMillis(), litres, price, now.app.trip.kmSinceFill, full, r.realKml, r.newCal),
+                    r.newCal, price
+                )
+                fillsCache = null
+                b.done()
+                val msg = buildString {
+                    append("Fill-up saved.")
+                    r.realKml?.let { append(" Real ${Fmt.one(it)} km/L.") }
+                    if (r.newCal != null) append(" Fuel correction updated to ${String.format(java.util.Locale.US, "%.3f", r.newCal)}.")
+                    else r.reason?.let { append(" $it.") }
+                    if (!host.engine.isLinkOpen) append(" It will be sent to the ESP32 when it connects.")
+                }
+                host.toast(msg)
+            }
         }
-    }
-
-    private fun promptFillPrice(service: CopilotService, wasFull: Boolean, litres: Double) {
-        val priceNow = snapshotPrice() ?: 105.0
-        ScreenKit.numericKeypad(
-            context,
-            title = "Price per litre (₹)",
-            initial = priceNow,
-            min = 50.0,
-            max = 200.0,
-            unit = "₹"
-        ) { price ->
-            completeFill(service, wasFull, litres, price)
-        }
-    }
-
-    private fun snapshotPrice(): Double? {
-        val config = lastSnapshot?.config ?: return lastSnapshot?.price
-        return if (config.has("price")) config.optDouble("price") else lastSnapshot?.price
-    }
-
-    private fun completeFill(service: CopilotService, wasFull: Boolean, litres: Double, price: Double) {
-        val store = service.store()
-        val oldCal = lastSnapshot?.config?.optDouble("fuel_cal", 1.0) ?: 1.0
-        val result = com.copilot.amaze.data.FuelLedger.compute(
-            oldCalibration = oldCal,
-            litresAdded = litres,
-            fuelSinceFillLitres = store.fuelSinceFillLitres,
-            kmSinceFill = store.kmSinceFill,
-            thisFillWasFull = wasFull,
-            previousFillWasFull = store.previousFillWasFull
-        )
-        val date = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
-        service.recordFill(date, litres, price, store.kmSinceFill, wasFull)
-        result.newCalibration?.let { newCal ->
-            service.sendJson(com.copilot.amaze.proto.Proto.cmdSet("fuel_cal", newCal))
-        }
-        service.sendJson(com.copilot.amaze.proto.Proto.cmdSet("price", price))
-        refreshHistory()
     }
 }
-

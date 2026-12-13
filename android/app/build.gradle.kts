@@ -3,6 +3,9 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+// Screenshot rendering (Robolectric, ~160 MB of downloads) is only built with -Pscreenshots.
+val screenshots = project.hasProperty("screenshots")
+
 android {
     namespace = "com.copilot.amaze"
     compileSdk = 34
@@ -12,9 +15,9 @@ android {
         minSdk = 26
         targetSdk = 34
         // GitHub builds number themselves from the workflow run, so each one
-        // installs over the last; local builds stay 1 / "1.0".
-        versionCode = System.getenv("COPILOT_VERSION_CODE")?.toIntOrNull() ?: 1
-        versionName = System.getenv("COPILOT_VERSION_CODE")?.let { "1.0.$it" } ?: "1.0"
+        // installs over the last; local builds stay 2 / "2.0".
+        versionCode = System.getenv("COPILOT_VERSION_CODE")?.toIntOrNull() ?: 2
+        versionName = System.getenv("COPILOT_VERSION_CODE")?.let { "2.0.$it" } ?: "2.0"
     }
 
     // Release signing comes from environment variables (the GitHub workflow fills
@@ -41,15 +44,12 @@ android {
             }
             isMinifyEnabled = true
             isShrinkResources = true
-            proguardFiles(
-                getDefaultProguardFile("proguard-android-optimize.txt"),
-                "proguard-rules.pro"
-            )
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
-        debug {
-            // ReplaySource is compiled only for debug builds.
-            sourceSets.getByName("debug").java.srcDirs("src/debug/java")
-        }
+    }
+
+    buildFeatures {
+        buildConfig = true
     }
 
     compileOptions {
@@ -60,9 +60,17 @@ android {
         jvmTarget = "17"
     }
     lint {
-        // The fast GitHub release job skips the release lint check (lintVital);
-        // local and Android Studio release builds still run it.
+        // The fast GitHub release job skips the release lint check (lintVital).
         checkReleaseBuilds = System.getenv("CI_FAST_RELEASE") == null
+    }
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+        unitTests.isReturnDefaultValues = true
+    }
+    sourceSets {
+        getByName("test") {
+            if (screenshots) java.srcDir("src/screenshotTest/java")
+        }
     }
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
@@ -70,8 +78,15 @@ android {
 }
 
 dependencies {
-    implementation("androidx.core:core:1.13.1")
     implementation("com.github.mik3y:usb-serial-for-android:3.8.1")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20231013")
+    if (screenshots) testImplementation("org.robolectric:robolectric:4.14.1")
+}
+
+// Screenshot tests render the real views with Robolectric; run with -Pscreenshots.
+tasks.withType<Test>().configureEach {
+    systemProperty("screenshots", if (screenshots) "1" else "")
+    systemProperty("screenshotDir", layout.buildDirectory.dir("screenshots").get().asFile.absolutePath)
+    maxHeapSize = "2g"
 }

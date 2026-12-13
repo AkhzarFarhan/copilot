@@ -1,263 +1,178 @@
 package com.copilot.amaze.ui.screens
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Canvas
+import android.graphics.Paint
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
-import android.view.Gravity
 import android.view.View
-import android.widget.ImageView
+import android.view.ViewGroup
 import android.widget.LinearLayout
-import android.widget.TextView
-import com.copilot.amaze.R
-import com.copilot.amaze.overlay.PillOverlay
-import com.copilot.amaze.service.CopilotService
-import com.copilot.amaze.state.Snapshot
+import com.copilot.amaze.core.LinkState
+import com.copilot.amaze.core.Snapshot
+import com.copilot.amaze.ui.Icon
+import com.copilot.amaze.ui.Icons
+import com.copilot.amaze.ui.Theme
 import com.copilot.amaze.ui.Ui
+import com.copilot.amaze.ui.widgets.ActionButton
+import com.copilot.amaze.ui.widgets.Kit
 
-/** Onboarding checklist (§9.10): each row = status + sentence + Fix button. */
-class OnboardingScreen(context: Context) : ScreenHost(context, "Set up Co-Pilot") {
-    var onDone: (() -> Unit)? = null
-    var onOpenDiag: (() -> Unit)? = null
+/**
+ * First-run checklist (plan 9.10, spec 5.9). Each row shows its live state and
+ * a Fix button that opens the exact system screen. Nothing blocks: "Done" is
+ * always available, so the app is usable on a phone without the ESP32.
+ */
+@SuppressLint("ViewConstructor")
+class OnboardingScreen(host: Host, private val onDone: () -> Unit) : Screen(host) {
+    override val title = "Set up Co-Pilot"
 
-    private val rows = mutableListOf<RowViews>()
-    private val doneButton: TextView
+    private enum class St { OK, TODO, OPTIONAL, INFO }
 
-    private data class RowViews(val icon: ImageView, val fix: TextView)
+    private class Item(val text: String, val fixLabel: String?, val state: (Snapshot) -> St, val fix: (() -> Unit)?)
 
-    private data class Check(
-        val id: String,
-        val sentence: String,
-        val required: Boolean,
-        val fixLabel: String?,
-        val isDone: (Snapshot?, CopilotService?) -> Boolean,
-        val onFix: () -> Unit
-    )
+    private val rows = ArrayList<Triple<Item, StatusIcon, ActionButton?>>()
+    private val doneBtn: ActionButton
 
     init {
-        val card = Ui.card(context).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                Ui.dimen(context, R.dimen.space_48) * 16,
-                android.view.ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { gravity = Gravity.CENTER_HORIZONTAL }
-        }
-        card.addView(Ui.text(context, "Set up Co-Pilot", 24f, R.color.ink, bold = true))
-        card.addView(
-            Ui.text(context, "A few permissions keep alerts and logging alive in the car.", 20f, R.color.ink2)
-        )
-        card.addView(ScreenKit.vSpace(context, Ui.dimen(context, R.dimen.space_16)))
-        checks().forEach { check ->
-            card.addView(checkRow(check))
-            card.addView(Ui.divider(context))
-        }
-        doneButton = Ui.button(context, "Done", primary = true).apply {
-            layoutParams = (layoutParams as LinearLayout.LayoutParams).apply {
-                topMargin = Ui.dimen(context, R.dimen.space_24)
-                width = android.view.ViewGroup.LayoutParams.MATCH_PARENT
-            }
-            setOnClickListener { onDone?.invoke() }
-        }
-        card.addView(doneButton)
-        val wrap = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            addView(card)
-        }
-        body.addView(wrap)
-    }
+        val card = Kit.card(ctx)
+        card.addView(Kit.title(ctx, "Set up Co-Pilot"))
+        card.addView(Kit.body(ctx, "Allow these once so alerts work from key-on, over Android Auto. You can come back here from Settings."), Kit.lp(topDp = 8))
 
-    private fun checks(): List<Check> = listOf(
-        Check(
-            id = "overlay",
-            sentence = "Display over other apps (floating pill)",
-            required = true,
-            fixLabel = "Fix",
-            isDone = { _, _ -> PillOverlay.canDraw(context) },
-            onFix = {
-                context.startActivity(
-                    Intent(
-                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                        Uri.parse("package:${context.packageName}")
-                    )
-                )
-            }
-        ),
-        Check(
-            id = "location",
-            sentence = "Location for GPS logging and road memory",
-            required = true,
-            fixLabel = "Fix",
-            isDone = { _, _ -> hasFineLocation() },
-            onFix = { requestLocationPermission() }
-        ),
-        Check(
-            id = "location_always",
-            sentence = "Location “Allow all the time”, so GPS keeps working with the screen off",
-            required = false,
-            fixLabel = "Fix",
-            isDone = { _, _ -> hasBackgroundLocation() },
-            onFix = { requestBackgroundLocation() }
-        ),
-        Check(
-            id = "notifications",
-            sentence = "Notifications for the running service",
-            required = false,
-            fixLabel = "Fix",
-            isDone = { _, _ ->
-                Build.VERSION.SDK_INT < 33 ||
-                    context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
-                    PackageManager.PERMISSION_GRANTED
+        val items = listOf(
+            Item("Show the floating pill over other apps", "Fix", { if (canOverlay()) St.OK else St.TODO }) {
+                open(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${ctx.packageName}")))
             },
-            onFix = { requestNotificationPermission() }
-        ),
-        Check(
-            id = "battery",
-            sentence = "Ignore battery optimisation so the service survives",
-            required = true,
-            fixLabel = "Fix",
-            isDone = { _, _ ->
-                val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
-                pm.isIgnoringBatteryOptimizations(context.packageName)
+            Item("Location, for GPS logs, speed calibration and road memory", "Fix", { if (has(Manifest.permission.ACCESS_FINE_LOCATION)) St.OK else St.TODO }) {
+                host.activity.requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION), REQ_LOCATION)
             },
-            onFix = {
-                context.startActivity(
-                    Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
-                        .setData(Uri.parse("package:${context.packageName}"))
-                )
-            }
-        ),
-        Check(
-            id = "whitelist",
-            sentence = "Head-unit app whitelist / keep alive / auto-start (Settings → Apps / Factory)",
-            required = false,
-            fixLabel = null,
-            isDone = { _, _ -> false },
-            onFix = {}
-        ),
-        Check(
-            id = "usb",
-            sentence = "When asked, tick “Use by default” for the ESP32 USB serial",
-            required = false,
-            fixLabel = null,
-            isDone = { snapshot, _ -> snapshot?.esp32Connected == true },
-            onFix = {}
-        ),
-        Check(
-            id = "speech",
-            sentence = "Speech engine present — test the voice",
-            required = false,
-            fixLabel = "Test",
-            isDone = { _, service -> service != null },
-            onFix = { CopilotService.instance?.testSpeech() }
-        ),
-        Check(
-            id = "esp32",
-            sentence = "ESP32 connected (CONFIG received)",
-            required = true,
-            fixLabel = "Diag",
-            isDone = { snapshot, _ -> snapshot?.config != null },
-            onFix = { onOpenDiag?.invoke() }
-        )
-    )
-
-
-    private fun checkRow(check: Check): LinearLayout {
-        val row = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = Ui.dimen(context, R.dimen.touch_min)
-        }
-        val icon = ImageView(context).apply {
-            setImageResource(R.drawable.ic_alert)
-            val s = Ui.dimen(context, R.dimen.space_32)
-            layoutParams = LinearLayout.LayoutParams(s, s).apply {
-                rightMargin = Ui.dimen(context, R.dimen.space_16)
-            }
-        }
-        val text = Ui.text(context, check.sentence, 20f, R.color.ink).apply {
-            layoutParams = LinearLayout.LayoutParams(0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        row.addView(icon)
-        row.addView(text)
-        var fixView: TextView? = null
-        check.fixLabel?.let { label ->
-            fixView = Ui.button(context, label, primary = false).apply {
-                layoutParams = (layoutParams as LinearLayout.LayoutParams).apply {
-                    width = Ui.dimen(context, R.dimen.space_48) * 2
+            Item("Location “Allow all the time”, so GPS works when started at key-on (optional)", "Fix", {
+                when {
+                    Build.VERSION.SDK_INT < 29 -> St.OK
+                    has(Manifest.permission.ACCESS_BACKGROUND_LOCATION) -> St.OK
+                    else -> St.OPTIONAL
                 }
-                setOnClickListener { check.onFix() }
+            }) {
+                if (!has(Manifest.permission.ACCESS_FINE_LOCATION)) {
+                    host.toast("Allow location first")
+                } else if (Build.VERSION.SDK_INT >= 29) {
+                    host.activity.requestPermissions(arrayOf(Manifest.permission.ACCESS_BACKGROUND_LOCATION), REQ_BACKGROUND)
+                }
+            },
+            Item("Notifications (shows that Co-Pilot is running)", "Fix", {
+                if (Build.VERSION.SDK_INT < 33 || has(Manifest.permission.POST_NOTIFICATIONS)) St.OK else St.TODO
+            }) {
+                if (Build.VERSION.SDK_INT >= 33) host.activity.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIFY)
+            },
+            Item("Not stopped by battery saving", "Fix", { if (ignoringBattery()) St.OK else St.TODO }) {
+                @SuppressLint("BatteryLife")
+                val i = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${ctx.packageName}"))
+                if (!open(i)) open(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            },
+            Item("Head unit: in its Settings (Apps, Factory or Auto-start), keep Co-Pilot running in the background", null, { St.INFO }, null),
+            Item("When Android asks about the ESP32, tick “Use by default” and tap OK", "Allow USB", { s ->
+                when (s.link) {
+                    LinkState.OPEN -> St.OK
+                    LinkState.PERMISSION_NEEDED -> St.TODO
+                    else -> St.INFO
+                }
+            }) { host.engine.askUsbPermission() },
+            Item("Speech engine for spoken alerts", "Test voice", { s ->
+                when (s.app.ttsReady) { true -> St.OK; false -> St.TODO; null -> St.INFO }
+            }) {
+                if (host.engine.player.ttsReady == false) host.toast("No speech engine: install Google Speech Services or RHVoice from the head unit's app store")
+                host.engine.testVoice()
+            },
+            Item("ESP32 connected and sending data", "Demo", { s -> if (s.espConnected) St.OK else St.INFO }) {
+                if (!host.engine.startDemo()) host.toast("Unplug the ESP32 to play the demo") else { onDone(); host.open(0) }
             }
-            row.addView(fixView)
-        }
-        rows += RowViews(icon, fixView ?: TextView(context))
-        return row
-    }
-
-    fun bind(snapshot: Snapshot?, service: CopilotService?) {
-        updateStatus(snapshot)
-        val list = checks()
-        rows.forEachIndexed { index, views ->
-            val check = list.getOrNull(index) ?: return@forEachIndexed
-            val done = runCatching { check.isDone(snapshot, service) }.getOrDefault(false)
-            views.icon.setImageResource(if (done) R.drawable.ic_check else R.drawable.ic_alert)
-            views.icon.setColorFilter(Ui.color(context, if (done) R.color.good else R.color.warn_text))
-            views.fix.visibility = if (done) View.GONE else View.VISIBLE
-        }
-        val requiredDone = list.filter { it.required }.all { check ->
-            runCatching { check.isDone(snapshot, service) }.getOrDefault(false)
-        }
-        doneButton.alpha = if (requiredDone) 1f else 0.4f
-        doneButton.isEnabled = requiredDone
-    }
-
-    private fun hasFineLocation(): Boolean =
-        context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-
-    private fun hasBackgroundLocation(): Boolean =
-        Build.VERSION.SDK_INT < 29 ||
-            context.checkSelfPermission(Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED
-
-    /**
-     * Foreground location first, on its own. Android 11+ ignores a request that asks for
-     * background location in the same breath and grants neither, which left "Done" disabled.
-     * Android 12+ also wants COARSE alongside FINE.
-     */
-    private fun requestLocationPermission() {
-        val activity = context as? android.app.Activity ?: return
-        activity.requestPermissions(
-            arrayOf(
-                Manifest.permission.ACCESS_FINE_LOCATION,
-                Manifest.permission.ACCESS_COARSE_LOCATION
-            ),
-            REQUEST_LOCATION
         )
+        for ((i, item) in items.withIndex()) {
+            if (i > 0) card.addView(Kit.divider(ctx))
+            val row = Kit.row(ctx).apply { minimumHeight = Ui.dp(80) }
+            val icon = StatusIcon(ctx)
+            row.addView(icon)
+            row.addView(Kit.text(ctx, item.text, 19f, Theme.p.ink, lines = 3),
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = Ui.dp(16); rightMargin = Ui.dp(12) })
+            val fix = item.fixLabel?.let { label ->
+                ActionButton(ctx, label, ActionButton.Style.SECONDARY, heightDp = 56).also { b ->
+                    b.onTap = { item.fix?.invoke(); b.done() }
+                    row.addView(b)
+                }
+            }
+            card.addView(row)
+            rows += Triple(item, icon, fix)
+        }
+        doneBtn = button("Done", ActionButton.Style.PRIMARY) { onDone() }
+        val foot = Kit.row(ctx).apply { gravity = android.view.Gravity.END }
+        foot.addView(doneBtn)
+        card.addView(foot, Kit.lp(topDp = 24))
+
+        val wrap = LinearLayout(ctx).apply { gravity = android.view.Gravity.CENTER_HORIZONTAL }
+        val dm = ctx.resources.displayMetrics
+        wrap.addView(card, LinearLayout.LayoutParams(minOf(Ui.dp(820), dm.widthPixels - Ui.dp(160)), ViewGroup.LayoutParams.WRAP_CONTENT))
+        addCard(wrap)
     }
 
-    /** "All the time" is a separate, second step (Android 11+ shows it as a settings page). */
-    private fun requestBackgroundLocation() {
-        if (Build.VERSION.SDK_INT < 29) return
-        if (!hasFineLocation()) {
-            requestLocationPermission()
-            return
+    override fun bind(s: Snapshot) {
+        super.bind(s)
+        var allRequired = true
+        for ((item, icon, fix) in rows) {
+            val st = item.state(s)
+            icon.set(st.ordinal)
+            fix?.visibility = if (st == St.OK) View.INVISIBLE else View.VISIBLE
+            if (st == St.TODO) allRequired = false
         }
-        val activity = context as? android.app.Activity ?: return
-        activity.requestPermissions(arrayOf(Manifest.permission.ACCESS_BACKGROUND_LOCATION), REQUEST_BACKGROUND_LOCATION)
+        doneBtn.label = if (allRequired) "Done" else "Finish later"
+        doneBtn.invalidate()
+    }
+
+    private fun has(p: String) = ctx.checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
+
+    private fun canOverlay() = Settings.canDrawOverlays(ctx)
+
+    private fun ignoringBattery(): Boolean {
+        val pm = ctx.getSystemService(Context.POWER_SERVICE) as PowerManager
+        return pm.isIgnoringBatteryOptimizations(ctx.packageName)
+    }
+
+    private fun open(i: Intent): Boolean = try {
+        ctx.startActivity(i)
+        true
+    } catch (_: Exception) {
+        host.toast("This head unit does not offer that setting")
+        false
+    }
+
+    /** ✓ good / ! warn / i info, drawn on Canvas. */
+    @SuppressLint("ViewConstructor")
+    private class StatusIcon(ctx: Context) : View(ctx) {
+        private var state = -1
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+        fun set(s: Int) {
+            if (s != state) { state = s; invalidate() }
+        }
+
+        override fun onMeasure(w: Int, h: Int) = setMeasuredDimension(Ui.dp(40), Ui.dp(40))
+
+        override fun onDraw(c: Canvas) {
+            val p = Theme.p
+            paint.color = when (state) { 0 -> p.goodTint; 1 -> p.warnTint; 2 -> p.surfaceSunken; else -> p.infoTint }
+            c.drawCircle(width / 2f, height / 2f, width / 2f, paint)
+            val fg = when (state) { 0 -> p.good; 1 -> p.warnText; 2 -> p.ink3; else -> p.info }
+            Icons.draw(c, if (state == 0) Icon.CHECK else if (state == 1) Icon.ALERT else Icon.INFO, width / 2f, height / 2f, Ui.dp(22f), fg)
+        }
     }
 
     companion object {
-        const val REQUEST_LOCATION = 4101
-        const val REQUEST_BACKGROUND_LOCATION = 4103
-        const val REQUEST_NOTIFICATIONS = 4102
-    }
-
-    private fun requestNotificationPermission() {
-        if (Build.VERSION.SDK_INT < 33) return
-        val activity = context as? android.app.Activity ?: return
-        activity.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQUEST_NOTIFICATIONS)
+        const val REQ_LOCATION = 4101
+        const val REQ_BACKGROUND = 4102
+        const val REQ_NOTIFY = 4103
     }
 }
-
