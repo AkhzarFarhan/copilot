@@ -69,7 +69,7 @@ A white screen at night dazzles the driver. Night palette switches **automatical
 | `crit` / `critText` / `critTint` | `#F04438` / `#F97066` / `#331716` |
 | `info` / `infoTint` | `#53B1FD` / `#0F2238` |
 
-Theme switching = swap the token set and redraw; no activity recreation, no fade.
+Theme switching = swap the token set and redraw; no activity recreation, no fade. This requires `android:configChanges="uiMode|…"` on `MainActivity` and handling the swap in `onConfigurationChanged()` (see ANDROID_APP_PLAN §3) — otherwise Android recreates the activity every time the head unit toggles night mode.
 
 ### 2.3 Typography
 
@@ -179,12 +179,12 @@ Coolant is steady at ~90 °C almost all the time, so it lives in a small tile an
 | 2 | **ROAD AHEAD** (Phase D) | road-memory look-ahead returns a point ≤ 8 s ahead | point passed, or 10 s | distance `80 m` | type 22 sp ("Speed breaker" / "Pothole"), "Slow to 15 km/h" 20 sp `ink2`, warn chip "Scrapes when loaded" if `scrape` |
 | 3 | **DESCENT** | `T.grade ≤ −2.3°` (≈ −4 %) for 5 s, or `T.brake_idx ≥ 40` | `grade > −1.2°` and `brake_idx < 30` for 10 s | grade `−5.4°` with a small down-slope glyph (filled `line` triangle) | BRAKE HEAT bar (20 dp, value right-aligned, `good` < 60 ≤ `warn` < 80 ≤ `crit`); chip: warn "Use 3rd gear" when `gear ≥ 4` or `gear = −1`, else good "Engine braking in 3rd" (actual gear) |
 | 4 | **CLIMB** | `T.grade ≥ +2.3°` for 5 s | `grade < +1.2°` for 10 s | grade `+6.1°` with an up-slope glyph | "Steepest so far +8.3°" (max of this climb) 20 sp `ink2`; chip: warn "▼ 2 · lugging" when `shift = DOWN`, else good "2nd · right gear" |
-| 5 | **IDLE** | `T.spd = 0` and `O.rpm > 400` for 10 s | `spd > 0` (immediately) | cost of this stop `₹0.9` | "this stop · 0:42 · 9 mL" 20 sp `ink2`; "₹1.30 per minute at idle" 20 sp `ink2`; "Today: 14 min idling · ₹18" 15 sp `ink3` |
-| 6 | **EFFICIENCY** (default) | otherwise | — | instant `T.kml` + `km/L` unit | "₹6.1 per km" (= `CONFIG.price ÷ kml`) 20 sp `ink2`; efficiency bar (below); "+0.6 km on zero fuel this trip" 15 sp `good` |
+| 5 | **IDLE** | `T.spd = 0` and `O.rpm > 400` for 10 s | `spd > 0` (immediately) | cost of this stop `₹0.9` | "this stop · 0:42 · 9 mL" 20 sp `ink2`; "₹1.30 per minute at idle" 20 sp `ink2`; "Today: 14 min idling · ₹18" 15 sp `ink3` (time from `T.idle_s` summed per day; ₹ from per-stop sums) |
+| 6 | **EFFICIENCY** (default) | otherwise | — | instant `T.kml` + `km/L` unit | "₹6.1 per km" (= `CONFIG.price ÷ kml`) 20 sp `ink2`; efficiency bar (below); "+0.6 km on zero fuel this trip" (`T.cut_km`) 15 sp `good` |
 
 * **Efficiency bar:** 16 dp track `line`, scale 0–30 km/L (values above 30 fill the bar), fill `good` when `kml ≥ trip average` else `ink2`; a 2.5 dp `ink` tick at the trip average (`trip_km ÷ trip_l`, shown once `trip_l ≥ 0.05`) with "trip avg 15.9" above it in 15 sp `ink3`; scale ends `0` / `30` in 15 sp `ink3`.
-* **Fuel cut** (`T.cut = true`) inside Efficiency: the hero becomes `FUEL CUT` (48 sp Bold `good`) with "0.0 L/h" below; the bar hides. The zero-fuel distance is integrated in the app: `Σ T.spd × Δt` while `cut`.
-* **Idle money** is integrated in the app from `T.lph × price × Δt` during the stop; daily totals reset at local midnight.
+* **Fuel cut** (`T.cut = true`) inside Efficiency: the hero becomes `FUEL CUT` (48 sp Bold `good`) with "0.0 L/h" below; the bar hides. The zero-fuel distance comes from the firmware: `T.cut_km` (this trip; survives ESP32 restarts) — the app does not integrate it.
+* **Idle money and time:** the cost of the current stop is integrated in the app from `T.lph × price × Δt` while stopped. Today's idle time = sum of each finished session's last `T.idle_s` + the current `T.idle_s`; today's idle cost = sum of per-stop costs. Both persist across app restarts and reset at local midnight.
 * **Footer** (all modes except COOLANT): speed (`valueM`) + `km/h` + `· 2,450 rpm` (`body`, `ink2`) on the card's bottom line.
 * **Stability rules:** a mode must hold for 8 s before a *lower-priority* mode may replace it (prevents flicker on rolling roads); a *higher-priority* mode replaces immediately. No animation on change — the label and content just switch. Missing data → that mode's hero shows `--`, never a stale value.
 * **Setting:** Focus panel **Auto** (default) / **Always efficiency**. COOLANT still takes over in both (safety).
@@ -287,7 +287,7 @@ Single card, centered, max 760 dp wide. Title "Set up Co-Pilot" + one sentence. 
 
 1. Screenshots of every screen at **1024×600**, plus Drive at **1280×720** and **1920×720**, in **Light and Dark**, and the pill over Google Maps (day and night).
 2. Drive side-by-side with `diagrams/app_ui_mockup.svg`: same structure, proportions within ±10 %, same tokens.
-3. Focus panel: Replay segments that trigger every mode (coolant ≥ 100 °C, descent, climb, idle stop, fuel cut, cruising); screenshot each and confirm the mode order, the 8 s hold rule and `--` for missing data.
+3. Focus panel: replay `sample_drive.jsonl` (ANDROID_APP_PLAN §11.2 — it contains a segment for every mode plus stale-IMU and ELM-drop stretches); screenshot each mode (coolant ≥ 100 °C, descent, climb, idle stop, fuel cut, cruising) and confirm the mode order, the 8 s hold rule and `--` for missing data.
 4. No colour or dimension literals outside the token files (grep the source for `#[0-9A-Fa-f]{6}` and `Color.rgb` outside `res/values` and `Ui.kt`).
 5. Font scale 1.3: no clipping or overlap on any screen.
 6. Every touch target ≥ 72 dp (rail 88 dp) — verify with layout bounds (`Developer options → Show layout bounds`).

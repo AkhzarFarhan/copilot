@@ -1,12 +1,16 @@
 # Android Head-Unit App — Implementation Plan
 
-**Audience:** an engineer or LLM implementing the head-unit companion app and two small firmware changes. Everything needed is in this file plus [PROTOCOL.md](PROTOCOL.md), which is the single source of truth for the serial messages. Where this file and PROTOCOL.md disagree, PROTOCOL.md wins; update this file.
+**Audience:** an engineer or LLM implementing the head-unit companion app and a few small firmware changes (Phase F). Everything needed is in this file plus [PROTOCOL.md](PROTOCOL.md), which is the single source of truth for the serial messages. Where this file and PROTOCOL.md disagree, PROTOCOL.md wins; update this file.
 
 **Repository facts the implementer must know**
 * Firmware: [`copilot/src/main.cpp`](copilot/src/main.cpp) (PlatformIO, Arduino-ESP32 core 2.0.17, `copilot/platformio.ini`). It already computes every driving feature; the app **displays, speaks, logs and remembers** — it does not re-implement detection.
 * Link: ESP32 DevKit (CP2102 / CH340 / CH9102 USB-UART) → head unit rear USB port, **921600 baud 8N1**, newline-delimited lines. Verified working with the "Serial USB Terminal" app on the target head unit.
 * Target device: aftermarket Android head unit, **2 GB RAM**, landscape (typically 1024×600 or 1280×720), runs Wireless Android Auto through a projection app (ZLink-type). Google Play Services may be missing. Treat it as a slow phone that must never lag.
 * The app does not exist yet. Create it under `android/` at the repository root.
+* **Branch:** work on your own branch (e.g. `app-impl`), never on a `claude/*` branch — another session pushes there. The user merges to `main`.
+* **Build environment:** Gradle builds, unit tests, the emulator and installs run in **Android Studio on the user's PC** (bundles JDK 17, the Android SDK, emulator and adb). If your own environment has no Android SDK, commit sources and state "build unverified" in the commit message; the user builds.
+* **Signing:** debug-signed until the end of Phase A3; then create a local release keystore for the §0 performance measurements. The keystore and its passwords never enter git (`.gitignore` it; passwords in `~/.gradle/gradle.properties`).
+* **Step 0 is already done:** this file and [ANDROID_UI_SPEC.md](ANDROID_UI_SPEC.md) already include the review corrections (CONFIG/LIFETIME split, spinlock rule, `org.json` test dependency, conditional `imu_out`, `cut_km`/`idle_s`, `configChanges`, sample-drive coverage). Start at Phase F.
 
 ---
 
@@ -51,7 +55,7 @@
 
 | Phase | Content | Done when |
 | :--- | :--- | :--- |
-| **F** | Firmware: `imu_out` setting + `status` re-emits cached boot lines | §2 acceptance passes, `pio run` succeeds |
+| **F** | Firmware: `imu_out` setting + CONFIG/LIFETIME split + `status` re-emits cached boot lines + `cut_km`/`idle_s` in `T` | §2 acceptance passes, `pio run` succeeds |
 | **A1** | Project skeleton, USB link, line splitter, parser, state, foreground service, auto-start | Lines parsed live on the head unit, auto-starts at key-on |
 | **A2** | Alert engine (chimes + TTS + focus), heartbeat, logger, GPS rows | Alerts audible with ducking; logs written; buzzer silent while app alive |
 | **A3** | Drive screen, floating pill, onboarding, command buttons | Usable daily in the car |
@@ -71,20 +75,35 @@ Each phase ends with a commit, the acceptance checks listed in its section, and 
 * Append `int imuOut = 1;` as the **last** field of `struct Config` in `copilot/src/main.cpp`. Appending at the end is required: `loadConfig()` migrates shorter saved blobs and keeps defaults for new trailing fields. In the range checks of `loadConfig()`, force `imuOut` to `1` if it is not `0` or `1`.
 * In `pollImu()`, keep reading the FIFO and calling `onImu()` for every sample (detectors must keep running). Only skip the `snprintf` + `emitLine(line)` for the `I` line when `cfg.imuOut == 0`.
 * `handleCommand` → `set`: add key `imu_out` (`cfg.imuOut = (int)v != 0`).
-* `emitConfig()`: add `d["imu_out"] = cfg.imuOut;`. Afterwards verify the CONFIG line is still < 767 bytes (it is ~680): temporarily print `measureJson(d)` once, or check with the serial monitor; if it exceeds, move `imu_out` to `DIAG` instead.
+* `emitConfig()`: add `d["imu_out"] = cfg.imuOut;` — **together with the CONFIG split below, which is mandatory.**
 * PROTOCOL.md: add `imu_out` to the `set` keys table (default 1, "0 stops `I` lines; detectors still run"), to the CONFIG field list, and a sentence in §2.1 that `I` lines are absent while `imu_out` = 0.
+
+**CONFIG split (fixes a latent overflow that exists today).** CONFIG measures ≈ 682 characters on a fresh install but ≈ 805 after gear calibration, a learned fan peak, a saved `elm_mac`, mount calibration and months of counters: ArduinoJson prints floats with ~7 significant digits, and `phi_deg` is computed in double (`cfg.phiMountRad * 180 / PI`) so it prints 9 decimals. Above 767 characters `emitJson()` silently drops the whole line (only `drop` in DIAG increments), and the app depends on CONFIG for every setting.
+* Move `eng_h`, `idle_h`, `cold_starts`, `short_trips`, `total_km`, `clutch_kj_life` out of CONFIG into a new line `{"k":"D","type":"LIFETIME","t":…, …}`, emitted by a new `emitLifetime()` called right after every `emitConfig()` call (boot, `status`, every `set`, calibration stops).
+* Emit `phi_deg` as `(float)(cfg.phiMountRad * 180 / PI)` so it prints ~7 significant digits.
+* Worst case after the split, including `imu_out`, is ≈ 696 characters; LIFETIME ≈ 157.
+* Make oversize visible: in `emitJson()`, when the serialized line does not fit, emit a short `{"k":"D","type":"OVERSIZE","what":"<type, else k>","len":<measureJson(d)>}` (and still count the drop).
+* PROTOCOL.md: CONFIG field list without the six moved fields; new `LIFETIME` row in §2.5; `OVERSIZE` row in §2.5.
 
 ### F2. `status` re-emits the one-time lines
 **Why:** the ESP32 boots in < 1 s at key-on; the head unit and app attach 5–30 s later and miss `BOOT`, `DISCOVERY`, `DTC` and `DS18B20`.
 
-* Keep three static buffers `char lastBoot[768], lastDiscovery[768], lastDtc[768]` (+ a `portMUX_TYPE` for the two written from the OBD task). Fill them where those lines are serialized: `BOOT` in `setup()`, `DISCOVERY` at the end of the full-discovery branch of `elmInit()`, `DTC` in `runEngineDoctor()`. Easiest: a helper `void emitJsonCached(JsonDocument& d, char* cache)` that serializes once into the cache (under the mux) and then calls `emitLine(cache)`.
-* On `{"cmd":"status"}` emit, in order: the cached `BOOT` (if set), `CONFIG` (as today), cached `DISCOVERY` (if set), cached `DTC` (if set), then `dsList()`. Re-emitted cached lines get `"again":true` inserted right after the opening brace (string splice: `{` + `"again":true,` + rest) so the app can tell a replay from a real event.
+* Keep three static buffers `char lastBoot[768], lastDiscovery[768], lastDtc[768]` plus one `portMUX_TYPE cacheMux` (BOOT is written on core 1, DISCOVERY and DTC on core 0). Fill them where those lines are serialized: `BOOT` in `setup()`, `DISCOVERY` at the end of the full-discovery branch of `elmInit()`, `DTC` in `runEngineDoctor()`.
+* Helper `void emitJsonCached(JsonDocument& d, char* cache)`: **serialize into a local buffer outside the critical section** (exactly as `emitJson()` does), then `memcpy` the result (including the NUL) into the cache **inside** `portENTER_CRITICAL(&cacheMux)` / `portEXIT_CRITICAL`, then `emitLine()` the local buffer. Never serialize, allocate or call `emitLine()` while holding the spinlock (it disables interrupts on that core).
+* On `{"cmd":"status"}` emit, in order: cached `BOOT` → `CONFIG` → `LIFETIME` → cached `DISCOVERY` → cached `DTC` → `dsList()` (each cached line only if set). For each cached line: copy it out under the mux into a local scratch buffer sized `768 + 16`, then (outside the mux) build `{"again":true,` + the line without its first `{`, and `emitLine()` it. Never modify the cache itself, and never truncate the JSON (if it would not fit, emit the line without the flag).
 * PROTOCOL.md §4: document the new `status` behaviour and the `again` flag (applies to `BOOT`, `DISCOVERY`, `DTC`).
+
+### F3. `cut_km` and `idle_s` in `T`
+**Why:** the Drive screen shows "km on zero fuel this trip" and today's idle time. The firmware already tracks both (`trip.cutKm`, `trip.idleS`), and they survive ESP32 restarts with the rest of the trip (RTC restore). Summing them in the app instead would reset whenever the app restarts and drift from the firmware's own trip.
+* In `emitTelemetry()`: `d["cut_km"] = roundf(trip.cutKm * 100) / 100;` and `d["idle_s"] = (uint32_t)trip.idleS;`.
+* PROTOCOL.md §2.3: two rows — `cut_km` (km, distance this trip with decel fuel cut active) and `idle_s` (s, engine running at 0 km/h this trip).
 
 ### F acceptance
 1. `pio run` succeeds (or the scratchpad toolchain compile+link used in this repo).
 2. Serial monitor: `{"cmd":"set","key":"imu_out","val":0}` → `I` lines stop, `T`/`DIAG` continue, `CONFIG` shows `"imu_out":0`; `val:1` restores them. Setting survives a reboot.
-3. `{"cmd":"status"}` 60 s after boot → `BOOT` (with `again`), `CONFIG`, `DISCOVERY`/`DTC` (if the ELM327 connected) and `DS18B20` lines.
+3. `{"cmd":"status"}` 60 s after boot → in this order: `BOOT` (with `again`), `CONFIG`, `LIFETIME`, `DISCOVERY` and `DTC` (with `again`, if the ELM327 connected), `DS18B20`. Repeating `status` gives identical lines (caches untouched).
+4. **Worst-case CONFIG:** set `elm_mac` to `AA:BB:CC:DD:EE:FF`, `speed_cal` 1.031234, `fuel_cal` 1.021346, run `cal_gear_start` → `cal_gear_stop` and `cal_mount_start` → `cal_mount_stop` (bench values are fine) → `status` returns both CONFIG and LIFETIME, no `OVERSIZE` line, DIAG `drop` unchanged.
+5. `T` lines contain `cut_km` and `idle_s`; after `{"cmd":"reboot"}` they continue from their previous values (trip restored).
 
 ---
 
@@ -98,7 +117,7 @@ Each phase ends with a commit, the acceptance checks listed in its section, and 
 | Tooling | AGP 8.5.x, Gradle 8.7, Kotlin 1.9.24 (any mutually compatible stable set is fine) |
 | SDK | `minSdk 26` (Android 8.0, needed for `TYPE_APPLICATION_OVERLAY`), `compileSdk 34`, `targetSdk 34` |
 | Dependency | `com.github.mik3y:usb-serial-for-android:3.8.0` (or latest 3.x) via JitPack (`maven("https://jitpack.io")` in `settings.gradle.kts`) |
-| Unit tests | JUnit4 only (`testImplementation("junit:junit:4.13.2")`) |
+| Unit tests | JUnit4 (`testImplementation("junit:junit:4.13.2")`) **plus** `testImplementation("org.json:json:20231013")` — on the JVM, Android's `org.json` is only a stub ("Method … not mocked"), so parser tests fail without the real implementation |
 | Build types | `debug` (adds Replay source, §11.2), `release` (R8, shrinkResources, signed with a local keystore documented in `android/README.md`) |
 
 **`android/README.md`** must explain: open `android/` in Android Studio, build, install via `adb install` or copy the APK to a USB stick and install with the head unit's file manager; how to enable Developer options and USB/Wi-Fi ADB on the head unit.
@@ -121,6 +140,10 @@ android.permission.CHANGE_NETWORK_STATE         (normal, auto-granted; satisfies
 ```
 If `startForeground` still throws `SecurityException` at boot, start without the `connectedDevice` type and promote the service when the USB device is opened.
 `<uses-feature android:name="android.hardware.usb.host" android:required="false"/>`
+
+**No activity recreation on night mode.** `MainActivity` must declare
+`android:configChanges="uiMode|orientation|screenSize|screenLayout|keyboardHidden|density"`
+and swap the colour tokens in `onConfigurationChanged()` (then invalidate the visible views). Many head units toggle system night mode with the headlights; without this, Android destroys and recreates the activity on every switch (visible flash and reload), which ANDROID_UI_SPEC §2.2 forbids.
 
 **USB device filter** `res/xml/device_filter.xml` (decimal IDs):
 ```xml
@@ -196,7 +219,7 @@ Screens are plain `View` subclasses (or inflated layouts) swapped inside one `Fr
   * `O` → update OBD fields present in the line, stamp each with `now`.
   * `T` → **treat as a complete snapshot of the T-fields**: every T-field absent from the line becomes `null` (PROTOCOL: absent = unknown/stale).
   * `E` → build `AlertEvent(id, prio, msg, chime, audio, extras: JSONObject)` → `AlertEngine` (unless `audio == false`) and to the in-memory alert history; route data events (§7.4).
-  * `D` → by `type`: `BOOT`, `CONFIG`, `DISCOVERY`, `DS18B20`, `DIAG`; a `D` line with `elm` → ELM status. `again:true` copies only refresh state (never count as a new boot).
+  * `D` → by `type`: `BOOT`, `CONFIG`, `LIFETIME`, `DISCOVERY`, `DS18B20`, `DIAG`, `OVERSIZE` (count it and show it on Diag — it means the firmware dropped a line); a `D` line with `elm` → ELM status. `again:true` copies only refresh state (never count as a new boot).
   * `S` → `DTC`, `FREEZE_FRAME`, `MISFIRE`, `TRIM`, `DYNO` → store latest of each (+ bounded history where noted).
   * `C` → keep the latest only (diagnostics).
   * Unknown `k`/fields/events → ignore without crashing (forward compatibility). Wrap each line in try/catch; count parse errors.
@@ -209,14 +232,14 @@ Field sources and maximum age (older → shown as `--`):
 
 | Displayed value | Source | Max age |
 | :--- | :--- | :--- |
-| Gear, shift advice, corrected speed, grade, km/L, L/h, fuel cut, brake heat, trip km/L/₹, clutch kJ, temperatures, `vbat`, handbrake | latest `T` | 3 s (T is 5 Hz) |
+| Gear, shift advice, corrected speed, grade, km/L, L/h, fuel cut, brake heat, trip km/L/₹, clutch kJ, zero-fuel km (`cut_km`), idle time this trip (`idle_s`), temperatures, `vbat`, handbrake | latest `T` | 3 s (T is 5 Hz) |
 | RPM, throttle, load | `O.rpm`, `O.thr`, `O.lod` | 2 s |
 | Coolant | `O.ect` | 5 s |
 | Battery voltage | `T.vbat` if present, else `O.v` | 5 s |
 | Intake air, trims, baro | `O` | 15 s |
 | Everything OBD | — | cleared immediately on `D.elm == "lost"` or `T.bt == false` |
 
-Keep for the Health/Diag screens: latest `CONFIG` (raw `JSONObject` + typed fields used by Settings), `DISCOVERY`, `DTC`, `FREEZE_FRAME`, `MISFIRE`, last 20 `TRIM`, last 10 `DYNO`, latest `DIAG`, latest `DS18B20` probes, last 20 `CRANK` events, last 50 alerts.
+Keep for the Health/Diag screens: latest `CONFIG` (raw `JSONObject` + typed fields used by Settings), latest `LIFETIME` (the only source of lifetime counters), `DISCOVERY`, `DTC`, `FREEZE_FRAME`, `MISFIRE`, last 20 `TRIM`, last 10 `DYNO`, latest `DIAG`, latest `DS18B20` probes, last 20 `CRANK` events, last 50 alerts.
 
 ---
 
@@ -286,7 +309,7 @@ Keep for the Health/Diag screens: latest `CONFIG` (raw `JSONObject` + typed fiel
 * Directory: `getExternalFilesDir("logs")` (no storage permission needed). One file per ESP32 session: `yyyyMMdd_HHmmss.jsonl`, created on the first line after connect, closed 30 s after disconnect.
 * Threading: the read thread copies each complete line (plus `\n`) into the current **pooled 16 KB chunk**; full chunks go to a bounded `ArrayBlockingQueue` (capacity 32 = 512 KB) consumed by a `log-write` thread that writes through a 64 KB `BufferedOutputStream` and flushes every 2 s. If the queue is full, drop the chunk and count it (never block the read thread). Chunks are recycled through a small pool.
 * GPS rows and app-side markers are inserted by the **read thread** at line boundaries: other threads put pre-built lines into a `ConcurrentLinkedQueue<ByteArray>` that the read thread drains between lines.
-* Setting **"Log drives"**: Off / Events only / **Full (with motion data)**. When the setting changes or the link opens, the app sends `set imu_out` = 1 only for Full, else 0. "Events only" writes every JSON line but no `I` lines.
+* Setting **"Log drives"**: Off / Events only / **Full (with motion data)**. Wanted `imu_out` = 1 only for Full, else 0. When the setting changes or a `CONFIG` line arrives, send `set imu_out` **only if CONFIG's `imu_out` differs from the wanted value** — every `set` rewrites the ESP32's flash, so never send it unconditionally at each connect. "Events only" writes every JSON line but no `I` lines.
 * Storage cap (setting, default 1 GB): after closing a file, delete oldest files until under the cap. Settings shows total size and a "Delete all logs" button (confirm).
 * Full logging is ~30 MB/hour; Events only ~1–2 MB/hour.
 
@@ -327,7 +350,7 @@ Single activity, landscape only. **Left navigation rail** (88 dp wide, icon + sh
 * **Tiles:** COOLANT (compact, with state word and mini band — always visible because the Amaze has no gauge), TRIP AVG km/L, GRADE, BATTERY.
 * **Bottom strip:** trip `₹ · km · time`, brake-heat bar (only when `brake_idx ≥ 20` outside DESCENT), OLED page button (`oled_page` 0→1→2).
 * **Alert banner** and **empty states:** spec §5.1–§5.2.
-* App-side integrations needed for this screen: zero-fuel km (`Σ T.spd·Δt` while `cut`), idle cost per stop and per day (`Σ T.lph·price·Δt` while stopped), steepest grade of the current climb.
+* Data for this screen: zero-fuel km = `T.cut_km` (firmware, survives restarts — no app sum). App-side only: idle cost of the current stop (`Σ T.lph·price·Δt` while stopped); today's idle time = sum of each finished session's last `T.idle_s` + the current session's `T.idle_s` (persisted, reset at local midnight) and today's idle cost likewise from per-stop sums; steepest grade of the current climb.
 
 ### 9.4 Floating pill (overlay over Android Auto)
 * `OverlayController` adds one `PillView` with `TYPE_APPLICATION_OVERLAY`, flags `FLAG_NOT_FOCUSABLE | FLAG_NOT_TOUCH_MODAL | FLAG_LAYOUT_NO_LIMITS`, `WRAP_CONTENT`, translucent format.
@@ -346,7 +369,7 @@ Sections as large cards, scrollable only when parked (while moving show the summ
 * **Fuel trims:** latest idle and cruise values with a sparkline of the last 20 `TRIM` lines; band ±5 % green, ±5–10 % amber, beyond red.
 * **Battery:** charging voltage now; last crank `vmin` with history sparkline (if INA226 fitted); last `CHARGING_*` alert.
 * **Temperatures & AC:** vent, cabin, outside; AC status from `vent_c` vs `cabin_c` (cooling / weak / off).
-* **Lifetime counters** (from CONFIG): engine hours, idle hours (and idle %), total km, cold starts, short trips, clutch heat lifetime.
+* **Lifetime counters** (from `LIFETIME`): engine hours, idle hours (and idle %), total km, cold starts, short trips, clutch heat lifetime.
 * **Recent alerts:** last 50 with time and priority colour.
 
 ### 9.7 Tools screen (B)
@@ -416,12 +439,21 @@ Button on Health → writes `report_yyyyMMdd.txt` (plain text) to the logs folde
 
 ### 11.1 Unit tests (JVM)
 * `LineSplitterTest`: split across chunk boundaries, `\r\n`, oversize lines, `I` fast path untouched.
-* `ParserTest`: one example of every line type copied from PROTOCOL.md; T-snapshot semantics (absent field → null); `again:true`; unknown kinds/events ignored; malformed JSON counted, no crash.
+* `ParserTest`: one example of every line type copied from PROTOCOL.md (including `LIFETIME`, `OVERSIZE`, and `T` with `cut_km`/`idle_s`); T-snapshot semantics (absent field → null); `again:true`; unknown kinds/events ignored; malformed JSON counted, no crash.
 * `ClockAlignTest`: minimum-offset logic and reset on BOOT.
 * `FillUpTest`, `RoadMemoryTest` (cluster, pass counting, look-ahead geometry) in their phases.
 
 ### 11.2 Replay source (debug builds)
-`ReplaySource` reads a `.jsonl` log (picked via `ACTION_OPEN_DOCUMENT`) and feeds lines into the same pipeline at real time or ×4, honouring the `t` gaps; GPS rows (`k:"G"`) are injected into `GpsSource`. This allows UI and alert work on the Android emulator and reproduces road issues at the desk. Ship a small synthetic sample `app/src/debug/assets/sample_drive.jsonl` (≈ 3 min: boot, discovery, T at 5 Hz with a cruise and a stop, a few events of each priority, a ROAD event with matching G rows).
+`ReplaySource` reads a `.jsonl` log (picked via `ACTION_OPEN_DOCUMENT`) and feeds lines into the same pipeline at real time or ×4, honouring the `t` gaps; GPS rows (`k:"G"`) are injected into `GpsSource`. This allows UI and alert work on the Android emulator and reproduces road issues at the desk. Ship a synthetic sample `app/src/debug/assets/sample_drive.jsonl` (≈ 5 min, `T` at 5 Hz, matching `O` and `G` rows) that exercises **every Focus panel mode and every stale path** (ANDROID_UI_SPEC §5.1 and §9):
+  1. Boot → `CONFIG`, `LIFETIME`, `DISCOVERY`, `DTC` with one pending code (→ `DTC_PENDING`).
+  2. Cruising 40–60 km/h with varying `kml` around the trip average (EFFICIENCY), including a 20 s stretch with `cut:true` and rising `cut_km` (FUEL CUT state).
+  3. Climb: `grade` +3…+7° for 30 s with a `shift:"DOWN"` stretch and a `LUG_DOWNSHIFT` event (CLIMB).
+  4. Descent: `grade` −3…−6° for 60 s with `brake_idx` rising past 60 (`BRAKE_HOT_60`) and `gear` 5 (DESCENT, "Use 3rd gear").
+  5. Idle stop ≥ 20 s: `spd` 0, `O.rpm` ~780, `lph` ~0.8, `idle_s` rising (IDLE).
+  6. Coolant: `O.ect` climbing 96 → 104 while stopped with a `FAN_NOT_RUNNING` event (COOLANT, P1 banner + pill).
+  7. Stale IMU: 10 s of `T` without `grade`/`fx` (`--` everywhere they appear).
+  8. ELM327 drop: `{"k":"D","elm":"lost"}`, 10 s with no `T`, then `connected` and `T` again (empty state, then recovery).
+  9. One `ROAD` event (`BREAKER`) with `G` rows before and after `t_hit`.
 
 ### 11.3 On-device checks (each phase)
 1. Install, run onboarding, plug the ESP32: service starts without opening the app; Diag shows lines/s; **no new `BOOT` from the ESP32 when the app connects**.
@@ -435,17 +467,17 @@ Button on Health → writes `report_yyyyMMdd.txt` (plain text) to the logs folde
 
 ## 12. Implementation order checklist (for the executing model)
 
-1. **F1, F2** firmware + PROTOCOL.md updates → compile → commit.
+1. **F1, F2, F3** firmware + PROTOCOL.md updates → compile → commit. (Step 0 — the doc corrections — is already in this file.)
 2. Project skeleton, manifest, device filter, `android/README.md` → builds empty app → commit.
 3. `LineSplitter` + tests, `Parser` + `CarState` + tests → commit.
-4. `UsbLink` + `CopilotService` + auto-start paths + a temporary debug screen listing line counts → verify on device → commit.
-5. `ChimeSynth` + `AlertEngine` + heartbeat → verify ducking and buzzer handover → commit.
-6. `SessionLogger` + `GpsSource` + clock alignment → verify files → commit.
-7. Drive screen + status cluster + alert banner → commit.
-8. Pill overlay → verify over Android Auto → commit.
-9. Onboarding → commit. **(End of A: daily-usable.)**
-10. Trip, Health, Tools, Settings, Diag screens with command feedback → commit.
-11. Replay source + sample log (can be moved earlier if no car access).
+4. **Replay source + `sample_drive.jsonl`** (§11.2) → verify on the emulator → commit. Lets all UI and alert work proceed without the car.
+5. `UsbLink` + `CopilotService` + auto-start paths + a temporary debug screen listing line counts → verify on device → commit.
+6. `ChimeSynth` + `AlertEngine` + heartbeat → verify ducking and buzzer handover → commit.
+7. `SessionLogger` + `GpsSource` + clock alignment → verify files → commit.
+8. Drive screen (gear card, Focus panel, tiles, bottom strip) + status cluster + alert banner, per ANDROID_UI_SPEC §5.1 → verify every mode with the sample replay → commit.
+9. Pill overlay → verify over Android Auto → commit.
+10. Onboarding → commit. **(End of A: daily-usable.)** Create the local release keystore now and record the §0 performance numbers.
+11. Trip, Health, Tools, Settings, Diag screens with command feedback → commit.
 12. Phase C features, then Phase D.
 
 After each step: run unit tests, build release, check APK size, and update the status table below.
