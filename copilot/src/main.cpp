@@ -141,6 +141,7 @@ struct Config
   float acCabinMin = 27;        // ... while the cabin is above this (°C)
   float brakeK1 = 1.9e-4f;      // brake heat model: °C per joule into the brakes
   float brakeK2 = 0.004f;       // brake heat model: cooling rate (1/s)
+  int imuOut = 1;               // 1 = stream raw IMU lines (app turns off when not logging)
 };
 Config cfg;
 Preferences prefs;
@@ -178,6 +179,7 @@ void loadConfig()
     if (cfg.acCabinMin <= 0) cfg.acCabinMin = 27;
     if (cfg.brakeK1 <= 0) cfg.brakeK1 = 1.9e-4f;
     if (cfg.brakeK2 < 0) cfg.brakeK2 = 0.004f;
+    if (cfg.imuOut != 0 && cfg.imuOut != 1) cfg.imuOut = 1;
     if (cfg.elmName[0] == 0) strcpy(cfg.elmName, "OBDII");
     if (shortBlob)
     {
@@ -233,7 +235,54 @@ void emitJson(JsonDocument& d)
   char buf[OUT_LINE_MAX];
   size_t n = serializeJson(d, buf, sizeof(buf));
   if (n > 0 && n < sizeof(buf)) emitLine(buf);
-  else noteDropped();
+  else
+  {
+    noteDropped();
+    JsonDocument o;   // make the loss visible instead of silent (the CONFIG split should prevent this firing)
+    o["k"] = "D"; o["type"] = "OVERSIZE";
+    const char* what = d["type"] | d["k"] | "unknown";
+    o["what"] = what;
+    o["len"] = (int)measureJson(d);
+    char ob[128];
+    size_t m = serializeJson(o, ob, sizeof(ob));
+    if (m > 0 && m < sizeof(ob)) emitLine(ob);
+  }
+}
+
+// One-time lines replayed on {"cmd":"status"} (the app attaches long after boot).
+// Serialized into a local buffer first; the cache copy happens under the mux,
+// never serialize or emit inside the critical section.
+char lastBoot[OUT_LINE_MAX] = "", lastDiscovery[OUT_LINE_MAX] = "", lastDtc[OUT_LINE_MAX] = "";
+portMUX_TYPE cacheMux = portMUX_INITIALIZER_UNLOCKED;
+
+void emitJsonCached(JsonDocument& d, char* cache)
+{
+  char buf[OUT_LINE_MAX];
+  size_t n = serializeJson(d, buf, sizeof(buf));
+  if (n == 0 || n >= sizeof(buf)) { emitJson(d); return; }   // oversize path stays in emitJson (counts + OVERSIZE)
+  portENTER_CRITICAL(&cacheMux);
+  memcpy(cache, buf, n + 1);
+  portEXIT_CRITICAL(&cacheMux);
+  emitLine(buf);
+}
+
+void emitCachedAgain(char* cache)
+{
+  char buf[OUT_LINE_MAX];
+  portENTER_CRITICAL(&cacheMux);
+  if (cache[0] == 0) { portEXIT_CRITICAL(&cacheMux); return; }
+  memcpy(buf, cache, strlen(cache) + 1);
+  portEXIT_CRITICAL(&cacheMux);
+  char out[OUT_LINE_MAX + 16];
+  const char* flag = "{\"again\":true,";
+  size_t fl = strlen(flag);
+  if (fl + strlen(buf) - 1 < OUT_LINE_MAX)
+  {
+    memcpy(out, flag, fl);
+    strcpy(out + fl, buf + 1);   // drop the original '{'
+    emitLine(out);
+  }
+  else emitLine(buf);            // would not fit: emit without the flag, never truncate JSON
 }
 
 // Event cooldowns (ESP-side; the app has its own debounce too)
@@ -739,7 +788,7 @@ void runEngineDoctor(bool announce, bool full)
   int ns = readDtcs("03", d["stored"].to<JsonArray>());
   int np = readDtcs("07", d["pending"].to<JsonArray>());
   d["ok"] = (ns >= 0 && np >= 0);
-  emitJson(d);
+  emitJsonCached(d, lastDtc);
   portENTER_CRITICAL(&obdMux);
   obd.dtcStored = max(ns, 0);
   obd.dtcPending = max(np, 0);
@@ -887,7 +936,7 @@ bool elmInit()
   parseMode01(elmJoin(r), v, p, 8) >= 4;
   d["ms_plain5"] = tPlain; d["ms_suffix5"] = tSfx;
   d["suffix"] = useCountSuffix; d["multi"] = useMulti;
-  emitJson(d);
+  emitJsonCached(d, lastDiscovery);
   discoveryDone = true;
   return true;
 }
@@ -1223,9 +1272,12 @@ void pollImu()
       int16_t r[6];
       for (int j = 0; j < 6; j++) r[j] = (int16_t)((buf[k * 12 + j * 2] << 8) | buf[k * 12 + j * 2 + 1]);
       tLast += 5;
-      char line[64];
-      snprintf(line, sizeof(line), "I,%lu,%d,%d,%d,%d,%d,%d", (unsigned long)tLast, r[0], r[1], r[2], r[3], r[4], r[5]);
-      emitLine(line);
+      if (cfg.imuOut != 0)
+      {
+        char line[64];
+        snprintf(line, sizeof(line), "I,%lu,%d,%d,%d,%d,%d,%d", (unsigned long)tLast, r[0], r[1], r[2], r[3], r[4], r[5]);
+        emitLine(line);
+      }
       float a[3] = {r[0] / 8192.0f, r[1] / 8192.0f, r[2] / 8192.0f};
       float g[3] = {r[3] / 65.5f, r[4] / 65.5f, r[5] / 65.5f};
       Imu s;
@@ -2299,6 +2351,8 @@ void emitTelemetry(const ObdState& o)
   d["trip_km"] = roundf(trip.km * 100) / 100;
   d["trip_l"] = roundf(trip.fuelL * 1000) / 1000;
   d["trip_rs"] = roundf(trip.fuelL * cfg.fuelPrice);
+  d["cut_km"] = roundf(trip.cutKm * 100) / 100;
+  d["idle_s"] = (uint32_t)trip.idleS;
   d["clutch_kj"] = roundf(tripClutchKJ);
   if (!isnan(ventC)) d["vent_c"] = roundf(ventC * 10) / 10;
   if (!isnan(outsideC)) d["amb_c"] = roundf(outsideC * 10) / 10;
@@ -2560,7 +2614,7 @@ void emitConfig()
   JsonDocument d;
   d["k"] = "D"; d["type"] = "CONFIG"; d["t"] = millis();
   d["mass"] = cfg.massKg; d["ve"] = cfg.ve; d["fuel_cal"] = cfg.fuelCal; d["price"] = cfg.fuelPrice;
-  d["latency_ms"] = cfg.obdLatencyMs; d["phi_deg"] = cfg.phiMountRad * 180 / PI;
+  d["latency_ms"] = cfg.obdLatencyMs; d["phi_deg"] = (float)(cfg.phiMountRad * 180 / PI);
   d["axis"][0] = cfg.axisFwd; d["axis"][1] = cfg.axisLeft; d["axis"][2] = cfg.axisUp;
   d["acc_lsb_g"] = 8192; d["gyro_lsb_dps"] = 65.5;
   for (int i = 0; i < 5; i++)
@@ -2579,10 +2633,26 @@ void emitConfig()
   th["ac_delta"] = cfg.acDelta; th["ac_vent_max"] = cfg.acVentMax; th["ac_cabin_min"] = cfg.acCabinMin;
   th["brake_k1"] = cfg.brakeK1; th["brake_k2"] = cfg.brakeK2; d["elm_mac"] = cfg.elmMac; d["elm_name"] = cfg.elmName;
   d["ina"] = inaOk; d["ds"] = dsCount; d["mpu"] = mpuOk; d["oled"] = oledOk;
+  d["imu_out"] = cfg.imuOut;
+  emitJson(d);
+}
+
+// Lifetime counters moved out of CONFIG (worst-case CONFIG overflowed 767 chars).
+// Emitted right after CONFIG, same triggers.
+void emitLifetime()
+{
+  JsonDocument d;
+  d["k"] = "D"; d["type"] = "LIFETIME"; d["t"] = millis();
   d["eng_h"] = ctr.engineSec / 3600.0f; d["idle_h"] = ctr.idleSec / 3600.0f;
   d["cold_starts"] = ctr.coldStarts; d["short_trips"] = ctr.shortTrips;
   d["total_km"] = ctr.totalKm; d["clutch_kj_life"] = ctr.clutchKJ;
   emitJson(d);
+}
+
+void emitConfigLifetime()
+{
+  emitConfig();
+  emitLifetime();
 }
 
 void handleCommand(const char* line)
@@ -2591,7 +2661,14 @@ void handleCommand(const char* line)
   if (deserializeJson(d, line)) return;
   const char* cmd = d["cmd"] | "";
   if (!strcmp(cmd, "heartbeat")) lastHeartbeat = millis();
-  else if (!strcmp(cmd, "status")) emitConfig();
+  else if (!strcmp(cmd, "status"))
+  {
+    emitCachedAgain(lastBoot);
+    emitConfigLifetime();
+    emitCachedAgain(lastDiscovery);
+    emitCachedAgain(lastDtc);
+    dsList();
+  }
   else if (!strcmp(cmd, "read_dtc")) reqReadDtc = true;
   else if (!strcmp(cmd, "clear_dtc") && (d["confirm"] | false)) reqClearDtc = true;
   else if (!strcmp(cmd, "cal_mount_start"))
@@ -2608,7 +2685,7 @@ void handleCommand(const char* line)
       saveConfig();
     }
 
-    emitConfig();
+    emitConfigLifetime();
   }
   else if (!strcmp(cmd, "cal_gear_start"))
   {
@@ -2627,7 +2704,7 @@ void handleCommand(const char* line)
     }
 
     saveConfig();
-    emitConfig();
+    emitConfigLifetime();
   }
   else if (!strcmp(cmd, "ds_list")) dsList();
   else if (!strcmp(cmd, "ds_role"))
@@ -2684,6 +2761,7 @@ void handleCommand(const char* line)
   else if (!strcmp(k, "speed_cal")) cfg.speedCal = constrain(v, 0.8f, 1.2f);
   else if (!strcmp(k, "buzzer")) cfg.buzzerEnabled = (int)v;
   else if (!strcmp(k, "ill_dim")) cfg.illEnabled = (int)v;
+  else if (!strcmp(k, "imu_out")) cfg.imuOut = (int)v != 0;
   else if (!strcmp(k, "road_thr")) cfg.roadThrBase = v;
   else if (!strcmp(k, "road_thr_kmh")) cfg.roadThrPerKmh = v;
   else if (!strcmp(k, "scrape_thr")) cfg.scrapeThr = v;
@@ -2696,7 +2774,7 @@ void handleCommand(const char* line)
   else if (!strcmp(k, "brake_k2")) cfg.brakeK2 = v;
   else return;
     saveConfig();
-    emitConfig();
+    emitConfigLifetime();
   }
 }
 
@@ -2769,8 +2847,8 @@ void setup()
   d["fw"] = "copilot-1.0"; d["boots"] = ctr.boots;
   d["rst"] = (int)bootReset; d["rst_name"] = resetName(bootReset);
   d["trip_restored"] = tripRestored;
-  emitJson(d);
-  emitConfig();
+  emitJsonCached(d, lastBoot);
+  emitConfigLifetime();
   if (dsCount) dsList();
   buzzStart(&BUZZ_BOOT);                     // 60 ms chirp at boot = buzzer wired correctly
 

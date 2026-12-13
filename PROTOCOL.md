@@ -48,7 +48,7 @@ I,10452,172,-66,8143,8,-23,3
 | `ax ay az` | raw counts | **±4 g range: 8192 counts = 1 g.** Sensor axes, not car axes. |
 | `gx gy gz` | raw counts | **±500 °/s range: 65.5 counts = 1 °/s.** Sensor axes. |
 
-Car axes come from the `axis` setting in the `CONFIG` line (section 2.5): `[forward, left, up]`, each coded `0:+X 1:−X 2:+Y 3:−Y 4:+Z 5:−Z`. Replays must apply that mapping.
+Car axes come from the `axis` setting in the `CONFIG` line (section 2.5): `[forward, left, up]`, each coded `0:+X 1:−X 2:+Y 3:−Y 4:+Z 5:−Z`. Replays must apply that mapping. `I` lines are absent while `imu_out` = 0 (detectors still run).
 
 ### 2.2 `O` — fresh OBD reply
 
@@ -94,6 +94,8 @@ Only the fields that arrived in that reply are present. Values are rounded to 0.
 | `cut` | bool | Decel fuel cut active |
 | `brake_idx` | 0–100 | Brake heat index (60 = use lower gear, 80 = pull over) |
 | `trip_km`, `trip_l`, `trip_rs` | km, L, ₹ | Since key-on or `reset_trip`, using corrected speed and `price` |
+| `cut_km` | km | Distance this trip with decel fuel cut active |
+| `idle_s` | s | Engine running at 0 km/h this trip |
 | `clutch_kj` | kJ | Clutch slip heat this trip |
 | `vent_c`, `amb_c`, `cabin_c` | °C | DS18B20 probes, present only if fitted and assigned |
 | `vbat` | V | INA226 battery voltage, present only if fitted |
@@ -153,10 +155,12 @@ The firmware already applies the cooldown listed; the app may add its own deboun
 | `BOOT` | Every boot | `fw` (version), `boots` (count), `rst` (reset-reason code), `rst_name` (e.g. `POWERON`, `BROWNOUT`, `PANIC`, `TASK_WDT`, `SW`, `UNKNOWN`), `trip_restored` (bool: trip and counters carried over from before a crash / watchdog / brownout / `reboot`; `POWERON` = key cycle never restores) |
 | `DIAG` | Every 5 s | `rst`, `rst_name`, `drop` (lines refused since boot), `heap`, `heap_min`, `heap_max` (largest free block) — **bytes**; `stk_obd`, `stk_loop` (stack high-water marks, **bytes**; `-1` if unknown); `i2c_err` (failed I²C reads); `i2c_rec` (I²C driver restarts after SDA was found stuck low); `imu_ovf` (FIFO overflows); `imu_ok` (IMU sample within 250 ms); `oled_ok`; `ina_ok`; `ina_lead` (INA226 12 V lead reading plausibly); `ds_n` (DS18B20 probes found); `obd_age_ms` (ms since last fast-lane reply, `-1` if disconnected); `elm_reconn` (ELM327 reconnects this boot); `hb_fault` (handbrake input judged broken, alarm muted); `trip_restored` |
 | `CONFIG` | Boot, `status`, after any setting change or calibration | See below |
+| `LIFETIME` | Boot, `status`, after any setting change or calibration (right after `CONFIG`) | `eng_h`, `idle_h`, `cold_starts`, `short_trips`, `total_km`, `clutch_kj_life` |
+| `OVERSIZE` | When a serialized line exceeds 767 chars and is dropped | `what` (the dropped line's `type`, else `k`), `len` (measured length that would have been sent) |
 | `DISCOVERY` | Each ELM327 connect | `elm_ver`, `proto`, `volt`, `pids` (3 hex bitmaps for PIDs 01–20, 21–40, 41–60), `m06` (raw `0600` reply), `m06_misfire` (bool), `maf` (bool), `ms_plain5`, `ms_suffix5` (ms for 5 requests), `suffix` (bool), `multi` (bool) |
 | `DS18B20` | Boot, `ds_list`, `ds_role` | `probes`: `[{idx, rom, c, role}]` (`role` = `vent` / `outside` / `cabin` when assigned) |
 
-**`CONFIG` fields:** `mass`, `ve`, `fuel_cal`, `price`, `latency_ms`, `phi_deg` (mount offset), `axis` (`[fwd,left,up]` codes), `acc_lsb_g` (8192), `gyro_lsb_dps` (65.5), `bands` (5 × `[lo,hi]` rpm per km/h), `fan_peak` (learned °C, 0 = not learned), `hb`, `can`, `elm_mac`, `elm_name`, `speed_cal`, `wheel_r`, `redline`, `buzzer`, `app_alive`, `ill` (ILL-dim enabled), `ill_on` (headlight circuit live now), `thr` (object of detector thresholds, section 4), `ina`, `ds` (probe count), `mpu`, `oled`, `eng_h`, `idle_h`, `cold_starts`, `short_trips`, `total_km`, `clutch_kj_life`.
+**`CONFIG` fields:** `mass`, `ve`, `fuel_cal`, `price`, `latency_ms`, `phi_deg` (mount offset), `axis` (`[fwd,left,up]` codes), `acc_lsb_g` (8192), `gyro_lsb_dps` (65.5), `bands` (5 × `[lo,hi]` rpm per km/h), `fan_peak` (learned °C, 0 = not learned), `hb`, `can`, `elm_mac`, `elm_name`, `speed_cal`, `wheel_r`, `redline`, `buzzer`, `app_alive`, `ill` (ILL-dim enabled), `ill_on` (headlight circuit live now), `thr` (object of detector thresholds, section 4), `ina`, `ds` (probe count), `mpu`, `oled`, `imu_out` (1 = stream `I` lines). Lifetime counters (`eng_h`, `idle_h`, `cold_starts`, `short_trips`, `total_km`, `clutch_kj_life`) are in the separate `LIFETIME` line, emitted right after `CONFIG`.
 
 ### 2.6 `S` — summaries
 
@@ -195,12 +199,12 @@ Set `speed_cal` from GPS on a steady, straight cruise: `speed_cal = GPS speed ÷
 
 ## 4. Commands (app → ESP32)
 
-One JSON object per line. Unknown commands are ignored. `set`, `status`, `cal_mount_stop` and `cal_gear_stop` reply with a `CONFIG` line; `ds_list` and `ds_role` reply with a `DS18B20` line.
+One JSON object per line. Unknown commands are ignored. `set`, `status`, `cal_mount_stop` and `cal_gear_stop` reply with `CONFIG` followed immediately by `LIFETIME`; `status` additionally replays the cached one-time lines (see below); `ds_list` and `ds_role` reply with a `DS18B20` line.
 
 | Command | Fields | Effect |
 | :--- | :--- | :--- |
 | `heartbeat` | — | Marks the app alive. Send every ~3 s. While fresh (< 10 s), P1 alarms are **not** buzzed locally; the app plays them. |
-| `status` | — | Replies with `CONFIG` |
+| `status` | — | Replays the cached one-time lines in this order, each only if set: cached `BOOT`, `CONFIG`, `LIFETIME`, cached `DISCOVERY`, cached `DTC`, then `DS18B20`. Replayed `BOOT`/`DISCOVERY`/`DTC` lines carry `"again":true` (inserted right after the opening brace); they refresh state only and must not be treated as new occurrences. |
 | `read_dtc` | — | Re-reads codes, freeze frame and misfires (`S` lines) |
 | `clear_dtc` | `"confirm":true` | Saves the freeze frame, clears codes, then re-reads. Ignored without `confirm`. |
 | `cal_mount_start` / `cal_mount_stop` | — | Mount-angle calibration over an out-and-back drive (needs ≥ 0.5 km) |
@@ -230,6 +234,7 @@ One JSON object per line. Unknown commands are ignored. `set`, `status`, `cal_mo
 | `can_sniff` | 0 | 1 to enable the CAN sniffer (after reboot) |
 | `buzzer` | 1 | 0 to silence the local buzzer |
 | `ill_dim` | 0 | 1 once the Circuit 2 ILL-wire reader is fitted on D25 (dims OLED when headlights are on) |
+| `imu_out` | 1 | 0 stops `I` lines; detectors still run |
 | `road_thr` | 0.18 | g, road-feature spike threshold at standstill |
 | `road_thr_kmh` | 0.004 | g added per km/h |
 | `scrape_thr` | 0.5 | High-frequency energy that marks a scrape |
