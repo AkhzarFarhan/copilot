@@ -2781,7 +2781,7 @@ void loop()
     {
       Serial.write((const uint8_t*)item, itemLen);
       Serial.write("\r\n", 2);
-      vRingbufferReturnItem(outRb, item);
+      vRingbufferReturnItem(outRb, item);   // item is borrowed ring storage: return it before the next receive
       item = xRingbufferReceive(outRb, &itemLen, 0);
     }
   }
