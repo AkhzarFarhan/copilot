@@ -30,16 +30,16 @@ data class RoadPoint(
 data class RoadWarning(val point: RoadPoint, val distanceM: Double, val etaSeconds: Double)
 
 /** Pure accumulators and geo helpers used by the service; persistence is delegated. */
-class AppSideState(private val store: AppStateStore) {
-    var currentStopLitres: Double = store.currentStopLitres
+class AppSideState(private val store: AppStateStore?) {
+    var currentStopLitres: Double = store?.currentStopLitres ?: 0.0
         private set
-    var currentStopStartedMs: Long = store.currentStopMs
+    var currentStopStartedMs: Long = store?.currentStopMs ?: 0L
         private set
-    var currentStopCostRupees: Double = store.currentStopCost
+    var currentStopCostRupees: Double = store?.currentStopCost ?: 0.0
         private set
-    var todayIdleSecondsFinished: Double = store.todayIdleSeconds
+    var todayIdleSecondsFinished: Double = store?.todayIdleSeconds ?: 0.0
         private set
-    var todayIdleCostRupees: Double = store.todayIdleCost
+    var todayIdleCostRupees: Double = store?.todayIdleCost ?: 0.0
         private set
 
     var luggingCount: Int = 0
@@ -68,18 +68,18 @@ class AppSideState(private val store: AppStateStore) {
             val litres = (snapshot.fuelLph ?: 0.0) * dtSeconds / 3600.0
             currentStopLitres += litres
             currentStopCostRupees += litres * price
-            store.currentStopLitres = currentStopLitres
-            store.currentStopMs = currentStopStartedMs
-            store.currentStopCost = currentStopCostRupees
+            store?.currentStopLitres = currentStopLitres
+            store?.currentStopMs = currentStopStartedMs
+            store?.currentStopCost = currentStopCostRupees
         } else if (previous != null && previous.speedCorrected == 0.0 && currentStopStartedMs != 0L) {
             todayIdleCostRupees += currentStopCostRupees
-            store.todayIdleCost = todayIdleCostRupees
+            store?.todayIdleCost = todayIdleCostRupees
             currentStopStartedMs = 0L
             currentStopLitres = 0.0
             currentStopCostRupees = 0.0
-            store.currentStopMs = 0L
-            store.currentStopLitres = 0.0
-            store.currentStopCost = 0.0
+            store?.currentStopMs = 0L
+            store?.currentStopLitres = 0.0
+            store?.currentStopCost = 0.0
         }
         countHarsh(snapshot, nowMs)
         snapshot.coolant?.let { value ->

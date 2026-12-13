@@ -213,6 +213,29 @@ class CopilotService : Service() {
     fun parserRef(): Parser = parser
     fun heartbeatSentCount(): Long = heartbeatCount
     fun lastRoundTripMs(): Long? = lastCommandRoundTripMs
+    fun gpsRef(): GpsSource = gpsSource
+
+    fun saveRoadPoints() {
+        com.copilot.amaze.data.RoadMemoryStore.save(store.roadFile, appSide.roadPoints)
+    }
+
+    fun persistSession(sessionTripKm: Double, sessionTripLitres: Double, sessionIdleSeconds: Double) {
+        store.lastSessionTripKm = sessionTripKm
+        store.lastSessionTripLitres = sessionTripLitres
+        store.lastSessionIdleSeconds = sessionIdleSeconds
+        store.todayIdleSeconds = store.todayIdleSeconds + sessionIdleSeconds
+        store.fuelSinceFillLitres = store.fuelSinceFillLitres + sessionTripLitres
+        store.kmSinceFill = store.kmSinceFill + sessionTripKm
+    }
+
+    fun recordFill(date: String, litres: Double, price: Double, kmSinceFill: Double, wasFull: Boolean) {
+        val realKmPerLitre = if (litres > 0) kmSinceFill / litres else null
+        val line = listOf(date, litres, price, kmSinceFill, realKmPerLitre ?: "").joinToString(",")
+        store.appendLine(store.fillsFile, line)
+        store.previousFillWasFull = wasFull
+        store.fuelSinceFillLitres = 0.0
+        store.kmSinceFill = 0.0
+    }
 
 
     private fun onLineBytes(bytes: ByteArray, offset: Int, length: Int) {
