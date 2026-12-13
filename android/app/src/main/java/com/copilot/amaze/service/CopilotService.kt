@@ -89,6 +89,19 @@ class CopilotService : Service() {
     private var sessionLineSeen = false
     private var replayStarted = false
 
+    // Phase C session/fuel-ledger tracking (worker thread only).
+    private var sessionActive = false
+    private var sessionStartElapsedMs: Long = 0
+    private var sessionStartWallMs: Long = 0
+    private var baseTripKm: Double? = null
+    private var baseTripLitres: Double? = null
+    private var baseIdleSeconds: Double? = null
+    private var lastPersistMs: Long = 0
+    private var sessionP1 = 0
+    private var sessionP2 = 0
+    private var sessionP3 = 0
+    private var sessionSeenSet = false
+
     private val connectionPoll = object : Runnable {
         override fun run() {
             if (!usbOpen && !replayStarted) usbLink.tryOpenExisting()
@@ -145,6 +158,9 @@ class CopilotService : Service() {
             if (open) {
                 sendStatus()
                 worker.postDelayed({ if (usbOpen) sendStatus() }, 2000L)
+            } else {
+                // USB detached/closed ends the session immediately (spec §10.1).
+                latestSnapshot?.let { snap -> worker.post { finalizeSession(snap) } }
             }
             updateNotification(open, reason)
         }
@@ -179,6 +195,8 @@ class CopilotService : Service() {
     }
 
     override fun onDestroy() {
+        latestSnapshot?.let { snap -> runCatching { finalizeSession(snap) } }
+        runCatching { saveRoadPoints() }
         worker.removeCallbacksAndMessages(null)
         if (::alertEngine.isInitialized) { alertEngine.stop(); alertEngine.release() }
         if (::gpsSource.isInitialized) gpsSource.release()
@@ -271,7 +289,7 @@ class CopilotService : Service() {
             if (statusSentAtMs > 0) lastCommandRoundTripMs = nowMs - statusSentAtMs
             maybeSendImuOutSetting()
         }
-        publishSnapshot(nowMs)
+        publishSnapshot(nowMs, fromLine = true)
     }
 
     private fun tick() {
@@ -281,14 +299,103 @@ class CopilotService : Service() {
             heartbeatCount++
             usbLink.send(Proto.CMD_HEARTBEAT)
         }
+        // End-of-session detection: lines stopped for 30 s (USB also finalizes on close).
+        if (sessionActive && latestSnapshot != null && !latestSnapshot!!.esp32Connected &&
+            now - sessionStartElapsedMs > 30_000L
+        ) {
+            finalizeSession(latestSnapshot!!)
+        } else if (sessionActive && now - lastPersistMs >= 30_000L) {
+            latestSnapshot?.let { persistSessionFromSnapshot(it) }
+        }
         publishSnapshot(now)
     }
 
-    private fun publishSnapshot(nowMs: Long) {
+    private fun onTelemetryForSession(snapshot: com.copilot.amaze.state.Snapshot, nowMs: Long) {
+        val km = snapshot.tripKm
+        val litres = snapshot.tripLitres
+        val idle = snapshot.idleSeconds
+        if (km == null && litres == null && idle == null) return
+        if (!sessionActive) {
+            sessionActive = true
+            sessionSeenSet = true
+            sessionStartElapsedMs = nowMs
+            sessionStartWallMs = System.currentTimeMillis()
+            baseTripKm = km
+            baseTripLitres = litres
+            baseIdleSeconds = idle
+            lastPersistMs = nowMs
+            // A restarted app mid-trip: seed the ledger from the persisted remainder.
+            return
+        }
+        if (nowMs - lastPersistMs >= 30_000L) {
+            persistSessionFromSnapshot(snapshot)
+        }
+    }
+
+    private fun sessionDeltas(snapshot: com.copilot.amaze.state.Snapshot): Triple<Double, Double, Double> {
+        val dKm = ((snapshot.tripKm ?: 0.0) - (baseTripKm ?: snapshot.tripKm ?: 0.0)).coerceAtLeast(0.0)
+        val dLitres = ((snapshot.tripLitres ?: 0.0) - (baseTripLitres ?: snapshot.tripLitres ?: 0.0)).coerceAtLeast(0.0)
+        val dIdle = ((snapshot.idleSeconds ?: 0.0) - (baseIdleSeconds ?: snapshot.idleSeconds ?: 0.0)).coerceAtLeast(0.0)
+        return Triple(dKm, dLitres, dIdle)
+    }
+
+    private fun persistSessionFromSnapshot(snapshot: com.copilot.amaze.state.Snapshot) {
+        if (!sessionActive) return
+        val (dKm, dLitres, dIdle) = sessionDeltas(snapshot)
+        // Persist current trip deltas without double-counting: store as-is (idempotent overwrite).
+        store.lastSessionTripKm = dKm
+        store.lastSessionTripLitres = dLitres
+        store.lastSessionIdleSeconds = dIdle
+        lastPersistMs = snapshot.nowElapsedMs
+    }
+
+    private fun finalizeSession(snapshot: com.copilot.amaze.state.Snapshot) {
+        if (!sessionActive) return
+        val (dKm, dLitres, dIdle) = sessionDeltas(snapshot)
+        // Fold this session into the running fuel ledger exactly once.
+        store.fuelSinceFillLitres = store.fuelSinceFillLitres + dLitres
+        store.kmSinceFill = store.kmSinceFill + dKm
+        store.todayIdleSeconds = store.todayIdleSeconds + dIdle
+        store.lastSessionTripKm = dKm
+        store.lastSessionTripLitres = dLitres
+        store.lastSessionIdleSeconds = dIdle
+        appendTripRow(snapshot, dKm, dLitres, dIdle)
+        sessionActive = false
+        baseTripKm = null
+        baseTripLitres = null
+        baseIdleSeconds = null
+        sessionP1 = 0; sessionP2 = 0; sessionP3 = 0
+    }
+
+    private fun appendTripRow(snapshot: com.copilot.amaze.state.Snapshot, dKm: Double, dLitres: Double, dIdle: Double) {
+        val durationSec = ((System.currentTimeMillis() - sessionStartWallMs) / 1000.0).coerceAtLeast(0.0)
+        val startTime = java.text.SimpleDateFormat(
+            "yyyy-MM-dd HH:mm", java.util.Locale.US
+        ).format(java.util.Date(sessionStartWallMs))
+        val avg = if (dLitres > 0) dKm / dLitres else null
+        val cutPct = if (dKm > 0) (((snapshot.cutKm ?: 0.0) - (baseTripKm ?: 0.0)).coerceAtLeast(0.0) / dKm * 100.0) else 0.0
+        val row = com.copilot.amaze.data.TripRow(
+            startTime = startTime,
+            durationSec = durationSec,
+            km = dKm,
+            litres = dLitres,
+            costRupees = snapshot.tripCostRupees ?: 0.0,
+            avgKmPerLitre = avg,
+            idleMinutes = dIdle / 60.0,
+            fuelCutPercent = cutPct.coerceIn(0.0, 100.0),
+            clutchKj = snapshot.clutchKj ?: 0.0,
+            maxCoolant = appSide.maxCoolantCelsius,
+            p1 = sessionP1, p2 = sessionP2, p3 = sessionP3
+        )
+        com.copilot.amaze.data.TripHistory.append(store.tripsFile, row)
+    }
+
+    private fun publishSnapshot(nowMs: Long, fromLine: Boolean = false) {
         val snapshot = state.snapshot(nowMs)
         appSide.onSnapshot(snapshot, nowMs)
         focusSelector.update(snapshot, nowMs)
         latestSnapshot = snapshot
+        if (fromLine) onTelemetryForSession(snapshot, nowMs)
         val listeners = synchronized(stateHandlers) { stateHandlers.toList() }
         listeners.forEach { listener -> mainHandler.post { listener(snapshot) } }
     }
@@ -299,6 +406,11 @@ class CopilotService : Service() {
     }
 
     private fun handleAlert(alert: com.copilot.amaze.state.AlertSnapshot) {
+        when (alert.priority) {
+            1 -> sessionP1++
+            2 -> sessionP2++
+            else -> sessionP3++
+        }
         if (alert.id == "LUG_DOWNSHIFT") appSide.onLugging(alert.receivedElapsedMs)
         if (alert.id != "ROAD") return
         val hitAt = alert.extras?.optLong("t_hit", alert.receivedElapsedMs) ?: alert.receivedElapsedMs
