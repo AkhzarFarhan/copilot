@@ -1,70 +1,60 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="980" viewBox="0 0 1400 980" font-family="Arial, Helvetica, sans-serif">
-<title>How to run the wires — routing strip chart (dash profile)</title><desc>Follow the numbers · zip-tie every ~15 cm · strain-relieve 2-3 cm from every solder joint · foil grounded at ESP32 ONLY</desc>
-<rect width="1400" height="980" fill="#f7f2e3"/>
-<path d="M0 0V980 M40 0V980 M80 0V980 M120 0V980 M160 0V980 M200 0V980 M240 0V980 M280 0V980 M320 0V980 M360 0V980 M400 0V980 M440 0V980 M480 0V980 M520 0V980 M560 0V980 M600 0V980 M640 0V980 M680 0V980 M720 0V980 M760 0V980 M800 0V980 M840 0V980 M880 0V980 M920 0V980 M960 0V980 M1000 0V980 M1040 0V980 M1080 0V980 M1120 0V980 M1160 0V980 M1200 0V980 M1240 0V980 M1280 0V980 M1320 0V980 M1360 0V980 M0 0H1400 M0 40H1400 M0 80H1400 M0 120H1400 M0 160H1400 M0 200H1400 M0 240H1400 M0 280H1400 M0 320H1400 M0 360H1400 M0 400H1400 M0 440H1400 M0 480H1400 M0 520H1400 M0 560H1400 M0 600H1400 M0 640H1400 M0 680H1400 M0 720H1400 M0 760H1400 M0 800H1400 M0 840H1400 M0 880H1400 M0 920H1400 M0 960H1400" stroke="#ddd2b8" stroke-width="1"/>
-<rect x="10" y="10" width="1380" height="960" fill="none" stroke="#1a2634" stroke-width="3"/>
-<text x="700" y="44" text-anchor="middle" font-size="26" font-weight="bold" fill="#1a2634">How to run the wires — routing strip chart (dash profile)</text>
-<text x="700" y="70" text-anchor="middle" font-size="14" fill="#5a6a7a">Follow the numbers · zip-tie every ~15 cm · strain-relieve 2-3 cm from every solder joint · foil grounded at ESP32 ONLY</text>
-<rect x="80" y="240" width="1240" height="150" rx="18" fill="#e8e0cc" stroke="#1a2634" stroke-width="3"/>
-<text x="700" y="268" text-anchor="middle" font-size="14" fill="#1a2634" font-weight="bold" letter-spacing="1.0">DASH STRUCTURE (side profile, driver side → passenger side)</text>
-<rect x="110" y="295" width="220" height="64" rx="10" fill="#fff" stroke="#1565c0" stroke-width="2.5"/>
-<text x="220" y="322" text-anchor="middle" font-size="13" fill="#1565c0" font-weight="bold" letter-spacing="1.0">STEERING</text>
-<text x="220" y="339" text-anchor="middle" font-size="13" fill="#1565c0" font-weight="bold" letter-spacing="1.0">COLUMN</text>
-<rect x="430" y="295" width="220" height="64" rx="10" fill="#fff" stroke="#ef6c00" stroke-width="2.5"/>
-<text x="540" y="322" text-anchor="middle" font-size="13" fill="#ef6c00" font-weight="bold" letter-spacing="1.0">CENTRE</text>
-<text x="540" y="339" text-anchor="middle" font-size="13" fill="#ef6c00" font-weight="bold" letter-spacing="1.0">CONSOLE</text>
-<rect x="720" y="295" width="220" height="64" rx="10" fill="#fff" stroke="#2e7d32" stroke-width="2.5"/>
-<text x="830" y="322" text-anchor="middle" font-size="13" fill="#2e7d32" font-weight="bold" letter-spacing="1.0">BEHIND</text>
-<text x="830" y="339" text-anchor="middle" font-size="13" fill="#2e7d32" font-weight="bold" letter-spacing="1.0">GLOVEBOX</text>
-<rect x="1030" y="295" width="220" height="64" rx="10" fill="#fff" stroke="#6a1b9a" stroke-width="2.5"/>
-<text x="1140" y="322" text-anchor="middle" font-size="13" fill="#6a1b9a" font-weight="bold" letter-spacing="1.0">HEAD UNIT</text>
-<text x="1140" y="339" text-anchor="middle" font-size="13" fill="#6a1b9a" font-weight="bold" letter-spacing="1.0">(rear USB)</text>
-<polyline points="760,330 430,330 260,330 220,250" fill="none" stroke="#1565c0" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
-<polyline points="772,342 442,342 272,342 232,262" fill="none" stroke="#ef6c00" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
-<text x="330" y="312" text-anchor="left" font-size="14" fill="#1565c0" font-weight="bold" letter-spacing="1.0">RUN A</text>
-<polyline points="780,360 650,360 650,520 560,520" fill="none" stroke="#1565c0" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
-<polyline points="792,372 662,372 662,536 572,536" fill="none" stroke="#ef6c00" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
-<text x="675" y="470" text-anchor="left" font-size="14" fill="#ef6c00" font-weight="bold" letter-spacing="1.0">RUN B</text>
-<polyline points="220,390 220,480 330,480" fill="none" stroke="#2e7d32" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
-<text x="150" y="470" text-anchor="left" font-size="14" fill="#2e7d32" font-weight="bold" letter-spacing="1.0">RUN C</text>
-<polyline points="1030,330 940,330" fill="none" stroke="#6a1b9a" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
-<circle cx="500" cy="330" r="9" fill="#fff" stroke="#1a2634" stroke-width="2"/>
-<text x="500" y="334" text-anchor="middle" font-size="12" fill="#1a2634" font-weight="bold" letter-spacing="1.0">z</text>
-<circle cx="700" cy="330" r="9" fill="#fff" stroke="#1a2634" stroke-width="2"/>
-<text x="700" y="334" text-anchor="middle" font-size="12" fill="#1a2634" font-weight="bold" letter-spacing="1.0">z</text>
-<circle cx="250" cy="300" r="9" fill="#fff" stroke="#1a2634" stroke-width="2"/>
-<text x="250" y="304" text-anchor="middle" font-size="12" fill="#1a2634" font-weight="bold" letter-spacing="1.0">z</text>
-<circle cx="650" cy="450" r="9" fill="#fff" stroke="#1a2634" stroke-width="2"/>
-<text x="650" y="454" text-anchor="middle" font-size="12" fill="#1a2634" font-weight="bold" letter-spacing="1.0">z</text>
-<circle cx="650" cy="510" r="9" fill="#fff" stroke="#1a2634" stroke-width="2"/>
-<text x="650" y="514" text-anchor="middle" font-size="12" fill="#1a2634" font-weight="bold" letter-spacing="1.0">z</text>
-<circle cx="260" cy="480" r="9" fill="#fff" stroke="#1a2634" stroke-width="2"/>
-<text x="260" y="484" text-anchor="middle" font-size="12" fill="#1a2634" font-weight="bold" letter-spacing="1.0">z</text>
-<circle cx="450" cy="390" r="26" fill="none" stroke="#1565c0" stroke-width="3" stroke-dasharray="5 4"/>
-<text x="450" y="436" text-anchor="middle" font-size="11" fill="#5a6a7a" letter-spacing="1.0">service loop
-(slack, taped)</text>
-<circle cx="120" cy="606" r="14" fill="#fff8e1" stroke="#1a2634" stroke-width="2"/>
-<text x="120" y="611" text-anchor="middle" font-size="14" fill="#1a2634" font-weight="bold" letter-spacing="1.0">1</text>
-<text x="150" y="610" text-anchor="left" font-size="12.5" fill="#1a2634" letter-spacing="1.0">Start at the hub. Dress Run A along the LOWER dash lip — never across the driver&#x27;s knee airbag zone or the</text>
-<text x="150" y="627" text-anchor="left" font-size="12.5" fill="#1a2634" letter-spacing="1.0">pedal box.</text>
-<circle cx="120" cy="654" r="14" fill="#fff8e1" stroke="#1a2634" stroke-width="2"/>
-<text x="120" y="659" text-anchor="middle" font-size="14" fill="#1a2634" font-weight="bold" letter-spacing="1.0">2</text>
-<text x="150" y="658" text-anchor="left" font-size="12.5" fill="#1a2634" letter-spacing="1.0">Turn up the steering-column shroud from below; only the last few cm touch the binnacle. Leave a taped</text>
-<text x="150" y="675" text-anchor="left" font-size="12.5" fill="#1a2634" letter-spacing="1.0">service loop behind the glovebox.</text>
-<circle cx="120" cy="702" r="14" fill="#fff8e1" stroke="#1a2634" stroke-width="2"/>
-<text x="120" y="707" text-anchor="middle" font-size="14" fill="#1a2634" font-weight="bold" letter-spacing="1.0">3</text>
-<text x="150" y="706" text-anchor="left" font-size="12.5" fill="#1a2634" letter-spacing="1.0">Run B drops behind the centre stack, then under console trim to the MPU-6050. Keep it away from the</text>
-<text x="150" y="723" text-anchor="left" font-size="12.5" fill="#1a2634" letter-spacing="1.0">gear-lever linkage travel.</text>
-<circle cx="120" cy="750" r="14" fill="#fff8e1" stroke="#1a2634" stroke-width="2"/>
-<text x="120" y="755" text-anchor="middle" font-size="14" fill="#1a2634" font-weight="bold" letter-spacing="1.0">4</text>
-<text x="150" y="754" text-anchor="left" font-size="12.5" fill="#1a2634" letter-spacing="1.0">Run C (Green pair) goes from the fuse-13 tap to the ELM327 pad — short, fused 2 A, zip-tied clear of pedals.</text>
-<text x="150" y="771" text-anchor="left" font-size="12.5" fill="#1a2634" letter-spacing="1.0">Never in the I2C ribbon.</text>
-<circle cx="120" cy="798" r="14" fill="#fff8e1" stroke="#1a2634" stroke-width="2"/>
-<text x="120" y="803" text-anchor="middle" font-size="14" fill="#1a2634" font-weight="bold" letter-spacing="1.0">5</text>
-<text x="150" y="802" text-anchor="left" font-size="12.5" fill="#1a2634" letter-spacing="1.0">Foil shield: ground at the ESP32 end ONLY; tape/insulate both far ends. SDA and SCL on SEPARATE twisted</text>
-<text x="150" y="819" text-anchor="left" font-size="12.5" fill="#1a2634" letter-spacing="1.0">pairs, always.</text>
-<circle cx="120" cy="846" r="14" fill="#fff8e1" stroke="#1a2634" stroke-width="2"/>
-<text x="120" y="851" text-anchor="middle" font-size="14" fill="#1a2634" font-weight="bold" letter-spacing="1.0">6</text>
-<text x="150" y="850" text-anchor="left" font-size="12.5" fill="#1a2634" letter-spacing="1.0">Cloth-tape every visible span; heat-shrink every joint; wiggle-test the FULL harness on the desk (60 s, both</text>
-<text x="150" y="867" text-anchor="left" font-size="12.5" fill="#1a2634" letter-spacing="1.0">devices answering) before fitting.</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="1800" height="1250" viewBox="0 0 1800 1250" font-family="Arial, Helvetica, sans-serif">
+<title>How to run the wires — routing strip chart (dash profile)</title><desc>Follow the steps below · zip-tie every ~15 cm · strain-relieve 2-3 cm from every joint · foil at ESP32 ONLY</desc>
+<rect width="1800" height="1250" fill="#f7f2e3"/>
+<path d="M0 0V1250 M40 0V1250 M80 0V1250 M120 0V1250 M160 0V1250 M200 0V1250 M240 0V1250 M280 0V1250 M320 0V1250 M360 0V1250 M400 0V1250 M440 0V1250 M480 0V1250 M520 0V1250 M560 0V1250 M600 0V1250 M640 0V1250 M680 0V1250 M720 0V1250 M760 0V1250 M800 0V1250 M840 0V1250 M880 0V1250 M920 0V1250 M960 0V1250 M1000 0V1250 M1040 0V1250 M1080 0V1250 M1120 0V1250 M1160 0V1250 M1200 0V1250 M1240 0V1250 M1280 0V1250 M1320 0V1250 M1360 0V1250 M1400 0V1250 M1440 0V1250 M1480 0V1250 M1520 0V1250 M1560 0V1250 M1600 0V1250 M1640 0V1250 M1680 0V1250 M1720 0V1250 M1760 0V1250 M0 0H1800 M0 40H1800 M0 80H1800 M0 120H1800 M0 160H1800 M0 200H1800 M0 240H1800 M0 280H1800 M0 320H1800 M0 360H1800 M0 400H1800 M0 440H1800 M0 480H1800 M0 520H1800 M0 560H1800 M0 600H1800 M0 640H1800 M0 680H1800 M0 720H1800 M0 760H1800 M0 800H1800 M0 840H1800 M0 880H1800 M0 920H1800 M0 960H1800 M0 1000H1800 M0 1040H1800 M0 1080H1800 M0 1120H1800 M0 1160H1800 M0 1200H1800 M0 1240H1800" stroke="#ddd2b8" stroke-width="1"/>
+<rect x="10" y="10" width="1780" height="1230" fill="none" stroke="#1a2634" stroke-width="3"/>
+<text x="900" y="44" text-anchor="middle" font-size="26" font-weight="bold" fill="#1a2634">How to run the wires — routing strip chart (dash profile)</text>
+<text x="900" y="70" text-anchor="middle" font-size="14" fill="#5a6a7a">Follow the steps below · zip-tie every ~15 cm · strain-relieve 2-3 cm from every joint · foil at ESP32 ONLY</text>
+<rect x="100" y="220" width="1600" height="190" rx="20" fill="#e8e0cc" stroke="#1a2634" stroke-width="3"/>
+<text x="900" y="252" text-anchor="middle" font-size="15" fill="#1a2634" font-weight="bold" letter-spacing="1.0">DASH PROFILE — column · centre console · glovebox · head unit</text>
+<rect x="150" y="285" width="300" height="56" rx="10" fill="#fff" stroke="#1565c0" stroke-width="2.5"/>
+<text x="300" y="320" text-anchor="middle" font-size="14" fill="#1565c0" font-weight="bold" letter-spacing="1.0">STEERING COLUMN</text>
+<rect x="560" y="285" width="300" height="56" rx="10" fill="#fff" stroke="#ef6c00" stroke-width="2.5"/>
+<text x="710" y="320" text-anchor="middle" font-size="14" fill="#ef6c00" font-weight="bold" letter-spacing="1.0">CENTRE CONSOLE</text>
+<rect x="970" y="285" width="300" height="56" rx="10" fill="#fff" stroke="#2e7d32" stroke-width="2.5"/>
+<text x="1120" y="320" text-anchor="middle" font-size="14" fill="#2e7d32" font-weight="bold" letter-spacing="1.0">BEHIND GLOVEBOX (HUB)</text>
+<rect x="1380" y="285" width="300" height="56" rx="10" fill="#fff" stroke="#6a1b9a" stroke-width="2.5"/>
+<text x="1530" y="320" text-anchor="middle" font-size="14" fill="#6a1b9a" font-weight="bold" letter-spacing="1.0">HEAD UNIT</text>
+<polyline points="1010,350 560,350 300,350 260,280" fill="none" stroke="#1565c0" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="1022,362 572,362 312,362 272,292" fill="none" stroke="#ef6c00" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="620" y="338" text-anchor="left" font-size="15" fill="#1565c0" font-weight="bold" letter-spacing="1.0">RUN A</text>
+<polyline points="1030,380 800,380 800,500 680,500" fill="none" stroke="#1565c0" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="1042,392 812,392 812,516 692,516" fill="none" stroke="#ef6c00" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="830" y="470" text-anchor="left" font-size="15" fill="#ef6c00" font-weight="bold" letter-spacing="1.0">RUN B</text>
+<polyline points="260,410 260,480 420,480" fill="none" stroke="#2e7d32" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="150" y="470" text-anchor="left" font-size="15" fill="#2e7d32" font-weight="bold" letter-spacing="1.0">RUN C</text>
+<polyline points="1380,330 1280,330" fill="none" stroke="#6a1b9a" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="700" cy="350" r="11" fill="#fff" stroke="#1a2634" stroke-width="2"/>
+<text x="700" y="354.5" text-anchor="middle" font-size="13" fill="#1a2634" font-weight="bold" letter-spacing="1.0">z</text>
+<circle cx="900" cy="350" r="11" fill="#fff" stroke="#1a2634" stroke-width="2"/>
+<text x="900" y="354.5" text-anchor="middle" font-size="13" fill="#1a2634" font-weight="bold" letter-spacing="1.0">z</text>
+<circle cx="420" cy="350" r="11" fill="#fff" stroke="#1a2634" stroke-width="2"/>
+<text x="420" y="354.5" text-anchor="middle" font-size="13" fill="#1a2634" font-weight="bold" letter-spacing="1.0">z</text>
+<circle cx="800" cy="450" r="11" fill="#fff" stroke="#1a2634" stroke-width="2"/>
+<text x="800" y="454.5" text-anchor="middle" font-size="13" fill="#1a2634" font-weight="bold" letter-spacing="1.0">z</text>
+<circle cx="800" cy="495" r="11" fill="#fff" stroke="#1a2634" stroke-width="2"/>
+<text x="800" y="499.5" text-anchor="middle" font-size="13" fill="#1a2634" font-weight="bold" letter-spacing="1.0">z</text>
+<circle cx="300" cy="480" r="11" fill="#fff" stroke="#1a2634" stroke-width="2"/>
+<text x="300" y="484.5" text-anchor="middle" font-size="13" fill="#1a2634" font-weight="bold" letter-spacing="1.0">z</text>
+<circle cx="580" cy="430" r="30" fill="none" stroke="#1565c0" stroke-width="3" stroke-dasharray="5 4"/>
+<text x="580" y="478" text-anchor="middle" font-size="12" fill="#5a6a7a" letter-spacing="1.0">service loop</text>
+<circle cx="130" cy="595" r="15" fill="#fff8e1" stroke="#1a2634" stroke-width="2"/>
+<text x="130" y="600" text-anchor="middle" font-size="14" fill="#1a2634" font-weight="bold" letter-spacing="1.0">1</text>
+<text x="160" y="604" text-anchor="left" font-size="13.5" fill="#1a2634" letter-spacing="1.0">Start at the hub. Dress Run A along the LOWER dash lip — never across the driver&#x27;s knee zone or pedal box.</text>
+<circle cx="130" cy="629" r="15" fill="#fff8e1" stroke="#1a2634" stroke-width="2"/>
+<text x="130" y="634" text-anchor="middle" font-size="14" fill="#1a2634" font-weight="bold" letter-spacing="1.0">2</text>
+<text x="160" y="638" text-anchor="left" font-size="13.5" fill="#1a2634" letter-spacing="1.0">Turn up the steering-column shroud from below; only the last few cm reach the binnacle. Leave a taped service loop behind the glovebox.</text>
+<circle cx="130" cy="663" r="15" fill="#fff8e1" stroke="#1a2634" stroke-width="2"/>
+<text x="130" y="668" text-anchor="middle" font-size="14" fill="#1a2634" font-weight="bold" letter-spacing="1.0">3</text>
+<text x="160" y="672" text-anchor="left" font-size="13.5" fill="#1a2634" letter-spacing="1.0">Run B drops behind the centre stack, then under console trim to the MPU-6050. Keep it clear of gear-lever linkage travel.</text>
+<circle cx="130" cy="697" r="15" fill="#fff8e1" stroke="#1a2634" stroke-width="2"/>
+<text x="130" y="702" text-anchor="middle" font-size="14" fill="#1a2634" font-weight="bold" letter-spacing="1.0">4</text>
+<text x="160" y="706" text-anchor="left" font-size="13.5" fill="#1a2634" letter-spacing="1.0">Run C (Green pair) runs fuse-13 tap → ELM327 pad: short, 2 A fused, zip-tied clear of pedals. Never inside the I2C ribbon.</text>
+<circle cx="130" cy="731" r="15" fill="#fff8e1" stroke="#1a2634" stroke-width="2"/>
+<text x="130" y="736" text-anchor="middle" font-size="14" fill="#1a2634" font-weight="bold" letter-spacing="1.0">5</text>
+<text x="160" y="740" text-anchor="left" font-size="13.5" fill="#1a2634" letter-spacing="1.0">Foil shield: ground at the ESP32 end ONLY; tape both far ends. SDA and SCL on SEPARATE twisted pairs, always.</text>
+<circle cx="130" cy="765" r="15" fill="#fff8e1" stroke="#1a2634" stroke-width="2"/>
+<text x="130" y="770" text-anchor="middle" font-size="14" fill="#1a2634" font-weight="bold" letter-spacing="1.0">6</text>
+<text x="160" y="774" text-anchor="left" font-size="13.5" fill="#1a2634" letter-spacing="1.0">Cloth-tape visible spans; heat-shrink every joint; desk wiggle-test the FULL harness 60 s (both devices answering) before fitting.</text>
+<text x="70" y="1222" text-anchor="left" font-size="13.5" fill="#1a2634" font-weight="bold" letter-spacing="1.0">z = zip-tie point. If in doubt at any joint: stop, photograph it, and re-check with the multimeter before continuing.</text>
 </svg>
