@@ -7,6 +7,7 @@ An intelligent, sensor-fused automotive co-pilot designed specifically for the *
 > 📌 **Full Wiring, Bluetooth, Wi-Fi & Android Auto Connection Guide:** See [**WIRING_AND_CONNECTIONS.md**](WIRING_AND_CONNECTIONS.md) for the exact pairing matrix and pin-by-pin circuits.
 > 🔬 **External Sensor Physics, Multi-Sensor Arrays & New Sensor Ideas:** See [**SENSOR_ASSESSMENT_AND_EXPANSION.md**](SENSOR_ASSESSMENT_AND_EXPANSION.md) for the engineering evaluation of external `VL53L0X` ranging, multi-sensor setups, and recommended automotive upgrades.
 > 📊 **Deep Research & Sensor Justification Matrix:** See [**SENSORS_RESEARCH_AND_JUSTIFICATION.md**](SENSORS_RESEARCH_AND_JUSTIFICATION.md) for the complete engineering breakdown, real-world utility justifications, costs, and 3-stage implementation plan.
+> 🎨 **App UI / UX Spec (light theme):** See [**ANDROID_UI_SPEC.md**](ANDROID_UI_SPEC.md) and the mockup [`diagrams/app_ui_mockup.svg`](diagrams/app_ui_mockup.svg).
 > 📱 **Android Head-Unit App Plan:** See [**ANDROID_APP_PLAN.md**](ANDROID_APP_PLAN.md) for the lightweight companion app (dashboard, floating pill, voice alerts, logging, road memory) and the two firmware changes it needs.
 > 📡 **Serial Protocol (ESP32 ↔ Head Unit):** See [**PROTOCOL.md**](PROTOCOL.md), the single reference for every message, command and setting the firmware uses.
 > 🔊 **Audio Event Engine & Protocol:** See [**AUDIO_EVENT_ENGINE_ARCHITECTURE.md**](AUDIO_EVENT_ENGINE_ARCHITECTURE.md) for the real-time JSON protocol, audio ducking flow, priority queuing, and code blueprints.

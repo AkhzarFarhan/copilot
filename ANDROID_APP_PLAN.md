@@ -37,7 +37,7 @@
 | Wireless Android Auto | no stutter, no disconnect | drive with Maps + music |
 
 **Lightweight rules (do not break)**
-* **No Jetpack Compose, no Fragments, no Navigation component, no AppCompat/Material Components.** Use the framework `Activity`, framework theme `@android:style/Theme.DeviceDefault.NoActionBar` (or `Theme.Material.NoActionBar`), plain XML layouts and a few custom `View`s that draw on `Canvas`.
+* **No Jetpack Compose, no Fragments, no Navigation component, no AppCompat/Material Components.** Use the framework `Activity`, framework theme `@android:style/Theme.DeviceDefault.Light.NoActionBar` (or `Theme.Material.Light.NoActionBar`; colours come from the tokens in [ANDROID_UI_SPEC.md](ANDROID_UI_SPEC.md)), plain XML layouts and a few custom `View`s that draw on `Canvas`.
 * **One third-party dependency:** `usb-serial-for-android`. JSON via built-in `org.json`. No Gson/Moshi/kotlinx.serialization, no Room, no coroutines, no RxJava, no WebView, no Google Play Services, no image libraries.
 * **No bitmaps/images.** Icons are vector drawables or drawn on Canvas; text uses the system font.
 * **Never touch the UI per serial line.** The UI pulls a state snapshot on a timer (dashboard 5 Hz, pill 2 Hz) and only when visible.
@@ -303,13 +303,15 @@ Keep for the Health/Diag screens: latest `CONFIG` (raw `JSONObject` + typed fiel
 
 ## 9. UI and UX (A3, B)
 
+> **Visual design is specified in [ANDROID_UI_SPEC.md](ANDROID_UI_SPEC.md) (light theme with automatic night palette, tokens, components, layouts, mockup `diagrams/app_ui_mockup.svg`).** That file overrides any colour, size or styling detail below; this section keeps the content and behaviour of each screen.
+
 ### 9.1 Principles for a car screen
 1. **Glanceable in under one second.** One dominant number per area; no paragraphs while moving.
 2. **Big targets:** every touch target ≥ **72 dp** tall, ≥ 16 dp apart; primary actions ≥ 88 dp. Assume arm's length and a bumpy road.
-3. **Dark by default:** background `#000000`/`#0E1116`; no white panels. One accent colour. High contrast (≥ 7:1 for primary numbers).
-4. **Colour means state, consistently:** green `#3DDC84` = good, amber `#FFB020` = attention (P2), red `#FF4D4D` = critical (P1), blue `#4DA3FF` = info (P3), grey `#8A94A6` = unknown/stale (`--`). Never use colour alone: pair with an icon or text.
+3. **Light theme by day, automatic night palette after dark** — exact tokens in ANDROID_UI_SPEC.md §2. One accent colour (teal). High contrast (≥ 7:1 for primary numbers).
+4. **Colour means state, consistently:** green = good, amber = attention (P2), red = critical (P1), blue = info (P3), grey = unknown/stale (`--`); exact day/night values in ANDROID_UI_SPEC.md §2. Never use colour alone: pair with an icon or text.
 5. **Tabular digits** so numbers don't jitter: `paint.fontFeatureSettings = "tnum"`.
-6. **Type scale (sp):** gear 140; primary values 56; secondary values 32; labels 18; minimum anywhere 16. System font, bold for values.
+6. **Type scale:** as ANDROID_UI_SPEC.md §2.3 (gear 168 sp, coolant 72, tiles 48/32, labels 15 caps, minimum 20 sp for anything read while moving). System font, bold for values.
 7. **No animations or transitions** (instant screen switches). Values update in place.
 8. **Driving lock:** when corrected speed > 5 km/h, disable text entry, multi-step wizards, the threshold editor, probe assignment and "Clear codes"; show "Available when parked". One-tap actions (OLED page, calibration start/stop, read codes) stay enabled.
 9. **Stale = `--` in grey**, never a frozen number.
@@ -343,7 +345,7 @@ Layout for 1024×600 (scale proportionally; use weights, not fixed pixels):
 
 ### 9.4 Floating pill (overlay over Android Auto)
 * `OverlayController` adds one `PillView` with `TYPE_APPLICATION_OVERLAY`, flags `FLAG_NOT_FOCUSABLE | FLAG_NOT_TOUCH_MODAL | FLAG_LAYOUT_NO_LIMITS`, `WRAP_CONTENT`, translucent format.
-* Content (Canvas, one draw call per refresh, 2 Hz and only when the snapshot changed): `3 │ 88° │ 17.2 │ +1°` → gear (bold 34 sp), coolant (colour-coded), instant km/L, grade. Height 64 dp, rounded 32 dp, background `#CC000000`, 12 dp padding.
+* Content (Canvas, one draw call per refresh, 2 Hz and only when the snapshot changed): `3 │ 88° │ 17.2 │ +1°` → gear (bold 34 sp), coolant (colour-coded), instant km/L, grade. Height 64 dp, fully rounded; colours, border and shadow per ANDROID_UI_SPEC.md §5.3.
 * States: grey `ESP32 –` / `OBD –` when disconnected; **red** background with the alert text for P1 (10 s); amber outline for P2 (6 s).
 * Interaction: drag to move (snap to the nearest screen edge, position saved); **tap** opens the dashboard; **long-press** toggles compact mode (gear + coolant only). Default position top-right (Google Maps uses the top-left for turn cards and the bottom-left for speed).
 * Setting: Pill On/Off, Compact default. Hidden automatically while the app's own dashboard is in the foreground.
