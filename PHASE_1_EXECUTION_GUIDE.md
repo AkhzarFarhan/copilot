@@ -61,6 +61,15 @@ Verify everything below is on your desk before heating up the soldering iron.
 
 ![Phase 0–1 wiring diagram](diagrams/phase1_wiring.svg)
 
+**Dashboard blueprint set (where everything goes in the car):**
+
+- [Bird's-eye view (top-down)](diagrams/dashboard_birdview.svg) — whole-car layout, all runs at a glance
+- [Driver's-eye view](diagrams/dashboard_driver_view.svg) — what you see: binnacle OLED + HU pill
+- [Detail: ESP32 hub behind glovebox](diagrams/detail_esp32_hub.svg)
+- [Detail: driver footwell — fuse 13, OBD, ELM327](diagrams/detail_driver_footwell.svg)
+- [Detail: binnacle OLED + console MPU-6050](diagrams/detail_binnacle_console.svg)
+- [How to run the wires (routing strip chart)](diagrams/harness_routing.svg)
+
 **Power paths:**
 * **ELM327:** pin 16 prong isolated; its `+12V` pad is fed from fuse 13 (accessory socket, `ACC`) through the **2A** upper slot of an add-a-circuit tap (Run C). Grounds and CAN still come through pins 4, 5, 6 and 14.
 * **ESP32 + sensors:** powered by the head unit's rear USB, which follows `ACC`. Shield drains to ESP32 `GND` only.

@@ -206,6 +206,8 @@ Car 12V Wire (e.g., Reverse / Illumination Wire behind Head Unit)
 
 ## 4. Physical Placement Map in the 2013 Honda Amaze
 
+> 📐 **Visual blueprints:** [bird's-eye view](diagrams/dashboard_birdview.svg) · [driver's-eye view](diagrams/dashboard_driver_view.svg) · [ESP32 hub detail](diagrams/detail_esp32_hub.svg) · [footwell/fuse/OBD detail](diagrams/detail_driver_footwell.svg) · [binnacle+console detail](diagrams/detail_binnacle_console.svg) · [harness routing chart](diagrams/harness_routing.svg) — drawn to the current firmware pin map (D21/D22 I2C, D18 DS, D25 ILL, D26 buzzer, D27 handbrake).
+
 1. **OBD2 Port (Driver Footwell, right side near hood release):** Plug in the **Mini ELM327 Bluetooth**.
 2. **Behind the Android Head Unit / Inside Glovebox:**
    * Route one of the Head Unit's **Rear USB cables** into the space behind the glovebox or center console tray.

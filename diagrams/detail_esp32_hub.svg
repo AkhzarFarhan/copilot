@@ -1,0 +1,84 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="980" viewBox="0 0 1400 980" font-family="Arial, Helvetica, sans-serif">
+<title>Detail — ESP32 hub behind the glovebox</title><desc>One box, four jobs: USB power+data in · I2C runs out · buzzer/ILL/handbrake readers · DS bus</desc>
+<rect width="1400" height="980" fill="#f7f2e3"/>
+<path d="M0 0V980 M40 0V980 M80 0V980 M120 0V980 M160 0V980 M200 0V980 M240 0V980 M280 0V980 M320 0V980 M360 0V980 M400 0V980 M440 0V980 M480 0V980 M520 0V980 M560 0V980 M600 0V980 M640 0V980 M680 0V980 M720 0V980 M760 0V980 M800 0V980 M840 0V980 M880 0V980 M920 0V980 M960 0V980 M1000 0V980 M1040 0V980 M1080 0V980 M1120 0V980 M1160 0V980 M1200 0V980 M1240 0V980 M1280 0V980 M1320 0V980 M1360 0V980 M0 0H1400 M0 40H1400 M0 80H1400 M0 120H1400 M0 160H1400 M0 200H1400 M0 240H1400 M0 280H1400 M0 320H1400 M0 360H1400 M0 400H1400 M0 440H1400 M0 480H1400 M0 520H1400 M0 560H1400 M0 600H1400 M0 640H1400 M0 680H1400 M0 720H1400 M0 760H1400 M0 800H1400 M0 840H1400 M0 880H1400 M0 920H1400 M0 960H1400" stroke="#ddd2b8" stroke-width="1"/>
+<rect x="10" y="10" width="1380" height="960" fill="none" stroke="#1a2634" stroke-width="3"/>
+<text x="700" y="44" text-anchor="middle" font-size="26" font-weight="bold" fill="#1a2634">Detail — ESP32 hub behind the glovebox</text>
+<text x="700" y="70" text-anchor="middle" font-size="14" fill="#5a6a7a">One box, four jobs: USB power+data in · I2C runs out · buzzer/ILL/handbrake readers · DS bus</text>
+<rect x="120" y="150" width="1160" height="640" rx="20" fill="#e8e0cc" stroke="#5a6a7a" stroke-width="2" stroke-dasharray="10 7"/>
+<text x="700" y="182" text-anchor="middle" font-size="13" fill="#5a6a7a" font-weight="bold" letter-spacing="1.0">DASH STRUCTURE (ghosted) — hub sits in the glovebox cavity / upper tray recess</text>
+<rect x="180" y="260" width="240" height="110" rx="10" fill="#263238" stroke="#1a2634" stroke-width="2"/>
+<text x="300" y="300" text-anchor="middle" font-size="15" fill="#b0bec5" font-weight="bold" letter-spacing="1.0">HEAD UNIT</text>
+<text x="300" y="322" text-anchor="middle" font-size="12" fill="#b0bec5" letter-spacing="1.0">rear USB pigtail</text>
+<rect x="390" y="300" width="44" height="20" rx="3" fill="#90a4ae" stroke="#1a2634" stroke-width="2"/>
+<polyline points="434,310 560,310" fill="none" stroke="#6a1b9a" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="497" y="298" text-anchor="middle" font-size="12" fill="#6a1b9a" font-weight="bold" letter-spacing="1.0">5V + data · 921600</text>
+<rect x="560" y="240" width="300" height="150" rx="12" fill="#e8f5e9" stroke="#2e7d32" stroke-width="3"/>
+<text x="710" y="272" text-anchor="middle" font-size="17" fill="#1a2634" font-weight="bold" letter-spacing="1.0">ESP32 HUB BOX</text>
+<rect x="585" y="288" width="250" height="44" rx="6" fill="#2e7d32" stroke="#1a2634" stroke-width="2"/>
+<text x="710" y="316" text-anchor="middle" font-size="14" fill="#fff" font-weight="bold" letter-spacing="1.0">ESP32 DevKit V1</text>
+<circle cx="600" cy="356" r="6" fill="#1a2634" stroke="#1a2634" stroke-width="2"/>
+<circle cx="640" cy="356" r="6" fill="#1a2634" stroke="#1a2634" stroke-width="2"/>
+<circle cx="680" cy="356" r="6" fill="#1a2634" stroke="#1a2634" stroke-width="2"/>
+<circle cx="720" cy="356" r="6" fill="#1a2634" stroke="#1a2634" stroke-width="2"/>
+<circle cx="760" cy="356" r="6" fill="#1a2634" stroke="#1a2634" stroke-width="2"/>
+<circle cx="800" cy="356" r="6" fill="#1a2634" stroke="#1a2634" stroke-width="2"/>
+<text x="710" y="380" text-anchor="middle" font-size="12" fill="#5a6a7a" letter-spacing="1.0">D21 SDA · D22 SCL · D18 DS · D25 ILL · D26 BUZ · D27 HB</text>
+<rect x="920" y="250" width="150" height="64" rx="8" fill="#fff8e1" stroke="#ef6c00" stroke-width="2.5"/>
+<text x="995" y="278" text-anchor="middle" font-size="13" fill="#1a2634" font-weight="bold" letter-spacing="1.0">5V BUZZER</text>
+<text x="995" y="296" text-anchor="middle" font-size="11" fill="#5a6a7a" letter-spacing="1.0">via NPN · D26</text>
+<polyline points="860,300 920,300" fill="none" stroke="#ad1457" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="890" y="290" text-anchor="middle" font-size="11" fill="#ad1457" letter-spacing="1.0">P1 only</text>
+<rect x="920" y="340" width="190" height="60" rx="8" fill="#fce4ec" stroke="#ad1457" stroke-width="2.5"/>
+<text x="1015" y="366" text-anchor="middle" font-size="13" fill="#1a2634" font-weight="bold" letter-spacing="1.0">ILL READER → D25</text>
+<text x="1015" y="384" text-anchor="middle" font-size="11" fill="#5a6a7a" letter-spacing="1.0">HU ILL wire behind dash</text>
+<rect x="920" y="420" width="190" height="60" rx="8" fill="#fce4ec" stroke="#ad1457" stroke-width="2.5"/>
+<text x="1015" y="446" text-anchor="middle" font-size="13" fill="#1a2634" font-weight="bold" letter-spacing="1.0">HANDBRAKE → D27</text>
+<text x="1015" y="464" text-anchor="middle" font-size="11" fill="#5a6a7a" letter-spacing="1.0">Circuit 2 · 47-100k series</text>
+<polyline points="860,370 920,370" fill="none" stroke="#ad1457" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="860,450 920,450" fill="none" stroke="#ad1457" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="920" y="510" width="190" height="56" rx="8" fill="#e3f2fd" stroke="#1565c0" stroke-width="2.5"/>
+<text x="1015" y="534" text-anchor="middle" font-size="13" fill="#1a2634" font-weight="bold" letter-spacing="1.0">DS18B20 BUS → D18</text>
+<text x="1015" y="552" text-anchor="middle" font-size="11" fill="#5a6a7a" letter-spacing="1.0">vent / outside / cabin</text>
+<polyline points="860,538 920,538" fill="none" stroke="#1565c0" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="860,270 1080,270 1180,270" fill="none" stroke="#1565c0" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="860,282 1080,282 1180,282" fill="none" stroke="#ef6c00" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="1120" y="258" text-anchor="left" font-size="13" fill="#1565c0" font-weight="bold" letter-spacing="1.0">RUN A → OLED</text>
+<rect x="880" y="610" width="280" height="90" rx="10" fill="#37474f" stroke="#1a2634" stroke-width="2"/>
+<text x="1020" y="640" text-anchor="middle" font-size="14" fill="#fff" font-weight="bold" letter-spacing="1.0">RUN B → MPU-6050</text>
+<text x="1020" y="662" text-anchor="middle" font-size="12" fill="#b0bec5" letter-spacing="1.0">console floor, ~0.6 m</text>
+<polyline points="760,390 760,620 880,620" fill="none" stroke="#1565c0" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="772,390 772,640 880,640" fill="none" stroke="#ef6c00" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="710,390 710,700 300,700 300,780" fill="none" stroke="#00838f" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="7 6"/>
+<text x="520" y="692" text-anchor="left" font-size="12.5" fill="#00838f" font-weight="bold" letter-spacing="1.0">Bluetooth → ELM327 (no wire)</text>
+<circle cx="710" cy="310" r="15" fill="#fff8e1" stroke="#1a2634" stroke-width="2"/>
+<text x="710" y="315" text-anchor="middle" font-size="15" fill="#1a2634" font-weight="bold" letter-spacing="1.0">1</text>
+<text x="250" y="470" text-anchor="left" font-size="13.5" fill="#1a2634" font-weight="bold" letter-spacing="1.0">ESP32 hub</text>
+<text x="250" y="487" text-anchor="left" font-size="12" fill="#5a6a7a" letter-spacing="1.0">powered only with ACC</text>
+<circle cx="995" cy="282" r="15" fill="#fff8e1" stroke="#1a2634" stroke-width="2"/>
+<text x="995" y="287" text-anchor="middle" font-size="15" fill="#1a2634" font-weight="bold" letter-spacing="1.0">2</text>
+<text x="1080" y="250" text-anchor="left" font-size="13.5" fill="#1a2634" font-weight="bold" letter-spacing="1.0">P1 buzzer</text>
+<text x="1080" y="267" text-anchor="left" font-size="12" fill="#5a6a7a" letter-spacing="1.0">silent while app heartbeat fresh</text>
+<circle cx="1020" cy="655" r="15" fill="#fff8e1" stroke="#1a2634" stroke-width="2"/>
+<text x="1020" y="660" text-anchor="middle" font-size="15" fill="#1a2634" font-weight="bold" letter-spacing="1.0">3</text>
+<text x="300" y="620" text-anchor="left" font-size="13.5" fill="#1a2634" font-weight="bold" letter-spacing="1.0">Run B exits down</text>
+<text x="300" y="637" text-anchor="left" font-size="12" fill="#5a6a7a" letter-spacing="1.0">to console MPU</text>
+<text x="60" y="462" text-anchor="left" font-size="12" fill="#1a2634" font-weight="bold" letter-spacing="1.0">WIRE KEY (flat CAT6 unless noted)</text>
+<polyline points="60,470 94,470" fill="none" stroke="#1565c0" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="102" y="474" text-anchor="left" font-size="12" fill="#1a2634" letter-spacing="1.0">Blue — SDA (D21)</text>
+<polyline points="60,490 94,490" fill="none" stroke="#ef6c00" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="102" y="494" text-anchor="left" font-size="12" fill="#1a2634" letter-spacing="1.0">Orange — SCL (D22)</text>
+<polyline points="60,510 94,510" fill="none" stroke="#37474f" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="102" y="514" text-anchor="left" font-size="12" fill="#1a2634" letter-spacing="1.0">White-Blue — GND</text>
+<polyline points="60,530 94,530" fill="none" stroke="#c62828" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="102" y="534" text-anchor="left" font-size="12" fill="#1a2634" letter-spacing="1.0">White-Orange — 3V3</text>
+<polyline points="60,550 94,550" fill="none" stroke="#2e7d32" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="102" y="554" text-anchor="left" font-size="12" fill="#1a2634" letter-spacing="1.0">Green pair — Run C ACC 12V</text>
+<polyline points="60,570 94,570" fill="none" stroke="#6a1b9a" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="102" y="574" text-anchor="left" font-size="12" fill="#1a2634" letter-spacing="1.0">Purple — USB power+data</text>
+<polyline points="60,590 94,590" fill="none" stroke="#00838f" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="102" y="594" text-anchor="left" font-size="12" fill="#1a2634" letter-spacing="1.0">Teal dashed — Bluetooth SPP</text>
+<polyline points="60,610 94,610" fill="none" stroke="#ad1457" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="102" y="614" text-anchor="left" font-size="12" fill="#1a2634" letter-spacing="1.0">Pink — single signal wire</text>
+<text x="60" y="930" text-anchor="left" font-size="13" fill="#1a2634" letter-spacing="1.0">Hub rules: foil drain grounded HERE only · heat-shrink + zip-tie 2-3 cm from every joint · D18 is the DS bus (never the buzzer).</text>
+</svg>

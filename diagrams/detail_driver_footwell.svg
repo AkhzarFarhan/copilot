@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="980" viewBox="0 0 1400 980" font-family="Arial, Helvetica, sans-serif">
+<title>Detail — driver footwell: fuse 13 tap, OBD2 socket, ELM327 (RHD)</title><desc>Above the driver&#x27;s right knee · Run C carries ACC-switched 12 V only · keep every wire clear of the pedals</desc>
+<rect width="1400" height="980" fill="#f7f2e3"/>
+<path d="M0 0V980 M40 0V980 M80 0V980 M120 0V980 M160 0V980 M200 0V980 M240 0V980 M280 0V980 M320 0V980 M360 0V980 M400 0V980 M440 0V980 M480 0V980 M520 0V980 M560 0V980 M600 0V980 M640 0V980 M680 0V980 M720 0V980 M760 0V980 M800 0V980 M840 0V980 M880 0V980 M920 0V980 M960 0V980 M1000 0V980 M1040 0V980 M1080 0V980 M1120 0V980 M1160 0V980 M1200 0V980 M1240 0V980 M1280 0V980 M1320 0V980 M1360 0V980 M0 0H1400 M0 40H1400 M0 80H1400 M0 120H1400 M0 160H1400 M0 200H1400 M0 240H1400 M0 280H1400 M0 320H1400 M0 360H1400 M0 400H1400 M0 440H1400 M0 480H1400 M0 520H1400 M0 560H1400 M0 600H1400 M0 640H1400 M0 680H1400 M0 720H1400 M0 760H1400 M0 800H1400 M0 840H1400 M0 880H1400 M0 920H1400 M0 960H1400" stroke="#ddd2b8" stroke-width="1"/>
+<rect x="10" y="10" width="1380" height="960" fill="none" stroke="#1a2634" stroke-width="3"/>
+<text x="700" y="44" text-anchor="middle" font-size="26" font-weight="bold" fill="#1a2634">Detail — driver footwell: fuse 13 tap, OBD2 socket, ELM327 (RHD)</text>
+<text x="700" y="70" text-anchor="middle" font-size="14" fill="#5a6a7a">Above the driver&#x27;s right knee · Run C carries ACC-switched 12 V only · keep every wire clear of the pedals</text>
+<rect x="140" y="170" width="1120" height="600" rx="18" fill="#eceff1" stroke="#1a2634" stroke-width="3"/>
+<text x="700" y="200" text-anchor="middle" font-size="15" fill="#1a2634" font-weight="bold" letter-spacing="1.0">DRIVER FOOTWELL (looking in from the door, RHD)</text>
+<rect x="190" y="260" width="170" height="54" rx="8" fill="#90a4ae" stroke="#1a2634" stroke-width="2"/>
+<text x="275" y="292" text-anchor="middle" font-size="13" fill="#1a2634" font-weight="bold" letter-spacing="1.0">hood release</text>
+<rect x="820" y="230" width="380" height="210" rx="12" fill="#fff8e1" stroke="#ef6c00" stroke-width="3"/>
+<text x="1010" y="262" text-anchor="middle" font-size="15" fill="#1a2634" font-weight="bold" letter-spacing="1.0">UNDER-DASH FUSE BOX</text>
+<text x="1010" y="282" text-anchor="middle" font-size="12" fill="#5a6a7a" letter-spacing="1.0">fuse 13 · accessory socket · 15 A (verify on lid)</text>
+<rect x="880" y="310" width="90" height="34" rx="6" fill="#c62828" stroke="#1a2634" stroke-width="2"/>
+<text x="925" y="332" text-anchor="middle" font-size="12" fill="#fff" font-weight="bold" letter-spacing="1.0">15A orig</text>
+<rect x="985" y="310" width="90" height="34" rx="6" fill="#2e7d32" stroke="#1a2634" stroke-width="2"/>
+<text x="1030" y="332" text-anchor="middle" font-size="12" fill="#fff" font-weight="bold" letter-spacing="1.0">2A new</text>
+<text x="1010" y="368" text-anchor="middle" font-size="12" fill="#2e7d32" font-weight="bold" letter-spacing="1.0">add-a-circuit: pigtail on the LOAD side</text>
+<text x="1010" y="388" text-anchor="middle" font-size="11.5" fill="#5a6a7a" letter-spacing="1.0">multimeter: 0V key-out / 12V in ACC (both sides)</text>
+<text x="1010" y="406" text-anchor="middle" font-size="11.5" fill="#5a6a7a" letter-spacing="1.0">crank test: note if fuse 13 dies during START</text>
+<rect x="300" y="430" width="300" height="130" rx="12" fill="#e3f2fd" stroke="#1565c0" stroke-width="3"/>
+<text x="450" y="464" text-anchor="middle" font-size="14" fill="#1a2634" font-weight="bold" letter-spacing="1.0">OBD2 SOCKET (J1962)</text>
+<text x="450" y="486" text-anchor="middle" font-size="11.5" fill="#5a6a7a" letter-spacing="1.0">pins 4/5 GND · 6/14 CAN · 16 = +12V perm.</text>
+<rect x="330" y="500" width="240" height="40" rx="8" fill="#263238" stroke="#1a2634" stroke-width="2"/>
+<text x="450" y="526" text-anchor="middle" font-size="12.5" fill="#b0bec5" font-weight="bold" letter-spacing="1.0">MINI ELM327 PLUGGED IN</text>
+<circle cx="360" cy="552" r="5" fill="#1a2634" stroke="#1a2634" stroke-width="2"/>
+<circle cx="420" cy="552" r="5" fill="#1a2634" stroke="#1a2634" stroke-width="2"/>
+<circle cx="480" cy="552" r="5" fill="#1a2634" stroke="#1a2634" stroke-width="2"/>
+<circle cx="540" cy="552" r="5" fill="#1a2634" stroke="#1a2634" stroke-width="2"/>
+<text x="450" y="552" text-anchor="left" font-size="10" fill="#1a2634" letter-spacing="1.0"></text>
+<circle cx="570" cy="520" r="15" fill="#fff8e1" stroke="#1a2634" stroke-width="2"/>
+<text x="570" y="525" text-anchor="middle" font-size="15" fill="#1a2634" font-weight="bold" letter-spacing="1.0">1</text>
+<text x="640" y="500" text-anchor="left" font-size="13.5" fill="#1a2634" font-weight="bold" letter-spacing="1.0">Pin 16 isolated</text>
+<text x="640" y="517" text-anchor="left" font-size="12" fill="#5a6a7a" letter-spacing="1.0">ELM +12V pad ← ACC wire (Run C)</text>
+<polyline points="950,440 950,560 700,560 700,520 605,520" fill="none" stroke="#2e7d32" stroke-width="4.5" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="900" cy="560" r="7" fill="#2e7d32"/>
+<text x="900" y="548" text-anchor="middle" font-size="10" fill="#2e7d32" font-weight="bold" letter-spacing="1.0">zip</text>
+<circle cx="780" cy="560" r="7" fill="#2e7d32"/>
+<text x="780" y="548" text-anchor="middle" font-size="10" fill="#2e7d32" font-weight="bold" letter-spacing="1.0">zip</text>
+<circle cx="700" cy="560" r="7" fill="#2e7d32"/>
+<text x="700" y="548" text-anchor="middle" font-size="10" fill="#2e7d32" font-weight="bold" letter-spacing="1.0">zip</text>
+<text x="820" y="540" text-anchor="left" font-size="12.5" fill="#2e7d32" font-weight="bold" letter-spacing="1.0">Run C ~0.5 m (Green + W-Green twisted = stronger)</text>
+<rect x="1050" y="520" width="44" height="130" rx="8" fill="#1a2634" stroke="#1a2634" stroke-width="2"/>
+<rect x="1110" y="545" width="44" height="105" rx="8" fill="#1a2634" stroke="#1a2634" stroke-width="2"/>
+<text x="1102" y="500" text-anchor="middle" font-size="13" fill="#1a2634" font-weight="bold" letter-spacing="1.0">pedals</text>
+<text x="1102" y="676" text-anchor="middle" font-size="12" fill="#c62828" font-weight="bold" letter-spacing="1.0">NOTHING may dangle here</text>
+<polyline points="300,480 200,480 200,300 140,300" fill="none" stroke="#00838f" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="7 6"/>
+<text x="210" y="290" text-anchor="left" font-size="12" fill="#00838f" font-weight="bold" letter-spacing="1.0">BT → ESP32 hub</text>
+<rect x="190" y="620" width="520" height="110" rx="10" fill="#fff" stroke="#1a2634" stroke-width="2"/>
+<text x="210" y="648" text-anchor="left" font-size="13" fill="#1a2634" font-weight="bold" letter-spacing="1.0">VERIFY BEFORE PLUGGING IN</text>
+<text x="210" y="674" text-anchor="left" font-size="12" fill="#5a6a7a" letter-spacing="1.0">1. Key OUT: ELM LEDs dark, 0.00 mA on Run C</text>
+<text x="210" y="693" text-anchor="left" font-size="12" fill="#5a6a7a" letter-spacing="1.0">2. Key ACC: ELM LED on within 1-2 s</text>
+<text x="210" y="712" text-anchor="left" font-size="12" fill="#5a6a7a" letter-spacing="1.0">3. Pin16 prong to new wire = OL (open) on continuity</text>
+<text x="760" y="782" text-anchor="left" font-size="12" fill="#1a2634" font-weight="bold" letter-spacing="1.0">WIRE KEY (flat CAT6 unless noted)</text>
+<polyline points="760,790 794,790" fill="none" stroke="#1565c0" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="802" y="794" text-anchor="left" font-size="12" fill="#1a2634" letter-spacing="1.0">Blue — SDA (D21)</text>
+<polyline points="760,810 794,810" fill="none" stroke="#ef6c00" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="802" y="814" text-anchor="left" font-size="12" fill="#1a2634" letter-spacing="1.0">Orange — SCL (D22)</text>
+<polyline points="760,830 794,830" fill="none" stroke="#37474f" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="802" y="834" text-anchor="left" font-size="12" fill="#1a2634" letter-spacing="1.0">White-Blue — GND</text>
+<polyline points="760,850 794,850" fill="none" stroke="#c62828" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="802" y="854" text-anchor="left" font-size="12" fill="#1a2634" letter-spacing="1.0">White-Orange — 3V3</text>
+<polyline points="760,870 794,870" fill="none" stroke="#2e7d32" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="802" y="874" text-anchor="left" font-size="12" fill="#1a2634" letter-spacing="1.0">Green pair — Run C ACC 12V</text>
+<polyline points="760,890 794,890" fill="none" stroke="#6a1b9a" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="802" y="894" text-anchor="left" font-size="12" fill="#1a2634" letter-spacing="1.0">Purple — USB power+data</text>
+<polyline points="760,910 794,910" fill="none" stroke="#00838f" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="802" y="914" text-anchor="left" font-size="12" fill="#1a2634" letter-spacing="1.0">Teal dashed — Bluetooth SPP</text>
+<polyline points="760,930 794,930" fill="none" stroke="#ad1457" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="802" y="934" text-anchor="left" font-size="12" fill="#1a2634" letter-spacing="1.0">Pink — single signal wire</text>
+<text x="60" y="930" text-anchor="left" font-size="13" fill="#1a2634" letter-spacing="1.0">Never switch OBD grounds (pins 4/5) — always the +12 V high side. Extension-cable variant: cut wire 16 only, same result.</text>
+</svg>

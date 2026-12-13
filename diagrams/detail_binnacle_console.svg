@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="980" viewBox="0 0 1400 980" font-family="Arial, Helvetica, sans-serif">
+<title>Detail — binnacle OLED + console MPU-6050</title><desc>OLED low in the binnacle (never a windshield reflection) · MPU flat, +X toward the front bumper</desc>
+<rect width="1400" height="980" fill="#f7f2e3"/>
+<path d="M0 0V980 M40 0V980 M80 0V980 M120 0V980 M160 0V980 M200 0V980 M240 0V980 M280 0V980 M320 0V980 M360 0V980 M400 0V980 M440 0V980 M480 0V980 M520 0V980 M560 0V980 M600 0V980 M640 0V980 M680 0V980 M720 0V980 M760 0V980 M800 0V980 M840 0V980 M880 0V980 M920 0V980 M960 0V980 M1000 0V980 M1040 0V980 M1080 0V980 M1120 0V980 M1160 0V980 M1200 0V980 M1240 0V980 M1280 0V980 M1320 0V980 M1360 0V980 M0 0H1400 M0 40H1400 M0 80H1400 M0 120H1400 M0 160H1400 M0 200H1400 M0 240H1400 M0 280H1400 M0 320H1400 M0 360H1400 M0 400H1400 M0 440H1400 M0 480H1400 M0 520H1400 M0 560H1400 M0 600H1400 M0 640H1400 M0 680H1400 M0 720H1400 M0 760H1400 M0 800H1400 M0 840H1400 M0 880H1400 M0 920H1400 M0 960H1400" stroke="#ddd2b8" stroke-width="1"/>
+<rect x="10" y="10" width="1380" height="960" fill="none" stroke="#1a2634" stroke-width="3"/>
+<text x="700" y="44" text-anchor="middle" font-size="26" font-weight="bold" fill="#1a2634">Detail — binnacle OLED + console MPU-6050</text>
+<text x="700" y="70" text-anchor="middle" font-size="14" fill="#5a6a7a">OLED low in the binnacle (never a windshield reflection) · MPU flat, +X toward the front bumper</text>
+<text x="360" y="150" text-anchor="middle" font-size="17" fill="#1a2634" font-weight="bold" letter-spacing="1.0">BINNACLE — side cutaway</text>
+<rect x="120" y="200" width="480" height="330" rx="16" fill="#37474f" stroke="#1a2634" stroke-width="2"/>
+<rect x="150" y="230" width="300" height="170" rx="10" fill="#eceff1" stroke="#1a2634" stroke-width="2"/>
+<circle cx="250" cy="300" r="52" fill="#fff" stroke="#1a2634" stroke-width="3"/>
+<text x="250" y="308" text-anchor="middle" font-size="15" fill="#1a2634" font-weight="bold" letter-spacing="1.0">km/h</text>
+<circle cx="370" cy="300" r="40" fill="#fff" stroke="#1a2634" stroke-width="3"/>
+<text x="370" y="308" text-anchor="middle" font-size="14" fill="#1a2634" font-weight="bold" letter-spacing="1.0">rpm</text>
+<rect x="180" y="420" width="270" height="66" rx="8" fill="#10222e" stroke="#1565c0" stroke-width="3"/>
+<text x="315" y="462" text-anchor="middle" font-size="26" fill="#7df9ff" font-weight="bold" letter-spacing="1.0">3    88C</text>
+<text x="315" y="512" text-anchor="middle" font-size="12" fill="#b0bec5" letter-spacing="1.0">OLED below the speedo glass</text>
+<polyline points="120,545 600,545" fill="none" stroke="#1a2634" stroke-width="8" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="360" y="575" text-anchor="middle" font-size="12" fill="#5a6a7a" letter-spacing="1.0">steering-column shroud</text>
+<polyline points="300,700 300,560 315,500" fill="none" stroke="#1565c0" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="330,700 330,560 345,500" fill="none" stroke="#ef6c00" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="360" y="720" text-anchor="left" font-size="13" fill="#1565c0" font-weight="bold" letter-spacing="1.0">RUN A from hub (~1.2 m)</text>
+<circle cx="450" cy="453" r="15" fill="#fff8e1" stroke="#1a2634" stroke-width="2"/>
+<text x="450" y="458" text-anchor="middle" font-size="15" fill="#1a2634" font-weight="bold" letter-spacing="1.0">1</text>
+<text x="640" y="330" text-anchor="left" font-size="13.5" fill="#1a2634" font-weight="bold" letter-spacing="1.0">Why below the glass</text>
+<text x="640" y="347" text-anchor="left" font-size="12" fill="#5a6a7a" letter-spacing="1.0">no daylight mirror = always readable</text>
+<circle cx="315" cy="453" r="15" fill="#fff8e1" stroke="#1a2634" stroke-width="2"/>
+<text x="315" y="458" text-anchor="middle" font-size="15" fill="#1a2634" font-weight="bold" letter-spacing="1.0">2</text>
+<text x="640" y="430" text-anchor="left" font-size="13.5" fill="#1a2634" font-weight="bold" letter-spacing="1.0">Burn-in guard</text>
+<text x="640" y="447" text-anchor="left" font-size="12" fill="#5a6a7a" letter-spacing="1.0">image shifts ±1 px (firmware)</text>
+<polyline points="720,160 720,800" fill="none" stroke="#5a6a7a" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="6 6"/>
+<text x="1060" y="150" text-anchor="middle" font-size="17" fill="#1a2634" font-weight="bold" letter-spacing="1.0">CONSOLE FLOOR — top-down</text>
+<rect x="800" y="200" width="520" height="330" rx="18" fill="#d7ccc8" stroke="#1a2634" stroke-width="3"/>
+<text x="1060" y="232" text-anchor="middle" font-size="13" fill="#5a6a7a" font-weight="bold" letter-spacing="1.0">FRONT OF CAR ↑</text>
+<rect x="985" y="330" width="150" height="110" rx="10" fill="#fff8e1" stroke="#2e7d32" stroke-width="3"/>
+<text x="1060" y="378" text-anchor="middle" font-size="16" fill="#1a2634" font-weight="bold" letter-spacing="1.0">MPU-6050</text>
+<text x="1060" y="400" text-anchor="middle" font-size="11.5" fill="#5a6a7a" letter-spacing="1.0">0x68 · flat on VHB</text>
+<line x1="1060" y1="385" x2="1060" y2="285" stroke="#2e7d32" stroke-width="4"/>
+<path d="M1060,285 l-10,-4 l3,10 z" fill="#2e7d32"/>
+<text x="1078" y="300" text-anchor="left" font-size="13" fill="#2e7d32" font-weight="bold" letter-spacing="1.0">+X forward</text>
+<line x1="1115" y1="385" x2="1215" y2="385" stroke="#ef6c00" stroke-width="4"/>
+<path d="M1215,385 l-10,-4 l3,10 z" fill="#ef6c00"/>
+<text x="1140" y="372" text-anchor="left" font-size="13" fill="#ef6c00" font-weight="bold" letter-spacing="1.0">+Y</text>
+<text x="1060" y="470" text-anchor="middle" font-size="12" fill="#5a6a7a" letter-spacing="1.0">chip faces UP (+Z)</text>
+<text x="1060" y="505" text-anchor="middle" font-size="12" fill="#5a6a7a" letter-spacing="1.0">gear lever is just ahead (front)</text>
+<polyline points="1060,530 1060,640 900,640 900,700" fill="none" stroke="#1565c0" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="1085,530 1085,665 925,665 925,700" fill="none" stroke="#ef6c00" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="900" y="730" text-anchor="left" font-size="13" fill="#1565c0" font-weight="bold" letter-spacing="1.0">RUN B from hub (~0.6 m), under console trim</text>
+<circle cx="1010" cy="385" r="15" fill="#fff8e1" stroke="#1a2634" stroke-width="2"/>
+<text x="1010" y="390" text-anchor="middle" font-size="15" fill="#1a2634" font-weight="bold" letter-spacing="1.0">3</text>
+<text x="770" y="600" text-anchor="left" font-size="13.5" fill="#1a2634" font-weight="bold" letter-spacing="1.0">Check silkscreen arrows</text>
+<text x="770" y="617" text-anchor="left" font-size="12" fill="#5a6a7a" letter-spacing="1.0">if +Y is forward, map fx=ay in cfg</text>
+<circle cx="1060" cy="300" r="15" fill="#fff8e1" stroke="#1a2634" stroke-width="2"/>
+<text x="1060" y="305" text-anchor="middle" font-size="15" fill="#1a2634" font-weight="bold" letter-spacing="1.0">4</text>
+<text x="1180" y="250" text-anchor="left" font-size="13.5" fill="#1a2634" font-weight="bold" letter-spacing="1.0">Mount tilt is fine</text>
+<text x="1180" y="267" text-anchor="left" font-size="12" fill="#5a6a7a" letter-spacing="1.0">phi_mount self-calibrates (Phase 1.5)</text>
+<text x="700" y="925" text-anchor="middle" font-size="14" fill="#1a2634" font-weight="bold" letter-spacing="1.0">Desk rule first: full-length harness + wiggle test at 100 kHz for 60 s before either of these goes in the car.</text>
+</svg>
