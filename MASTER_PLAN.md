@@ -132,7 +132,8 @@ flowchart TD
   - Mount in the instrument binnacle (no windshield reflection: unreadable in daylight).
   - Giant gear (`1–5`, `N`), numeric coolant (`°C`), voltage. Shift the image by a pixel occasionally to avoid burn-in.
 - [ ] **2.2 USB Serial Telemetry & Companion Service:**
-  - JSON over USB at `115200` baud per [**AUDIO_EVENT_ENGINE_ARCHITECTURE.md**](AUDIO_EVENT_ENGINE_ARCHITECTURE.md); send fields at the rate they really update, not repeated stale values.
+  - Lines over USB at `921600` baud per [**PROTOCOL.md**](PROTOCOL.md); fields are sent at the rate they really update, never repeated stale values.
+  - **Full app implementation plan (UI/UX, performance budget for a 2 GB head unit, phases):** [**ANDROID_APP_PLAN.md**](ANDROID_APP_PLAN.md).
   - Kotlin service with `usb-serial-for-android`; start on `USB_DEVICE_ATTACHED` (many head units resume from sleep instead of rebooting, so `BOOT_COMPLETED` alone is unreliable).
 - [ ] **2.3 Floating Telemetry Pill Over Android Auto:**
   - `TYPE_APPLICATION_OVERLAY`: `[ 3rd Gear | 88°C | 17.2 km/L | +1° ]`.
