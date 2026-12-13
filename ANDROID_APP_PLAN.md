@@ -321,27 +321,13 @@ Keep for the Health/Diag screens: latest `CONFIG` (raw `JSONObject` + typed fiel
 Single activity, landscape only. **Left navigation rail** (88 dp wide, icon + short label, 6 items): **Drive · Trip · Health · Tools · Settings · Diag**. Rail items are 88 × 88 dp. Top-right of every screen: a status cluster — `ESP32 ●`, `OBD 7.4 Hz ●`, `IMU ●`, `REC ●` (green/grey/red dots, tap → Diag).
 
 ### 9.3 Drive screen (default)
-Layout for 1024×600 (scale proportionally; use weights, not fixed pixels):
-```
-┌rail┬──────────────────────────────────────────────────────────────┐
-│    │ [ALERT BANNER — hidden unless an alert is active]           │
-│ D  ├───────────────┬──────────────────────────┬───────────────────┤
-│ T  │               │      ╭─ coolant arc ─╮   │  17.2 km/L  now   │
-│ H  │      3        │      │     88 °C      │   │  15.9 avg trip    │
-│ To │    ▲ 4        │      ╰────────────────╯   │  +1.2°  grade     │
-│ S  │  (gear, 140sp)│        42 km/h            │  13.9 V           │
-│ Dg │               │        2,450 rpm          │  ₹24 · 4.1 km     │
-│    ├───────────────┴──────────────────────────┴───────────────────┤
-│    │ brake heat ▓▓▓░░░ (only when ≥ 20)   FUEL CUT (when active)  │
-│    │ ESP32 ● OBD 7.4 Hz ● IMU ● REC ●                [OLED ▸ page] │
-└────┴──────────────────────────────────────────────────────────────┘
-```
-* **Gear:** `1`–`5`, `N` for −1, `–` for 0/unknown. Shift advice below it: `▲ 4` green (eco, from `shift:"UP"`) or `▼ 2` amber (lugging). Never animate.
-* **Coolant arc** (custom Canvas, 240° sweep, 40–120 °C): blue < 60, white 60–99, amber 100–102, red ≥ 103 with the number turning the same colour. When `fan_peak` (CONFIG) is learned, draw a small tick at the learned peak.
-* **Right column:** instant km/L (big), trip average km/L (`trip_km / trip_l`), grade (`+` uphill, `--` when absent), battery voltage (amber < 12.4 V running, red < 12.0 V), trip ₹ and km.
-* **Bottom bar:** brake-heat bar only when `brake_idx` ≥ 20 (amber ≥ 60, red ≥ 80); `FUEL CUT` chip when `cut`; one button cycling the ESP32 OLED page (sends `oled_page` 0→1→2).
-* **Alert banner:** full width, 96 dp, colour by priority, large text = `msg`, tap to dismiss. P1 banner flashes its border at 1 Hz (no full-screen flashing).
-* Empty states: "Waiting for ESP32…" (no lines), "ESP32 connected — waiting for OBD" (no `T`), with the reason from the last `D.elm` status (`connecting`, `connect_failed`, `ecu_no_reply`).
+**Layout, visuals and behaviour: ANDROID_UI_SPEC.md §5.1** (with the mockup). Summary of the content:
+* **Gear card:** `1`–`5`, `N` for −1, `–` for 0/unknown; shift advice chip from `shift` / `rec_gear`.
+* **Focus panel (centre, adaptive):** one mode at a time, by priority — COOLANT (only when ≥ 100 °C or an overheat/fan event), ROAD AHEAD (phase D), DESCENT (grade + brake heat + gear advice), CLIMB (grade + right-gear check), IDLE (₹ and mL this stop), EFFICIENCY (default: live km/L, ₹ per km, bar vs trip average, km on zero fuel; FUEL CUT state while coasting in gear). Entry/exit conditions and the 8 s hold rule are in the spec.
+* **Tiles:** COOLANT (compact, with state word and mini band — always visible because the Amaze has no gauge), TRIP AVG km/L, GRADE, BATTERY.
+* **Bottom strip:** trip `₹ · km · time`, brake-heat bar (only when `brake_idx ≥ 20` outside DESCENT), OLED page button (`oled_page` 0→1→2).
+* **Alert banner** and **empty states:** spec §5.1–§5.2.
+* App-side integrations needed for this screen: zero-fuel km (`Σ T.spd·Δt` while `cut`), idle cost per stop and per day (`Σ T.lph·price·Δt` while stopped), steepest grade of the current climb.
 
 ### 9.4 Floating pill (overlay over Android Auto)
 * `OverlayController` adds one `PillView` with `TYPE_APPLICATION_OVERLAY`, flags `FLAG_NOT_FOCUSABLE | FLAG_NOT_TOUCH_MODAL | FLAG_LAYOUT_NO_LIMITS`, `WRAP_CONTENT`, translucent format.

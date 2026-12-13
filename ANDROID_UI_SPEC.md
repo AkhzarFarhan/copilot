@@ -2,7 +2,7 @@
 
 **Status: mandatory.** This file is the authority for everything visual in the app described in [ANDROID_APP_PLAN.md](ANDROID_APP_PLAN.md). Content (which values, which buttons, which commands) comes from that plan's §9; **how it looks and behaves comes from here.** Where they disagree on visuals, this file wins. Message fields come from [PROTOCOL.md](PROTOCOL.md).
 
-**Visual target:** [`diagrams/app_ui_mockup.svg`](diagrams/app_ui_mockup.svg) — the Drive screen at 1024×600 plus the overlay pill, banners and core components. Match it.
+**Visual target:** [`diagrams/app_ui_mockup.svg`](diagrams/app_ui_mockup.svg) — the Drive screen at 1024×600 (Focus panel in Efficiency mode), thumbnails of the other Focus panel modes, the overlay pill, banners and core components. Match it.
 
 ![App UI mockup](diagrams/app_ui_mockup.svg)
 
@@ -78,7 +78,7 @@ System sans-serif (Roboto on most units); **no bundled fonts**. All numerals use
 | Token | Size / weight | Use |
 | :--- | :--- | :--- |
 | `display` | 168 sp / Bold | Gear digit only |
-| `valueXL` | 72 sp / Bold | Coolant number in the gauge |
+| `valueXL` | 72 sp / Bold | Focus panel hero number (km/L, grade, ₹, distance, coolant when warning) |
 | `valueL` | 48 sp / Bold | Tile primary values |
 | `valueM` | 32 sp / Bold | Secondary values, speed under the gauge |
 | `title` | 24 sp / Medium | Screen titles, card titles |
@@ -158,20 +158,45 @@ Content lists are in ANDROID_APP_PLAN §9.3–§9.10; this section fixes the vis
 │ rail │ [ESP32●] [OBD 7.4 Hz●] [IMU●] [REC●]                    (status, 40dp) │
 │      │ [ALERT BANNER — 88 dp, only when an alert is active]                  │
 │ Drive├──────────────┬───────────────────────────────┬───────────────────────┤
-│ Trip │ GEAR card    │ COOLANT card                  │ NOW      17.2 km/L    │
-│ Health│   3         │      ╭── arc 240° ──╮         │ TRIP AVG 15.9 km/L    │
-│ Tools│  (168sp)     │      │   88 °C      │         │ GRADE    +1.2°        │
-│ Settings│ ▲ 4 eco   │      ╰──────────────╯         │ BATTERY  13.9 V       │
-│ Diag │              │   42 km/h · 2,450 rpm         │ (4 tiles, 16dp gaps)  │
+│ Trip │ GEAR card    │ FOCUS PANEL (adaptive)        │ COOLANT  88 °C Normal │
+│ Health│   3         │ EFFICIENCY                    │ ●───────────|──▬▬     │
+│ Tools│  (168sp)     │   17.2 km/L    ₹6.1 per km    │ TRIP AVG 15.9 km/L    │
+│ Settings│ ▲ 4 eco   │   ▓▓▓▓▓▓▓▓▓|░░░░  (vs avg)    │ GRADE    +1.2°        │
+│ Diag │              │   42 km/h · 2,450 rpm         │ BATTERY  13.9 V       │
 │      ├──────────────┴───────────────────────────────┴───────────────────────┤
-│      │ TRIP ₹24 · 4.1 km · 0:18      [FUEL CUT]  [brake bar]   [OLED ▸ 2] │
+│      │ TRIP ₹24 · 4.1 km · 0:18               [brake bar]       [OLED ▸ 2] │
 └──────┴───────────────────────────────────────────────────────────────────────┘
 ```
-* **Column weights:** gear 26 % · coolant 40 % · tiles 34 % of the content width. Main row fills the height between the status row and the bottom strip.
+* **Column weights:** gear 26 % · Focus panel 40 % · tiles 34 % of the content width. Main row fills the height between the status row and the bottom strip.
 * **Gear card:** digit 168 sp `ink`, centred horizontally, upper two-thirds. `N` for neutral, `–` (en dash, `stale`) for unknown. Shift advice below as a chip: eco `▲ 4` = good chip; lugging `▼ 2` = warn chip. Nothing else in this card.
-* **Coolant card:** label `COOLANT` top-left. Gauge arc 240° sweep, 40→120 °C, stroke 18 dp, round caps. Track `line` (`surfaceSunken` is invisible on a white card); zones painted as thin 4 dp ticks just outside the arc (never inside, where the number sits): `info` 40–60, `warn` 100–103, `crit` 103–120. The **value arc** (filled portion) is `ink` in the normal zone, `info` when cold, `warn`/`crit` in those zones. Centre: value `valueXL` + `°C` unit; the number takes the zone colour when not normal. Learned fan peak (`CONFIG.fan_peak`): a small `ink3` tick on the outer edge. Below the arc: speed (`valueM`) and rpm (`body`, `ink2`) on one line separated by a middle dot.
-* **Tiles column:** `NOW` km/L is the tall tile (≈ 31 % of the column, `valueL` 48 sp); `TRIP AVG` km/L, `GRADE` (signed; `--` when absent) and `BATTERY` (V; `warnText` < 12.4 V running, `critText` < 12.0 V) share the rest equally with `valueM` 32 sp.
-* **Bottom strip** (card, height 104 dp so its 72 dp button fits with 16 dp padding): trip summary text 22 sp (`₹24 · 4.1 km · 0:18`), then right-aligned: `FUEL CUT` good chip (only while `cut`), brake-heat bar 200 dp (only when `brake_idx ≥ 20`), and a secondary button `OLED ▸ 2` (cycles pages; label shows the next page number).
+
+#### Focus panel (centre card) — shows the one thing that matters right now
+Coolant is steady at ~90 °C almost all the time, so it lives in a small tile and only takes the centre when it's going wrong. The centre card instead adapts to the driving situation. Exactly **one** mode is shown; the mode name is the card's label (top-left, `label` style). Modes in **priority order** (a higher one replaces a lower one as soon as its entry condition holds):
+
+| # | Mode (label) | Enter when | Leave when | Hero (`valueXL` 72 sp) | Supporting content |
+| :-: | :--- | :--- | :--- | :--- | :--- |
+| 1 | **COOLANT** (label in `critText`) | `O.ect ≥ 100`, or a `COOLANT_OVERHEAT` / `FAN_NOT_RUNNING` / `OVERHEAT_HIGHWAY` event in the last 2 min — **immediately** | `ect < 98` for 30 s and no such event for 2 min | coolant °C in the zone colour inside the 240° gauge (spec below) | a crit/warn chip with the cause: "Fan may not be running", "Overheating at speed", "Coolant critical" |
+| 2 | **ROAD AHEAD** (Phase D) | road-memory look-ahead returns a point ≤ 8 s ahead | point passed, or 10 s | distance `80 m` | type 22 sp ("Speed breaker" / "Pothole"), "Slow to 15 km/h" 20 sp `ink2`, warn chip "Scrapes when loaded" if `scrape` |
+| 3 | **DESCENT** | `T.grade ≤ −2.3°` (≈ −4 %) for 5 s, or `T.brake_idx ≥ 40` | `grade > −1.2°` and `brake_idx < 30` for 10 s | grade `−5.4°` with a small down-slope glyph (filled `line` triangle) | BRAKE HEAT bar (20 dp, value right-aligned, `good` < 60 ≤ `warn` < 80 ≤ `crit`); chip: warn "Use 3rd gear" when `gear ≥ 4` or `gear = −1`, else good "Engine braking in 3rd" (actual gear) |
+| 4 | **CLIMB** | `T.grade ≥ +2.3°` for 5 s | `grade < +1.2°` for 10 s | grade `+6.1°` with an up-slope glyph | "Steepest so far +8.3°" (max of this climb) 20 sp `ink2`; chip: warn "▼ 2 · lugging" when `shift = DOWN`, else good "2nd · right gear" |
+| 5 | **IDLE** | `T.spd = 0` and `O.rpm > 400` for 10 s | `spd > 0` (immediately) | cost of this stop `₹0.9` | "this stop · 0:42 · 9 mL" 20 sp `ink2`; "₹1.30 per minute at idle" 20 sp `ink2`; "Today: 14 min idling · ₹18" 15 sp `ink3` |
+| 6 | **EFFICIENCY** (default) | otherwise | — | instant `T.kml` + `km/L` unit | "₹6.1 per km" (= `CONFIG.price ÷ kml`) 20 sp `ink2`; efficiency bar (below); "+0.6 km on zero fuel this trip" 15 sp `good` |
+
+* **Efficiency bar:** 16 dp track `line`, scale 0–30 km/L (values above 30 fill the bar), fill `good` when `kml ≥ trip average` else `ink2`; a 2.5 dp `ink` tick at the trip average (`trip_km ÷ trip_l`, shown once `trip_l ≥ 0.05`) with "trip avg 15.9" above it in 15 sp `ink3`; scale ends `0` / `30` in 15 sp `ink3`.
+* **Fuel cut** (`T.cut = true`) inside Efficiency: the hero becomes `FUEL CUT` (48 sp Bold `good`) with "0.0 L/h" below; the bar hides. The zero-fuel distance is integrated in the app: `Σ T.spd × Δt` while `cut`.
+* **Idle money** is integrated in the app from `T.lph × price × Δt` during the stop; daily totals reset at local midnight.
+* **Footer** (all modes except COOLANT): speed (`valueM`) + `km/h` + `· 2,450 rpm` (`body`, `ink2`) on the card's bottom line.
+* **Stability rules:** a mode must hold for 8 s before a *lower-priority* mode may replace it (prevents flicker on rolling roads); a *higher-priority* mode replaces immediately. No animation on change — the label and content just switch. Missing data → that mode's hero shows `--`, never a stale value.
+* **Setting:** Focus panel **Auto** (default) / **Always efficiency**. COOLANT still takes over in both (safety).
+* **Coolant gauge** (mode 1 only): 240° arc, 40→120 °C, stroke 18 dp, round caps; track `line`; zone ticks 4 dp just **outside** the arc: `info` 40–60, `warn` 100–103, `crit` 103–120; value arc and number in the zone colour; learned fan peak (`CONFIG.fan_peak`) as a small `ink3` tick on the outer edge.
+
+#### Tiles column
+* **COOLANT tile** (tall, ≈ 31 % of the column): label `COOLANT` with a right-aligned state word — `Cold` (`info`, < 60), `Normal` (`good`), `Hot` (`warnText`, 100–102), `Overheat` (`critText`, ≥ 103); value `valueL` 48 sp + `°C`; below it a **mini band**: 8 dp track `line` for 40–120 °C with the 100–103 segment `warn` and 103–120 `crit` painted on the track, a 16 dp `ink` marker dot (2.5 dp white ring) at the current value (dot takes the zone colour outside normal), and the learned fan peak as a 2 dp `ink3` tick.
+* `TRIP AVG` km/L, `GRADE` (signed; `--` when absent) and `BATTERY` (V; `warnText` < 12.4 V running, `critText` < 12.0 V) share the rest equally with `valueM` 32 sp.
+
+#### Bottom strip
+Card, height 104 dp (so its 72 dp button fits with 16 dp padding): trip summary text 22 sp (`₹24 · 4.1 km · 0:18`), then right-aligned: brake-heat bar 200 dp (only when `brake_idx ≥ 20` **and** the Focus panel is not in DESCENT, which already shows it) and a secondary button `OLED ▸ 2` (cycles pages; label shows the next page number). No fuel-cut chip here — the Focus panel shows it.
+
 * **Empty states** (centre of the content area, replacing the three cards): large `ic_drive` in `stale`, 24 sp `ink2` sentence: "Waiting for ESP32…" or "ESP32 connected — waiting for engine data", plus the ELM status in 15 sp `ink3` ("Connecting to OBDII…", "Car's computer not answering").
 
 ### 5.2 Alert banner
@@ -262,10 +287,11 @@ Single card, centered, max 760 dp wide. Title "Set up Co-Pilot" + one sentence. 
 
 1. Screenshots of every screen at **1024×600**, plus Drive at **1280×720** and **1920×720**, in **Light and Dark**, and the pill over Google Maps (day and night).
 2. Drive side-by-side with `diagrams/app_ui_mockup.svg`: same structure, proportions within ±10 %, same tokens.
-3. No colour or dimension literals outside the token files (grep the source for `#[0-9A-Fa-f]{6}` and `Color.rgb` outside `res/values` and `Ui.kt`).
-4. Font scale 1.3: no clipping or overlap on any screen.
-5. Every touch target ≥ 72 dp (rail 88 dp) — verify with layout bounds (`Developer options → Show layout bounds`).
-6. Every unknown value renders as `--` (test with Replay: unplug-ESP32 and stale-IMU segments).
-7. Driving lock: Replay a moving segment; all locked controls show the disabled style and helper text.
-8. Night switch: toggling system night mode (or Theme = Dark) swaps palettes without recreating the activity and without a flash.
-9. `adb shell dumpsys gfxinfo com.copilot.amaze`: no frame > 32 ms on Drive with the banner showing.
+3. Focus panel: Replay segments that trigger every mode (coolant ≥ 100 °C, descent, climb, idle stop, fuel cut, cruising); screenshot each and confirm the mode order, the 8 s hold rule and `--` for missing data.
+4. No colour or dimension literals outside the token files (grep the source for `#[0-9A-Fa-f]{6}` and `Color.rgb` outside `res/values` and `Ui.kt`).
+5. Font scale 1.3: no clipping or overlap on any screen.
+6. Every touch target ≥ 72 dp (rail 88 dp) — verify with layout bounds (`Developer options → Show layout bounds`).
+7. Every unknown value renders as `--` (test with Replay: unplug-ESP32 and stale-IMU segments).
+8. Driving lock: Replay a moving segment; all locked controls show the disabled style and helper text.
+9. Night switch: toggling system night mode (or Theme = Dark) swaps palettes without recreating the activity and without a flash.
+10. `adb shell dumpsys gfxinfo com.copilot.amaze`: no frame > 32 ms on Drive with the banner showing.
