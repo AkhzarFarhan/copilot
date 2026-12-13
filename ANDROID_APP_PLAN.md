@@ -502,10 +502,12 @@ After each step: run unit tests, build release, check APK size, and update the s
 
 | Phase | Status | Notes / measurements |
 | :--- | :--- | :--- |
-| F | Not started | |
-| A1 | Not started | |
-| A2 | Not started | |
-| A3 | Not started | |
-| B | Not started | |
-| C | Not started | |
-| D | Not started | |
+| F | Done (code) | `imu_out`, CONFIG/LIFETIME split, cached `status` replay with `again`, OVERSIZE, `cut_km`/`idle_s`; PlatformIO compiles. Hardware acceptance still pending (Phase 0–1 bench/drive). |
+| A1 | Done (code) | Skeleton, LineSplitter/Parser/CarState, Replay + sample, UsbLink + foreground service + auto-start. 19 JVM tests pass. |
+| A2 | Done (code) | ChimeSynth/AlertEngine with focus + heartbeat gating, SessionLogger, GpsSource + clock alignment. |
+| A3 | Done (code) | FocusMode + Drive screen (all six modes), pill overlay, onboarding. Debug APK 2.75 MB. |
+| B | Done (code) | Trip/Health/Tools/Settings/Diag screens with driving lock, keypad, confirm dialogs and command feedback. |
+| C | Done (code) | Trip history CSV, service ledger with due-status, fill-up wizard + fuel ledger, mechanic report. |
+| D | Done (code) | Road memory: geotag/cluster/pass counting/look-ahead warnings, Tools UI. Release (unsigned, R8) APK 0.21 MB. |
+
+**Build:** `testDebugUnitTest assembleDebug assembleRelease` green (19 tests). **Pending on-device:** §11.3 checks (no-BOOT-on-connect, reconnect, pill over Android Auto, ducking + buzzer handover, 30 min Full-log continuity, gfxinfo frame times) and the §0 performance table — run these on the head unit/car before relying on the app.
