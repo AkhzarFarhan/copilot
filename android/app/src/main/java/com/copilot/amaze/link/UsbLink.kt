@@ -12,6 +12,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.PowerManager
 import android.os.Process
+import android.os.SystemClock
 import com.hoho.android.usbserial.driver.Ch34xSerialDriver
 import com.hoho.android.usbserial.driver.ProbeTable
 import com.hoho.android.usbserial.driver.UsbSerialDriver
@@ -29,6 +30,8 @@ class UsbLink(
     companion object {
         const val ACTION_USB_PERMISSION = "com.copilot.amaze.USB_PERMISSION"
         private const val ACTION_USB_DETACHED = UsbManager.ACTION_USB_DEVICE_DETACHED
+        private const val PERMISSION_WAIT_MS = 60_000L
+        private const val DENIED_BACKOFF_MS = 30_000L
     }
 
     private val usbManager = context.getSystemService(Context.USB_SERVICE) as UsbManager
@@ -41,17 +44,32 @@ class UsbLink(
     @Volatile private var readThread: Thread? = null
     @Volatile private var running = false
     private var wakeLock: PowerManager.WakeLock? = null
+    /** When the permission dialog was last shown; 0 when no answer is awaited. */
+    @Volatile private var permissionAskedAtMs: Long = 0
+    /** When the user last said no; we don't ask again on the 2 s poll for a while. */
+    @Volatile private var permissionDeniedAtMs: Long = 0
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context, intent: Intent) {
             when (intent.action) {
                 ACTION_USB_PERMISSION -> {
-                    val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
-                    val device = intent.usbDeviceExtra()
-                    if (granted && device != null) openDevice(device)
-                    else onConnectionChanged(false, "USB permission denied")
+                    permissionAskedAtMs = 0
+                    val device = intent.usbDeviceExtra() ?: findDevice()
+                    // Trust the device's actual permission over the extra: some builds
+                    // deliver the answer without EXTRA_PERMISSION_GRANTED filled in.
+                    val granted = device != null && (usbManager.hasPermission(device) ||
+                        intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false))
+                    if (granted && device != null) {
+                        permissionDeniedAtMs = 0
+                        openDevice(device)
+                    } else {
+                        permissionDeniedAtMs = SystemClock.elapsedRealtime()
+                        onConnectionChanged(false, "USB permission denied")
+                    }
                 }
                 UsbManager.ACTION_USB_DEVICE_ATTACHED -> {
+                    // A fresh plug-in is a new chance to ask, even after an earlier "no".
+                    permissionDeniedAtMs = 0
                     intent.usbDeviceExtra()?.let { requestOrOpen(it) }
                 }
                 ACTION_USB_DETACHED -> {
@@ -85,14 +103,23 @@ class UsbLink(
 
     fun requestOrOpen(device: UsbDevice) {
         if (usbManager.hasPermission(device)) {
+            permissionAskedAtMs = 0
             openDevice(device)
-        } else {
-            val flags = if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_IMMUTABLE else 0
-            val intent = Intent(ACTION_USB_PERMISSION).setPackage(context.packageName)
-            val pending = PendingIntent.getBroadcast(context, 0, intent, flags)
-            usbManager.requestPermission(device, pending)
-            onConnectionChanged(false, "USB permission pending")
+            return
         }
+        val now = SystemClock.elapsedRealtime()
+        // One dialog at a time: the 2 s poll must not stack new requests while one is open.
+        if (permissionAskedAtMs > 0 && now - permissionAskedAtMs < PERMISSION_WAIT_MS) return
+        // After a "no", wait before asking again (a re-plug asks at once).
+        if (permissionDeniedAtMs > 0 && now - permissionDeniedAtMs < DENIED_BACKOFF_MS) return
+        permissionAskedAtMs = now
+        // The system fills in EXTRA_DEVICE / EXTRA_PERMISSION_GRANTED, so the intent
+        // must be mutable on Android 12+; it is explicit (package set) as Android 14 requires.
+        val flags = if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
+        val intent = Intent(ACTION_USB_PERMISSION).setPackage(context.packageName)
+        val pending = PendingIntent.getBroadcast(context, 0, intent, flags)
+        usbManager.requestPermission(device, pending)
+        onConnectionChanged(false, "USB permission pending")
     }
 
     fun tryOpenExisting(): Boolean {
@@ -113,7 +140,9 @@ class UsbLink(
         port = null
         runCatching { p?.close() }
         releaseWakeLock()
-        onConnectionChanged(false, "USB closed")
+        // Only report a close when something was actually open; openDevice() calls
+        // close() first and must not end the drive or flash "USB closed".
+        if (p != null) onConnectionChanged(false, "USB closed")
     }
 
     fun release() {
