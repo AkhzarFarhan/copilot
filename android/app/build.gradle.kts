@@ -11,8 +11,10 @@ android {
         applicationId = "com.copilot.amaze"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        // GitHub builds number themselves from the workflow run, so each one
+        // installs over the last; local builds stay 1 / "1.0".
+        versionCode = System.getenv("COPILOT_VERSION_CODE")?.toIntOrNull() ?: 1
+        versionName = System.getenv("COPILOT_VERSION_CODE")?.let { "1.0.$it" } ?: "1.0"
     }
 
     // Release signing comes from environment variables (the GitHub workflow fills

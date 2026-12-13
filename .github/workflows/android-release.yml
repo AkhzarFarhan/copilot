@@ -5,6 +5,8 @@ name: Android release APK
 # - setup-gradle caches the Gradle distribution, dependencies and the build cache
 # - parallel, cached, configuration-cached Gradle with a large heap
 # - only :app:assembleRelease; no tests and no release lint check in this job
+# Each build of main is published as a GitHub Release (tag v1.0.<run number>)
+# with the APK attached, and also kept as a run artifact.
 # Tick "Also run the unit tests" when starting it by hand to add a separate,
 # parallel test + debug build job (it never slows the release job).
 
@@ -26,7 +28,7 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  contents: read
+  contents: write   # to create the GitHub Release
 
 env:
   CI_FAST_RELEASE: "true"
@@ -71,20 +73,38 @@ jobs:
 
       - name: Build release APK
         env:
+          COPILOT_VERSION_CODE: ${{ github.run_number }}
           COPILOT_KEYSTORE_PASSWORD: ${{ secrets.COPILOT_KEYSTORE_PASSWORD }}
           COPILOT_KEY_ALIAS: ${{ secrets.COPILOT_KEY_ALIAS }}
           COPILOT_KEY_PASSWORD: ${{ secrets.COPILOT_KEY_PASSWORD }}
         run: ./gradlew :app:assembleRelease --parallel --build-cache --configuration-cache
 
-      - name: Name the APK
+      - name: Name and check the APK
         id: apk
         run: |
           src=$(ls app/build/outputs/apk/release/*.apk | head -n1)
-          name="copilot-release-${GITHUB_SHA::7}.apk"
+          version="1.0.${GITHUB_RUN_NUMBER}"
+          name="copilot-${version}.apk"
           cp "$src" "$RUNNER_TEMP/$name"
           echo "path=$RUNNER_TEMP/$name" >> "$GITHUB_OUTPUT"
           echo "name=$name" >> "$GITHUB_OUTPUT"
-          ls -l "$RUNNER_TEMP/$name"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n1)
+          badging=$("$bt/aapt2" dump badging "$RUNNER_TEMP/$name" | grep -E "^(package|sdkVersion|targetSdkVersion|application-label|launchable-activity|native-code)" | tr '\n' ' ')
+          signer=$("$bt/apksigner" verify --print-certs "$RUNNER_TEMP/$name" | grep -m1 "certificate DN" || echo "NOT SIGNED")
+          files=$(unzip -l "$RUNNER_TEMP/$name" | tail -n1 | awk '{print $2" files, "$1" bytes uncompressed"}')
+          dex=$(unzip -l "$RUNNER_TEMP/$name" | awk '/classes.*\.dex/{print $4" "$1}' | tr '\n' ' ')
+          size=$(stat -c %s "$RUNNER_TEMP/$name")
+          echo "::notice title=APK::$name, $size bytes. $files. dex: $dex"
+          echo "::notice title=Badging::$badging"
+          echo "::notice title=Signature::$signer"
+          {
+            echo "### $name ($size bytes)"
+            echo "- $files"
+            echo "- dex: $dex"
+            echo "- $badging"
+            echo "- $signer"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -92,6 +112,26 @@ jobs:
           path: ${{ steps.apk.outputs.path }}
           compression-level: 0
           if-no-files-found: error
+
+      # Every build of main also becomes a GitHub Release (tag v1.0.<run>)
+      # with the APK attached, shown under "Releases" on the repo page.
+      - name: Publish GitHub Release
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v${{ steps.apk.outputs.version }}"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            # A re-run of the same run: replace the APK on the existing release.
+            gh release upload "$tag" "${{ steps.apk.outputs.path }}" --repo "$GITHUB_REPOSITORY" --clobber
+            exit 0
+          fi
+          gh release create "$tag" "${{ steps.apk.outputs.path }}" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "Copilot ${{ steps.apk.outputs.version }}" \
+            --notes "Release APK built from main at ${GITHUB_SHA::7}. Install ${{ steps.apk.outputs.name }} on the head unit." \
+            --latest
 
   checks:
     if: github.event_name == 'workflow_dispatch' && inputs.run_checks
