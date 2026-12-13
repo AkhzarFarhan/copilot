@@ -1,0 +1,113 @@
+name: Android release APK
+
+# Builds the release APK from main as fast as GitHub's runners allow:
+# - the runner's preinstalled Android SDK (no SDK download step)
+# - setup-gradle caches the Gradle distribution, dependencies and the build cache
+# - parallel, cached, configuration-cached Gradle with a large heap
+# - only :app:assembleRelease; no tests and no release lint check in this job
+# Tick "Also run the unit tests" when starting it by hand to add a separate,
+# parallel test + debug build job (it never slows the release job).
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "android/**"
+      - ".github/workflows/android-release.yml"
+  workflow_dispatch:
+    inputs:
+      run_checks:
+        description: "Also run the unit tests and a debug build (separate job)"
+        type: boolean
+        default: false
+
+concurrency:
+  group: android-release-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CI_FAST_RELEASE: "true"
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          # Only main writes the cache, so every run on main reuses the last one.
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+
+      # Keep the runner's debug key between runs so the fallback signature stays
+      # the same and new APKs install over old ones. Not used once the release
+      # keystore secrets below are set.
+      - name: Restore debug signing key
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: copilot-debug-keystore-v1
+
+      - name: Decode release keystore (only if the secret is set)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.COPILOT_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "COPILOT_KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build release APK
+        env:
+          COPILOT_KEYSTORE_PASSWORD: ${{ secrets.COPILOT_KEYSTORE_PASSWORD }}
+          COPILOT_KEY_ALIAS: ${{ secrets.COPILOT_KEY_ALIAS }}
+          COPILOT_KEY_PASSWORD: ${{ secrets.COPILOT_KEY_PASSWORD }}
+        run: ./gradlew :app:assembleRelease --parallel --build-cache --configuration-cache
+
+      - name: Name the APK
+        id: apk
+        run: |
+          src=$(ls app/build/outputs/apk/release/*.apk | head -n1)
+          name="copilot-release-${GITHUB_SHA::7}.apk"
+          cp "$src" "$RUNNER_TEMP/$name"
+          echo "path=$RUNNER_TEMP/$name" >> "$GITHUB_OUTPUT"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          ls -l "$RUNNER_TEMP/$name"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.apk.outputs.name }}
+          path: ${{ steps.apk.outputs.path }}
+          compression-level: 0
+          if-no-files-found: error
+
+  checks:
+    if: github.event_name == 'workflow_dispatch' && inputs.run_checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: true
+      - name: Unit tests and debug build
+        run: ./gradlew :app:testDebugUnitTest :app:assembleDebug --parallel --build-cache --configuration-cache

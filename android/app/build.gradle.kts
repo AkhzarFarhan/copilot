@@ -15,8 +15,28 @@ android {
         versionName = "1.0"
     }
 
+    // Release signing comes from environment variables (the GitHub workflow fills
+    // them from repository secrets). Without them a local release build stays
+    // unsigned; on GitHub (CI set) it falls back to the debug key so the APK installs.
+    val releaseKeystore = System.getenv("COPILOT_KEYSTORE_FILE")
+    signingConfigs {
+        if (releaseKeystore != null) {
+            create("release") {
+                storeFile = file(releaseKeystore)
+                storePassword = System.getenv("COPILOT_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("COPILOT_KEY_ALIAS")
+                keyPassword = System.getenv("COPILOT_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
+            signingConfig = when {
+                releaseKeystore != null -> signingConfigs.getByName("release")
+                System.getenv("CI") != null -> signingConfigs.getByName("debug")
+                else -> null
+            }
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
@@ -36,6 +56,11 @@ android {
     }
     kotlinOptions {
         jvmTarget = "17"
+    }
+    lint {
+        // The fast GitHub release job skips the release lint check (lintVital);
+        // local and Android Studio release builds still run it.
+        checkReleaseBuilds = System.getenv("CI_FAST_RELEASE") == null
     }
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
