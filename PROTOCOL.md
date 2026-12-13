@@ -97,7 +97,8 @@ Only the fields that arrived in that reply are present. Values are rounded to 0.
 | `clutch_kj` | kJ | Clutch slip heat this trip |
 | `vent_c`, `amb_c`, `cabin_c` | °C | DS18B20 probes, present only if fitted and assigned |
 | `vbat` | V | INA226 battery voltage, present only if fitted |
-| `hb` | bool | Handbrake engaged, present only if `handbrake` is enabled |
+| `hb` | bool | Handbrake pin reads engaged (raw), present only if `handbrake` is enabled |
+| `hb_fault` | bool | Handbrake input judged broken (alarm muted); present with `hb` |
 | `obd_hz` | Hz | Measured fast-lane rate |
 | `bt` | bool | ELM327 connected |
 
@@ -120,7 +121,7 @@ The firmware already applies the cooldown listed; the app may add its own deboun
 | Event | Prio | Chime | Cooldown | Extra fields | Trigger |
 | :--- | :---: | :--- | :---: | :--- | :--- |
 | `HILL_ROLLBACK` | 1 | `radar_beep` | 5 s | — | Stopped on > 3° incline, forward force drops (rolling back) |
-| `HANDBRAKE_DRIVING` | 1 | `alert_urgent` | 5 s | — | Handbrake on above 3 km/h for 1 s |
+| `HANDBRAKE_DRIVING` | 1 | `alert_urgent` | 5 s (hand-gated in `coach()`) | — | Handbrake on above 3 km/h for 1 s |
 | `HANDBRAKE_SENSOR_FAULT` | 2 | `soft_bell` | once per boot | — | After 3 handbrake alarms, still "engaged" for 60 s above 20 km/h: a broken sensor wire reads as engaged. The handbrake alarm is muted until the next boot. |
 | `COOLANT_OVERHEAT` | 1 | `alert_urgent` | 60 s | — | Coolant ≥ 103 °C |
 | `FAN_NOT_RUNNING` | 1 | `alert_urgent` | 120 s | — | Stationary, above learned fan peak + 3 °C and rising |

@@ -225,7 +225,7 @@ flowchart TD
   - Speed-density fuel estimate corrected by 2–3 full-tank fill-ups → ₹ per trip / ₹ per km.
   - "Fuel cut" indicator while engine braking in gear (`0103` decel fuel cut).
 - [ ] **5.4 Usage-Based Service Reminders:** engine hours, idle hours, cold starts, short trips.
-- [ ] **5.5 Handbrake-On Alarm:** read the existing handbrake switch wire with Circuit 2 of [**WIRING_AND_CONNECTIONS.md**](WIRING_AND_CONNECTIONS.md), using a 47–100 kΩ series resistor so the `BRAKE` lamp doesn't glow.
+- [ ] **5.5 Handbrake-On Alarm:** read the existing handbrake switch wire with Circuit 2 of [**WIRING_AND_CONNECTIONS.md**](WIRING_AND_CONNECTIONS.md), using a 47–100 kΩ series resistor so the `BRAKE` lamp doesn't glow. A broken wire reads as "engaged": after 3 alarms + 60 s above 20 km/h the firmware raises one `HANDBRAKE_SENSOR_FAULT` and mutes the alarm until the pin reads released (or next boot).
 - [ ] **5.6 AC Health, Outside & Cabin Temperature (3x DS18B20 on `D18`):**
   - **Vent probe:** between the centre AC vent slats. **Cabin probe:** shaded, out of the AC airflow (under the passenger seat edge or low on the console side). **Outside probe:** behind the lower front grille, away from the radiator.
   - AC health: while the vent is ≥4°C below the cabin for 5 minutes, a vent above 14°C with the cabin above 27°C triggers *"AC is not cooling well."*

@@ -224,7 +224,7 @@ void emitLine(const char* s)
 {
   if (!outRb) return;
   size_t len = strlen(s);
-  if (len >= OUT_LINE_MAX) len = OUT_LINE_MAX - 1;
+  if (len >= OUT_LINE_MAX) { len = OUT_LINE_MAX - 1; noteDropped(); }
   if (xRingbufferSend(outRb, s, len, 0) != pdTRUE) noteDropped();   // drop if full, as before
 }
 
@@ -964,8 +964,11 @@ void obdTask(void*)
         // Without multi-PID, RPM + speed every cycle, others in rotation
         static const uint8_t core[] = {0x0C, 0x0D};
         ok = queryPids(&core[0], 1, false) && queryPids(&core[1], 1, true);
-        uint8_t extra = fast[2 + (singleIdx++ % max(1, nFast - 2))];
-        if (nFast > 2) queryPids(&extra, 1, false);
+        if (nFast > 2)
+        {
+          uint8_t extra = fast[2 + (singleIdx++ % (nFast - 2))];
+          queryPids(&extra, 1, false);
+        }
         if (obd.hasMaf)
         {
           uint8_t m = 0x10; queryPids(&m, 1, false);
@@ -1427,8 +1430,7 @@ void pollDs(float speedKmh)
   {
     lastScan = now;
     dsRescan();
-    last = now;                                  // give the new conversion a full second
-    return;
+    return;   // conversion just requested; next 1 Hz tick reads it (last untouched)
   }
   if (dsCount == 0) return;
   if (now - last < 1000) return;
@@ -1478,9 +1480,13 @@ void pollDs(float speedKmh)
 }
 
 bool hbFault = false;          // handbrake input judged broken this boot (alarm muted)
+bool handbrakeRaw()
+{
+  return cfg.handbrakeEnabled && digitalRead(PIN_HANDBRAKE) == HIGH;
+}
 bool handbrakeOn()
 {
-  return cfg.handbrakeEnabled && !hbFault && digitalRead(PIN_HANDBRAKE) == HIGH;
+  return handbrakeRaw() && !hbFault;
 }
 
 bool canOk = false;
@@ -2040,6 +2046,7 @@ void coach(const ObdState& o)
   static uint32_t lugSince = 0;
   float grade = isnan(dv.gradeDeg) ? 0 : dv.gradeDeg;   // unknown grade (IMU stale) → treat as flat
   bool lug = dv.gear >= 3 && o.rpm < 1450 && (o.load > 65 || o.thr > 35 || grade > 3.5f);
+  bool gradeKnown = imuFresh();   // eco-upshift must not fire on a guessed-flat grade
   if (lug)
   {
     if (!lugSince) lugSince = millis();
@@ -2055,7 +2062,7 @@ void coach(const ObdState& o)
 
   // Eco upshift: visual only (telemetry fields)
   static uint32_t ecoSince = 0;
-  bool eco = dv.gear >= 1 && dv.gear < 5 && o.rpm > 2350 && o.load < 45 && o.thr < 30 && grade < 2;
+  bool eco = gradeKnown && dv.gear >= 1 && dv.gear < 5 && o.rpm > 2350 && o.load < 45 && o.thr < 30 && grade < 2;
   if (eco)
   {
     if (!ecoSince) ecoSince = millis();
@@ -2108,7 +2115,7 @@ void coach(const ObdState& o)
   else
   {
     hbSince = 0;
-    if (!handbrakeOn()) hbFastMs = 0;     // sensor reads released: it works
+    if (!handbrakeRaw()) { hbFastMs = 0; hbFault = false; }   // wire reads released: sensor works again
   }
 }
 
@@ -2129,7 +2136,7 @@ void fanCheck(const ObdState& o)
   // Learn the idle sawtooth peak
   static float runMax = 0;
   static int peaks = 0;
-  if (o.speed < 5 && o.ect >= 85)
+  if (!(o.speed >= 5) && o.ect >= 85)   // slow, or speed unknown (OBD dropout): still learn
   {
     runMax = max(runMax, o.ect);
     if (runMax - o.ect >= 2 && runMax > 88)
@@ -2143,7 +2150,7 @@ void fanCheck(const ObdState& o)
 
   float peak = cfg.fanPeakC > 0 ? cfg.fanPeakC : 97;
   if (o.ect >= 103) emitEvent("COOLANT_OVERHEAT", 1, "Coolant temperature critical. AC off, heater full hot, blower full. Pull over safely.", "alert_urgent", 60000);
-  else if (o.speed < 5 && o.ect > peak + 3 && slope > 0.02f)
+  else if (!(o.speed >= 5) && o.ect > peak + 3 && slope > 0.02f)
   emitEvent("FAN_NOT_RUNNING", 1, "Radiator fan may not be running. AC off, heater full hot, blower full.", "alert_urgent", 120000);
   else if (o.speed > 60 && o.ect > peak + 3 && slope > 0.02f)
   emitEvent("OVERHEAT_HIGHWAY", 1, "Engine heating at speed. Pull over safely and switch off.", "alert_urgent", 120000);
@@ -2297,7 +2304,7 @@ void emitTelemetry(const ObdState& o)
   if (!isnan(outsideC)) d["amb_c"] = roundf(outsideC * 10) / 10;
   if (!isnan(cabinC)) d["cabin_c"] = roundf(cabinC * 10) / 10;
   if (inaOk && !isnan(inaVolt) && !inaLeadOff) d["vbat"] = roundf(inaVolt * 100) / 100;
-  if (cfg.handbrakeEnabled) d["hb"] = handbrakeOn();
+  if (cfg.handbrakeEnabled) { d["hb"] = handbrakeRaw(); d["hb_fault"] = hbFault; }
   d["obd_hz"] = roundf(o.fastHz * 10) / 10;
   d["bt"] = o.connected;
   emitJson(d);
@@ -2814,12 +2821,12 @@ void loop()
   if (now - last1 >= 1000)
   {
     last1 = now;
-    rtcStore();
     pollDs(isnan(o.speed) ? 0 : o.speed * cfg.speedCal);
     if (o.connected)
     {
       fanCheck(o); slowLogic(o);
     }
+    rtcStore();   // after slowLogic: snapshot includes this second's counters
   }
 
   if (now - last5 >= 200)
