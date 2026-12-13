@@ -14,6 +14,8 @@ import com.copilot.amaze.data.DtcTable
 import com.copilot.amaze.state.AlertSnapshot
 import java.util.Locale
 
+private const val UTTERANCE_PREFIX = "copilot-"
+
 class AlertEngine(
     private val context: Context,
     private val prefs: AppPrefs,
@@ -26,6 +28,9 @@ class AlertEngine(
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private var starting = false
+    // Audio route the chimes were built for; rebuilt when Settings change it.
+    private var builtChannel: String? = null
+    private var builtBoost: Int? = null
 
     @Volatile var ready: Boolean = false
         private set
@@ -35,9 +40,24 @@ class AlertEngine(
     private var playing = false
     private val lastPlayed = mutableMapOf<String, Long>()
 
+    /**
+     * Bumped for every alert that starts playing. Delayed steps (speech after the
+     * chime, the safety finish timer) and TTS callbacks carry the generation they
+     * were made for and do nothing if a newer alert (e.g. a P1) has taken over, so
+     * leftovers from the previous alert can't drop focus/ducking mid-P1.
+     */
+    private var generation = 0
+
     fun start() {
         if (starting || ready) return
         starting = true
+        buildSynth()
+        createTts()
+        ready = (synthesizer?.readyCount() ?: 0) > 0
+    }
+
+    private fun buildSynth() {
+        synthesizer?.release()
         val scale = when (prefs.volumeBoostPercent) {
             25, 50 -> 1.0f
             else -> 0.85f
@@ -45,13 +65,21 @@ class AlertEngine(
         val synth = ChimeSynth(attributes(), scale)
         synth.prepare()
         synthesizer = synth
-        createTts()
-        ready = synth.readyCount() > 0
+        builtChannel = prefs.alertChannel
+        builtBoost = prefs.volumeBoostPercent
+        tts?.let { engine -> runCatching { engine.setAudioAttributes(attributes(speech = true)) } }
+    }
+
+    /** Picks up a changed alert channel or volume boost from Settings before the next sound. */
+    private fun refreshRouteIfChanged() {
+        if (builtChannel != prefs.alertChannel || builtBoost != prefs.volumeBoostPercent) buildSynth()
     }
 
     fun stop() {
+        generation++
         mainHandler.removeCallbacksAndMessages(null)
         synthesizer?.stop()
+        runCatching { tts?.stop() }
         abandonFocus()
         queue.clear()
         playing = false
@@ -74,7 +102,7 @@ class AlertEngine(
         onAlert(alert)
         if (!alert.audio) return
         if (alert.id == "REDLINE_BEEP") {
-            playChime(alert, interrupt = false)
+            mainHandler.post { if (!playing) playChime(alert, interrupt = false) }
             return
         }
         val text = spokenText(alert)
@@ -90,6 +118,7 @@ class AlertEngine(
         if (!shouldSound) return
         mainHandler.post {
             if (alert.priority == 1) {
+                // P1 cuts off whatever is playing or speaking, and drops queued P2/P3.
                 queue.clear()
                 playNow(Queued(alert, text))
                 return@post
@@ -105,30 +134,45 @@ class AlertEngine(
     }
 
     fun testChime(name: String) {
-        mainHandler.post { playChime(name, interrupt = true) }
+        mainHandler.post {
+            refreshRouteIfChanged()
+            playChime(name, interrupt = true)
+        }
     }
 
     fun testSpeech() {
         mainHandler.post {
+            refreshRouteIfChanged()
+            val gen = ++generation
+            playing = true
             requestFocus(transient = true)
-            speak("Co-Pilot voice test", interrupt = true)
+            speak("Co-Pilot voice test", gen)
+            mainHandler.postDelayed({ finishCurrent(gen) }, 6000L)
         }
     }
 
     private fun playNow(item: Queued) {
+        refreshRouteIfChanged()
+        val gen = ++generation
         playing = true
-        requestFocus(transient = item.alert.priority == 1)
+        // Stop anything still sounding from the previous alert before taking focus.
+        runCatching { tts?.stop() }
         synthesizer?.stop()
-        playChime(item.alert.chime ?: "soft_bell", interrupt = true)
-        val delay = chimeDurationMs(item.alert.chime)
+        abandonFocus()
+        requestFocus(transient = item.alert.priority == 1)
+        val chime = item.alert.chime ?: defaultChime(item.alert.priority)
+        playChime(chime, interrupt = true)
+        val delay = chimeDurationMs(chime)
         if (item.text.isNotBlank()) {
             mainHandler.postDelayed({
-                speak(item.text, interrupt = false)
-                if (!ttsReady) finishCurrent()
+                if (gen != generation) return@postDelayed
+                if (!speak(item.text, gen)) finishCurrent(gen)
             }, delay)
-            mainHandler.postDelayed({ finishCurrent() }, delay + 5000L)
+            // Safety net if the TTS engine never reports done.
+            val speechBudget = 4000L + item.text.length * 90L
+            mainHandler.postDelayed({ finishCurrent(gen) }, delay + speechBudget)
         } else {
-            mainHandler.postDelayed({ finishCurrent() }, delay)
+            mainHandler.postDelayed({ finishCurrent(gen) }, delay)
         }
     }
 
@@ -137,8 +181,8 @@ class AlertEngine(
         playNow(item)
     }
 
-    private fun finishCurrent() {
-        if (!playing) return
+    private fun finishCurrent(gen: Int) {
+        if (gen != generation || !playing) return
         playing = false
         abandonFocus()
         playNext()
@@ -198,37 +242,38 @@ class AlertEngine(
                     }
                 }
                 tts?.setSpeechRate(1.05f)
+                // Speech goes out on the same channel as the chimes (Settings › Alert channel),
+                // not on media volume.
+                runCatching { tts?.setAudioAttributes(attributes(speech = true)) }
                 tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) = Unit
-                    override fun onDone(utteranceId: String?) { mainHandler.post { finishCurrent() } }
+                    override fun onDone(utteranceId: String?) { onUtteranceEnded(utteranceId) }
                     @Deprecated("deprecated")
-                    override fun onError(utteranceId: String?) { mainHandler.post { finishCurrent() } }
-                    override fun onError(utteranceId: String?, errorCode: Int) {
-                        mainHandler.post { finishCurrent() }
-                    }
+                    override fun onError(utteranceId: String?) { onUtteranceEnded(utteranceId) }
+                    override fun onError(utteranceId: String?, errorCode: Int) { onUtteranceEnded(utteranceId) }
+                    override fun onStop(utteranceId: String?, interrupted: Boolean) { onUtteranceEnded(utteranceId) }
                 })
                 ttsReady = chosen != null
             }
         }
     }
 
-    private fun speak(text: String, interrupt: Boolean) {
-        if (text.isBlank()) return
+    private fun onUtteranceEnded(utteranceId: String?) {
+        val gen = utteranceId?.removePrefix(UTTERANCE_PREFIX)?.toIntOrNull() ?: return
+        mainHandler.post { finishCurrent(gen) }
+    }
+
+    /** Speaks [text] for alert generation [gen], replacing any speech in progress. */
+    private fun speak(text: String, gen: Int): Boolean {
+        if (text.isBlank()) return false
         val engine = tts
-        if (engine == null || !ttsReady) {
-            if (!interrupt) finishCurrent()
-            return
-        }
-        val mode = if (interrupt) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
-        val boost = when (prefs.volumeBoostPercent) {
-            25 -> 1.25f
-            50 -> 1.5f
-            else -> 1f
-        }
+        if (engine == null || !ttsReady) return false
+        // KEY_PARAM_VOLUME is 0..1; values above 1 are invalid, so speech always uses full
+        // stream volume. "Volume boost" raises the chime level instead.
         val params = android.os.Bundle().apply {
-            putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, boost)
+            putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1f)
         }
-        engine.speak(text, mode, params, "copilot-${System.nanoTime()}")
+        return engine.speak(text, TextToSpeech.QUEUE_FLUSH, params, UTTERANCE_PREFIX + gen) == TextToSpeech.SUCCESS
     }
 
     private fun requestFocus(transient: Boolean) {
