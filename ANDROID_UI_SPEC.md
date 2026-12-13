@@ -287,7 +287,7 @@ Single card, centered, max 760 dp wide. Title "Set up Co-Pilot" + one sentence. 
 
 1. Screenshots of every screen at **1024×600**, plus Drive at **1280×720** and **1920×720**, in **Light and Dark**, and the pill over Google Maps (day and night).
 2. Drive side-by-side with `diagrams/app_ui_mockup.svg`: same structure, proportions within ±10 %, same tokens.
-3. Focus panel: replay `sample_drive.jsonl` (ANDROID_APP_PLAN §11.2 — it contains a segment for every mode plus stale-IMU and ELM-drop stretches); screenshot each mode (coolant ≥ 100 °C, descent, climb, idle stop, fuel cut, cruising) and confirm the mode order, the 8 s hold rule and `--` for missing data.
+3. Focus panel: replay `sample_drive.jsonl` (ANDROID_APP_PLAN §11.2 — it contains a segment for every mode plus stale-IMU and ELM-drop stretches); screenshot each mode (coolant ≥ 100 °C, descent, climb, idle stop, fuel cut, cruising) and confirm the mode order, the 8 s hold rule and `--` for missing data. The same rules are unit-tested in `FocusModeTest` (ANDROID_APP_PLAN §11.1); both must pass.
 4. No colour or dimension literals outside the token files (grep the source for `#[0-9A-Fa-f]{6}` and `Color.rgb` outside `res/values` and `Ui.kt`).
 5. Font scale 1.3: no clipping or overlap on any screen.
 6. Every touch target ≥ 72 dp (rail 88 dp) — verify with layout bounds (`Developer options → Show layout bounds`).

@@ -8,7 +8,7 @@
 * Target device: aftermarket Android head unit, **2 GB RAM**, landscape (typically 1024×600 or 1280×720), runs Wireless Android Auto through a projection app (ZLink-type). Google Play Services may be missing. Treat it as a slow phone that must never lag.
 * The app does not exist yet. Create it under `android/` at the repository root.
 * **Branch:** work on your own branch (e.g. `app-impl`), never on a `claude/*` branch — another session pushes there. The user merges to `main`.
-* **Build environment:** Gradle builds, unit tests, the emulator and installs run in **Android Studio on the user's PC** (bundles JDK 17, the Android SDK, emulator and adb). If your own environment has no Android SDK, commit sources and state "build unverified" in the commit message; the user builds.
+* **Build environment:** Gradle builds, unit tests, the emulator and installs run in **Android Studio on the user's PC** (bundles JDK 17, the Android SDK, emulator and adb). If your own environment has no Android SDK, commit sources and state "build unverified" in the commit message; the user builds. Every commit must build green — see the rule at the end of §12.
 * **Signing:** debug-signed until the end of Phase A3; then create a local release keystore for the §0 performance measurements. The keystore and its passwords never enter git (`.gitignore` it; passwords in `~/.gradle/gradle.properties`).
 * **Step 0 is already done:** this file and [ANDROID_UI_SPEC.md](ANDROID_UI_SPEC.md) already include the review corrections (CONFIG/LIFETIME split, spinlock rule, `org.json` test dependency, conditional `imu_out`, `cut_km`/`idle_s`, `configChanges`, sample-drive coverage). Start at Phase F.
 
@@ -163,6 +163,7 @@ proto/Proto.kt              string constants: line kinds, event IDs, chime names
 proto/Parser.kt             org.json → CarState updates, events, summaries
 state/CarState.kt           mutable state + staleness + snapshot()
 state/Snapshot.kt           immutable copy read by the UI
+state/FocusMode.kt          Focus panel mode selector: pure Kotlin, no Android imports, clock passed in (unit-tested)
 service/CopilotService.kt   foreground service: owns everything below
 service/UsbAttachActivity.kt  invisible activity launched by USB_DEVICE_ATTACHED
 service/BootReceiver.kt     BOOT_COMPLETED → start service
@@ -441,6 +442,13 @@ Button on Health → writes `report_yyyyMMdd.txt` (plain text) to the logs folde
 * `LineSplitterTest`: split across chunk boundaries, `\r\n`, oversize lines, `I` fast path untouched.
 * `ParserTest`: one example of every line type copied from PROTOCOL.md (including `LIFETIME`, `OVERSIZE`, and `T` with `cut_km`/`idle_s`); T-snapshot semantics (absent field → null); `again:true`; unknown kinds/events ignored; malformed JSON counted, no crash.
 * `ClockAlignTest`: minimum-offset logic and reset on BOOT.
+* `FocusModeTest` (drives `state/FocusMode.kt` with a fake clock and hand-built snapshots; rules from ANDROID_UI_SPEC §5.1):
+  * each mode's entry and exit condition, including the dwell times (5 s for DESCENT/CLIMB grade entry, 10 s for IDLE entry, 10 s DESCENT/CLIMB exit, 30 s + 2 min COOLANT exit);
+  * priority order COOLANT > ROAD AHEAD > DESCENT > CLIMB > IDLE > EFFICIENCY when several conditions hold at once;
+  * a higher-priority mode takes over **immediately**; a lower-priority mode waits until the current mode has been shown for **8 s**;
+  * IDLE leaves as soon as `spd > 0`;
+  * with **Always efficiency** set, DESCENT/CLIMB/IDLE never show but COOLANT still takes over;
+  * missing input (`grade`, `brake_idx` or `ect` null) never enters a mode on stale data, and the shown mode's hero reports `--`.
 * `FillUpTest`, `RoadMemoryTest` (cluster, pass counting, look-ahead geometry) in their phases.
 
 ### 11.2 Replay source (debug builds)
@@ -467,18 +475,24 @@ Button on Health → writes `report_yyyyMMdd.txt` (plain text) to the logs folde
 
 ## 12. Implementation order checklist (for the executing model)
 
-1. **F1, F2, F3** firmware + PROTOCOL.md updates → compile → commit. (Step 0 — the doc corrections — is already in this file.)
+1. **F1, F2, F3** firmware + PROTOCOL.md updates (rows for every new or moved field: `imu_out`, `LIFETIME`, `OVERSIZE`, `again`, `cut_km`, `idle_s`) → compile → **one** commit holding both. (Step 0 — the doc corrections — is already in this file.)
 2. Project skeleton, manifest, device filter, `android/README.md` → builds empty app → commit.
 3. `LineSplitter` + tests, `Parser` + `CarState` + tests → commit.
-4. **Replay source + `sample_drive.jsonl`** (§11.2) → verify on the emulator → commit. Lets all UI and alert work proceed without the car.
+4. **Replay source + `sample_drive.jsonl`** → verify on the emulator → commit. The sample must contain all nine segments listed in §11.2, in that order (including the boot pending DTC and the `ROAD` event). Lets all UI and alert work proceed without the car.
 5. `UsbLink` + `CopilotService` + auto-start paths + a temporary debug screen listing line counts → verify on device → commit.
 6. `ChimeSynth` + `AlertEngine` + heartbeat → verify ducking and buzzer handover → commit.
 7. `SessionLogger` + `GpsSource` + clock alignment → verify files → commit.
-8. Drive screen (gear card, Focus panel, tiles, bottom strip) + status cluster + alert banner, per ANDROID_UI_SPEC §5.1 → verify every mode with the sample replay → commit.
+8. `FocusMode` + `FocusModeTest` first, then the Drive screen (gear card, Focus panel, tiles, bottom strip) + status cluster + alert banner, per ANDROID_UI_SPEC §5.1 → verify every mode with the sample replay → commit.
 9. Pill overlay → verify over Android Auto → commit.
 10. Onboarding → commit. **(End of A: daily-usable.)** Create the local release keystore now and record the §0 performance numbers.
 11. Trip, Health, Tools, Settings, Diag screens with command feedback → commit.
 12. Phase C features, then Phase D.
+
+**Build green before every commit (from step 2 on).** End every step with
+```bash
+./gradlew testDebugUnitTest assembleDebug
+```
+run from `android/`, and commit only when both pass. Never commit a red build or a skipped/disabled test to get green. If your environment cannot run Gradle (no Android SDK), commit with "build unverified" in the message and stop after that step; the user runs the same command in Android Studio's terminal on their PC and reports any errors back before you start the next step. Step 1 (firmware) is green when PlatformIO compiles `copilot/` without errors.
 
 After each step: run unit tests, build release, check APK size, and update the status table below.
 
