@@ -7,7 +7,7 @@ import java.util.Calendar
 import java.util.Locale
 
 /** Crash-safe persisted app-side accumulators and Phase C ledgers. */
-class AppStateStore(context: Context) {
+class AppStateStore(context: Context) : com.copilot.amaze.state.SessionPersistence {
     private val dir = File(context.filesDir, "copilot").apply { mkdirs() }
     private val prefs = context.getSharedPreferences("app_state", Context.MODE_PRIVATE)
 
@@ -41,6 +41,25 @@ class AppStateStore(context: Context) {
     var currentStopLitres: Double
         get() = prefs.getString("current_stop_litres", "0")?.toDoubleOrNull() ?: 0.0
         set(v) { prefs.edit().putString("current_stop_litres", v.toString()).apply() }
+
+    /** One write for the running stop instead of three (called at most every few seconds). */
+    fun saveCurrentStop(startedMs: Long, litres: Double, cost: Double) {
+        prefs.edit().putLong("current_stop_ms", startedMs)
+            .putString("current_stop_litres", litres.toString())
+            .putString("current_stop_cost", cost.toString()).apply()
+    }
+
+    /** Adds a finished drive's idle seconds to today's total (resets on a new day). */
+    fun addTodayIdleSeconds(seconds: Double) {
+        todayIdleSeconds = todayIdleSeconds + seconds
+    }
+
+    override fun loadProgress(): String? = prefs.getString("session_progress", null)
+
+    override fun saveProgress(json: String?) {
+        // commit(): this is the copy that survives a power cut, and it runs on the worker thread.
+        prefs.edit().putString("session_progress", json).commit()
+    }
 
     var fuelSinceFillLitres: Double
         get() = prefs.getString("fuel_since_fill_l", "0")?.toDoubleOrNull() ?: 0.0

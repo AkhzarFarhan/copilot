@@ -30,7 +30,10 @@ data class RoadPoint(
 data class RoadWarning(val point: RoadPoint, val distanceM: Double, val etaSeconds: Double)
 
 /** Pure accumulators and geo helpers used by the service; persistence is delegated. */
-class AppSideState(private val store: AppStateStore?) {
+class AppSideState(
+    private val store: AppStateStore?,
+    private val dayKey: () -> String = { java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.US).format(java.util.Date()) }
+) {
     var currentStopLitres: Double = store?.currentStopLitres ?: 0.0
         private set
     var currentStopStartedMs: Long = store?.currentStopMs ?: 0L
@@ -41,6 +44,13 @@ class AppSideState(private val store: AppStateStore?) {
         private set
     var todayIdleCostRupees: Double = store?.todayIdleCost ?: 0.0
         private set
+
+    /** Idle seconds the current drive started from (set by the service from the session tracker). */
+    @Volatile var sessionIdleBaseSeconds: Double? = null
+
+    private var currentDay: String = dayKey()
+    private var lastDayCheckMs: Long = 0
+    private var lastStopPersistMs: Long = 0
 
     var luggingCount: Int = 0
     var harshAccelCount: Int = 0
@@ -59,27 +69,31 @@ class AppSideState(private val store: AppStateStore?) {
         val dtSeconds = if (lastSnapshotMs > 0) ((nowMs - lastSnapshotMs) / 1000.0).coerceIn(0.0, 10.0) else 0.0
         val price = snapshot.price ?: previous?.price ?: 105.0
         val stopped = snapshot.speedCorrected == 0.0 && snapshot.rpm != null && (snapshot.rpm ?: 0.0) > 400.0
+        checkDayRollover(nowMs)
+        // A stop saved before a reboot carries an old clock value; restart it.
+        if (currentStopStartedMs > nowMs) currentStopStartedMs = nowMs
         if (stopped) {
             if (currentStopStartedMs == 0L) {
                 currentStopStartedMs = nowMs
                 currentStopLitres = 0.0
                 currentStopCostRupees = 0.0
+                lastStopPersistMs = 0L
             }
             val litres = (snapshot.fuelLph ?: 0.0) * dtSeconds / 3600.0
             currentStopLitres += litres
             currentStopCostRupees += litres * price
-            store?.currentStopLitres = currentStopLitres
-            store?.currentStopMs = currentStopStartedMs
-            store?.currentStopCost = currentStopCostRupees
+            // Saved every 10 s, not on every update (keeps storage quiet while idling).
+            if (nowMs - lastStopPersistMs >= 10_000L) {
+                lastStopPersistMs = nowMs
+                store?.saveCurrentStop(currentStopStartedMs, currentStopLitres, currentStopCostRupees)
+            }
         } else if (previous != null && previous.speedCorrected == 0.0 && currentStopStartedMs != 0L) {
             todayIdleCostRupees += currentStopCostRupees
             store?.todayIdleCost = todayIdleCostRupees
             currentStopStartedMs = 0L
             currentStopLitres = 0.0
             currentStopCostRupees = 0.0
-            store?.currentStopMs = 0L
-            store?.currentStopLitres = 0.0
-            store?.currentStopCost = 0.0
+            store?.saveCurrentStop(0L, 0.0, 0.0)
         }
         countHarsh(snapshot, nowMs)
         snapshot.coolant?.let { value ->
@@ -106,8 +120,32 @@ class AppSideState(private val store: AppStateStore?) {
         if (countOnce("lugging", nowMs)) luggingCount++
     }
 
-    fun todayIdleSeconds(currentSessionIdleS: Double?): Double =
-        todayIdleSecondsFinished + (currentSessionIdleS ?: 0.0)
+    /** Finished drives today plus the part of the current drive's idle counter since it started. */
+    fun todayIdleSeconds(currentSessionIdleS: Double?): Double {
+        val base = sessionIdleBaseSeconds
+        val current = if (currentSessionIdleS == null || base == null) 0.0
+        else (currentSessionIdleS - base).coerceAtLeast(0.0)
+        return todayIdleSecondsFinished + current
+    }
+
+    /** A drive just ended: its idle seconds were added to the store, so re-read today's totals. */
+    fun onSessionFinished(idleSeconds: Double) {
+        todayIdleSecondsFinished += idleSeconds
+        store?.let { todayIdleSecondsFinished = it.todayIdleSeconds }
+        maxCoolantCelsius = null
+    }
+
+    /** Midnight while the head unit only slept: start today's idle totals from zero. */
+    private fun checkDayRollover(nowMs: Long) {
+        if (lastDayCheckMs != 0L && nowMs - lastDayCheckMs < 30_000L) return
+        lastDayCheckMs = nowMs
+        val today = dayKey()
+        if (today != currentDay) {
+            currentDay = today
+            todayIdleSecondsFinished = 0.0
+            todayIdleCostRupees = 0.0
+        }
+    }
 
     private fun countOnce(key: String, nowMs: Long): Boolean {
         val last = lastCounted[key] ?: Long.MIN_VALUE / 4
