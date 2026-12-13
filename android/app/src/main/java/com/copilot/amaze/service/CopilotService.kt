@@ -66,6 +66,25 @@ class CopilotService : Service() {
         gps = GpsSource(this) { engine.onLocation(it) }
         pill = PillOverlay(this, engine).also { it.start() }
         main.post(housekeeping)
+        val screenFilter = android.content.IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
+        }
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(screenReceiver, screenFilter, RECEIVER_NOT_EXPORTED)
+        else @Suppress("UnspecifiedRegisterReceiverFlag") registerReceiver(screenReceiver, screenFilter)
+    }
+
+    private var screenOffAt = 0L
+
+    /** Head units that sleep at ACC off: screen on after 2+ minutes off = key-on. */
+    private val screenReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            val now = android.os.SystemClock.elapsedRealtime()
+            when (i.action) {
+                Intent.ACTION_SCREEN_OFF -> screenOffAt = now
+                Intent.ACTION_SCREEN_ON -> if (screenOffAt != 0L && now - screenOffAt >= 120_000) engine.welcome.onKeyOn()
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -75,6 +94,7 @@ class CopilotService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_USB -> link?.kick()
+            ACTION_BOOT -> engine.welcome.onKeyOn()
             ACTION_REFRESH -> promoteIfNeeded()
         }
         return START_STICKY
@@ -87,6 +107,7 @@ class CopilotService : Service() {
     override fun onDestroy() {
         running = false
         main.removeCallbacksAndMessages(null)
+        try { unregisterReceiver(screenReceiver) } catch (_: Exception) { }
         pill?.stop()
         gps?.release()
         engine.detachLink()
@@ -185,6 +206,7 @@ class CopilotService : Service() {
         const val ACTION_QUIT = "com.copilot.amaze.QUIT"
         const val ACTION_USB = "com.copilot.amaze.USB"
         const val ACTION_REFRESH = "com.copilot.amaze.REFRESH"
+        const val ACTION_BOOT = "com.copilot.amaze.BOOT"
         private const val CHANNEL = "running"
         private const val NOTIFICATION_ID = 7
 

@@ -35,6 +35,8 @@ class SettingsScreen(host: Host, private val onThemeChanged: () -> Unit) : Scree
     private val toggles = HashMap<String, LockRow>()
     private var people: Segmented? = null
     private val logUsed = Kit.caption(ctx, "")
+    private val welcomeName = Kit.body(ctx, "")
+    private var welcomeToggle: LockRow? = null
 
     init {
         // ---- Car
@@ -131,6 +133,23 @@ class SettingsScreen(host: Host, private val onThemeChanged: () -> Unit) : Scree
             }
         }
         logs.addView(buttonRow(export, lockable(del)), Kit.lp(topDp = 12))
+
+        // ---- Welcome sound
+        val welcome = cardWithTitle("Welcome sound")
+        welcome.addView(Kit.caption(ctx, "Plays once when the key is turned to ACC (the first position). Choose any audio file; long files stop after 20 s."), Kit.lp(topDp = 4))
+        welcome.addView(welcomeName, Kit.lp(topDp = 12))
+        val w = host.engine.welcome
+        welcomeToggle = toggleRow("Play at key-on", null, false, w.enabled) { on ->
+            if (on && !w.hasFile) { host.toast("Choose a sound first"); welcomeToggle?.checked = false } else w.enabled = on
+        }
+        welcome.addView(welcomeToggle, Kit.lp(topDp = 4))
+        val choose = button("Choose sound", ActionButton.Style.PRIMARY) { b ->
+            host.pickWelcomeSound { ok -> if (ok) { b.done(); welcomeToggle?.checked = w.enabled } else b.fail("Not saved") }
+        }
+        val play = button("Play", icon = com.copilot.amaze.ui.Icon.PLAY) { if (w.hasFile) { w.test(); it.done() } else host.toast("Choose a sound first") }
+        val remove = button("Remove") { w.remove(); welcomeToggle?.checked = false; it.done() }
+        welcome.addView(buttonRow(choose, play, remove), Kit.lp(topDp = 12))
+        addCard(welcome)
 
         // ---- App
         val app = cardWithTitle("App")
@@ -230,6 +249,7 @@ class SettingsScreen(host: Host, private val onThemeChanged: () -> Unit) : Scree
             val v = s.config?.num(k) ?: continue
             row.checked = v != 0.0
         }
+        Kit.setIfChanged(welcomeName, host.engine.welcome.name?.let { "Sound: $it" } ?: "No sound chosen")
         val mass = s.cfgNum("mass")
         people?.selected = if (mass == null) -1 else (((mass - 975) / 75).toInt() - 1).let { if (it in 0..4) it else -1 }
         if (SystemClock.elapsedRealtime() - usedAt > 5_000) {

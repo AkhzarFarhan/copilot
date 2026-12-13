@@ -133,6 +133,7 @@ class AlertPlayer(private val context: Context) {
     }
 
     private fun begin(item: Item) {
+        stopMedia()
         val g = ++gen
         playing = true
         requestFocus(item.prio == 1)
@@ -165,9 +166,40 @@ class AlertPlayer(private val context: Context) {
         queue.removeFirstOrNull()?.let { begin(it) }
     }
 
+    private var media: android.media.MediaPlayer? = null
+
+    /** Plays an audio file (the welcome sound) with ducking, cut after [maxMs]. An alert interrupts it. */
+    fun playFile(file: java.io.File, maxMs: Long) = h.post {
+        if (playing) return@post
+        stopMedia()
+        val mp = android.media.MediaPlayer()
+        try {
+            mp.setAudioAttributes(attrs(speech = false))
+            mp.setDataSource(file.absolutePath)
+            mp.prepare()
+        } catch (_: Exception) {
+            mp.release()
+            return@post
+        }
+        media = mp
+        val g = ++gen
+        requestFocus(exclusive = false)
+        mp.setOnCompletionListener { h.post { if (media === mp) { stopMedia(); if (g == gen) abandonFocus() } } }
+        mp.start()
+        h.postDelayed({ if (media === mp) { stopMedia(); if (g == gen) abandonFocus() } }, maxMs)
+    }
+
+    private fun stopMedia() {
+        val mp = media ?: return
+        media = null
+        try { mp.stop() } catch (_: Exception) { }
+        mp.release()
+    }
+
     private fun stopNow() {
         gen++
         playing = false
+        stopMedia()
         synth?.stop()
         try { tts?.stop() } catch (_: Exception) { }
     }

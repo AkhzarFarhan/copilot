@@ -18,6 +18,6 @@ class UsbAttachActivity : Activity() {
 /** Starts the service after the head unit boots. */
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
-        if (intent?.action == Intent.ACTION_BOOT_COMPLETED) CopilotService.start(context)
+        if (intent?.action == Intent.ACTION_BOOT_COMPLETED) CopilotService.start(context, CopilotService.ACTION_BOOT)
     }
 }

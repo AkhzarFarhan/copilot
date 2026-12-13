@@ -31,6 +31,8 @@ interface Host {
     fun exportText(fileName: String, text: String)
     fun shareText(subject: String, text: String)
     fun exportLog()
+    /** Opens the file picker for the welcome sound; [done] gets true when it was saved. */
+    fun pickWelcomeSound(done: (Boolean) -> Unit)
     fun snapshot(): Snapshot
 }
 

@@ -61,6 +61,7 @@ class Engine(private val app: Context) {
     val store = Store(app)
     val logger = SessionLogger(app, prefs.logCapMb)
     val player = AlertPlayer(app)
+    val welcome = Welcome(app, prefs, player)
     val dtc: Dtc by lazy {
         try { Dtc.parse(app.assets.open("dtc_en.json").bufferedReader().readText()) } catch (_: Exception) { Dtc.EMPTY }
     }
@@ -103,7 +104,13 @@ class Engine(private val app: Context) {
         @Volatile var lastNearest: List<RoadNear> = emptyList()
         @Volatile var side = AppSide(demo = demo)
 
-        override fun onEspTime(espT: Long) = clock.note(espT, curNow)
+        override fun onEspTime(espT: Long) {
+            clock.note(espT, curNow)
+            if (!demo && !keyOnChecked) {
+                keyOnChecked = true
+                if (espT < 90_000) welcome.onKeyOn()      // ESP32 just powered up with the head unit: key-on
+            }
+        }
 
         override fun onTelemetry(t: Telemetry) {
             teleLost = false
@@ -145,6 +152,7 @@ class Engine(private val app: Context) {
     @Volatile private var linkOpen = false
     @Volatile var dashboardVisible = false
     private var configSinceOpen = false
+    @Volatile private var keyOnChecked = true
     private var statusSentAt = 0L
     private var lastRtt: Long? = null
     private var lastHeartbeat = 0L
@@ -172,6 +180,7 @@ class Engine(private val app: Context) {
         override fun onOpened() {
             splitter.reset()
             linkOpen = true
+            keyOnChecked = false
             h.post {
                 if (demo != null) stopDemoNow()
                 configSinceOpen = false

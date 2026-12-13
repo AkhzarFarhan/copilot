@@ -300,6 +300,25 @@ class MainActivity : Activity(), Host, DriveView.Actions {
         createDocument(fileName, "text/plain")
     }
 
+    private var welcomeDone: ((Boolean) -> Unit)? = null
+
+    override fun pickWelcomeSound(done: (Boolean) -> Unit) {
+        welcomeDone = done
+        val open = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("audio/*")
+        val get = Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE).setType("audio/*")
+        for (i in listOf(open, get)) {
+            try {
+                @Suppress("DEPRECATION")
+                startActivityForResult(i, REQ_WELCOME)
+                return
+            } catch (_: Exception) {
+            }
+        }
+        welcomeDone = null
+        toast("This head unit has no file picker")
+        done(false)
+    }
+
     override fun exportLog() {
         val f = engine.logger.files().firstOrNull()
         if (f == null) {
@@ -325,6 +344,25 @@ class MainActivity : Activity(), Host, DriveView.Actions {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_WELCOME) {
+            val cb = welcomeDone
+            welcomeDone = null
+            val uri = data?.data
+            if (resultCode != RESULT_OK || uri == null) { cb?.invoke(false); return }
+            val name = try {
+                contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) c.getString(0) else null
+                }
+            } catch (_: Exception) { null }
+            Thread {
+                val ok = engine.welcome.import(uri, name)
+                main.post {
+                    toast(if (ok) "Welcome sound saved" else "Could not read that file (max 20 MB)")
+                    cb?.invoke(ok)
+                }
+            }.start()
+            return
+        }
         if (requestCode != REQ_EXPORT || resultCode != RESULT_OK) return
         val uri = data?.data ?: return
         Thread {
@@ -370,5 +408,6 @@ class MainActivity : Activity(), Host, DriveView.Actions {
 
     private companion object {
         const val REQ_EXPORT = 5001
+        const val REQ_WELCOME = 5002
     }
 }
