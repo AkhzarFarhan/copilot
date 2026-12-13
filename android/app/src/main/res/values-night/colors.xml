@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg">#0C1117</color>
+    <color name="surface">#141B24</color>
+    <color name="surface_sunken">#10161E</color>
+    <color name="line">#222C38</color>
+    <color name="line_strong">#2E3A48</color>
+    <color name="ink">#E6EAF0</color>
+    <color name="ink2">#A9B4C2</color>
+    <color name="ink3">#8592A3</color>
+    <color name="stale">#556170</color>
+    <color name="accent">#2DD4BF</color>
+    <color name="accent_tint">#0F2E2B</color>
+    <color name="good">#47CD89</color>
+    <color name="good_tint">#0F2A1D</color>
+    <color name="warn">#FDB022</color>
+    <color name="warn_text">#FDB022</color>
+    <color name="warn_tint">#2E2410</color>
+    <color name="crit">#F04438</color>
+    <color name="crit_text">#F97066</color>
+    <color name="crit_tint">#331716</color>
+    <color name="info">#53B1FD</color>
+    <color name="info_tint">#0F2238</color>
+</resources>

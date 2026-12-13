@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <dimen name="space_4">4dp</dimen>
+    <dimen name="space_8">8dp</dimen>
+    <dimen name="space_12">12dp</dimen>
+    <dimen name="space_16">16dp</dimen>
+    <dimen name="space_24">24dp</dimen>
+    <dimen name="space_32">32dp</dimen>
+    <dimen name="space_48">48dp</dimen>
+    <dimen name="screen_padding">24dp</dimen>
+    <dimen name="gutter">16dp</dimen>
+    <dimen name="radius_card">20dp</dimen>
+    <dimen name="radius_tile">16dp</dimen>
+    <dimen name="radius_button">14dp</dimen>
+    <dimen name="radius_input">12dp</dimen>
+    <dimen name="rail_width">96dp</dimen>
+    <dimen name="rail_item_height">88dp</dimen>
+    <dimen name="status_height">40dp</dimen>
+    <dimen name="touch_min">72dp</dimen>
+    <dimen name="touch_primary">88dp</dimen>
+    <dimen name="button_height">72dp</dimen>
+    <dimen name="chip_height">36dp</dimen>
+    <dimen name="segment_height">56dp</dimen>
+    <dimen name="pill_height">64dp</dimen>
+    <dimen name="banner_height">88dp</dimen>
+    <dimen name="bottom_strip_height">104dp</dimen>
+    <dimen name="text_display">168sp</dimen>
+    <dimen name="text_value_xl">72sp</dimen>
+    <dimen name="text_value_l">48sp</dimen>
+    <dimen name="text_value_m">32sp</dimen>
+    <dimen name="text_title">24sp</dimen>
+    <dimen name="text_body">20sp</dimen>
+    <dimen name="text_label">15sp</dimen>
+    <dimen name="text_mono">15sp</dimen>
+</resources>
