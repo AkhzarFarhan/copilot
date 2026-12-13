@@ -430,7 +430,7 @@ class DriveView(context: Context) : LinearLayout(context) {
                 focusHeroUnit.text = ""
                 focusHero.setTextColor(Ui.color(context, R.color.ink))
                 focusBody.text = "this stop · ${Fmt.duration(stopSec)} · ${Fmt.oneDecimal((appSide?.currentStopLitres ?: 0.0) * 1000)} mL\n" +
-                    "₹1.30 per minute at idle\n" +
+                    "${Fmt.idleCostPerMinute(s.fuelLph, s.price)} per minute at idle\n" +
                     "Today: ${Fmt.durationWords(todayIdle)} idling · ${Fmt.money(todayCost)}"
             }
             FocusMode.EFFICIENCY -> refreshEfficiency(s, tripAvg)

@@ -45,7 +45,7 @@ open class ScreenHost(context: Context, title: String) : LinearLayout(context) {
         }
         header.addView(Ui.text(context, title, 24f, R.color.ink, bold = true))
         header.addView(flexSpace())
-        obdTextView = Ui.text(context, "OBD â€“", 15f, R.color.ink2)
+        obdTextView = Ui.text(context, "OBD –", 15f, R.color.ink2)
         recTextView = Ui.text(context, "REC", 15f, R.color.ink2)
         listOf(
             statusChip(context, "ESP32", espDot, null),
@@ -68,7 +68,7 @@ open class ScreenHost(context: Context, title: String) : LinearLayout(context) {
             Ui.color(context, if (snapshot?.esp32Connected == true) R.color.good else R.color.stale)
         )
         val hz = snapshot?.obdHz
-        obdTextView.text = if (hz == null) "OBD â€“" else "OBD ${Fmt.oneDecimal(hz)} Hz"
+        obdTextView.text = if (hz == null) "OBD –" else "OBD ${Fmt.oneDecimal(hz)} Hz"
         obdDot.setBackgroundColor(
             Ui.color(
                 context,
@@ -209,7 +209,7 @@ object ScreenKit {
     }
 
 
-    /** Full-height right sheet with a 3Ã—4 numeric keypad (never the system keyboard). */
+    /** Full-height right sheet with a 3×4 numeric keypad (never the system keyboard). */
     fun numericKeypad(
         context: Context,
         title: String,
@@ -248,14 +248,14 @@ object ScreenKit {
         sheet.addView(Ui.text(context, title, 24f, R.color.ink, bold = true))
         sheet.addView(vSpace(context, Ui.dimen(context, R.dimen.space_12)))
         sheet.addView(display)
-        sheet.addView(Ui.text(context, "Min $min Â· Max $max $unit", 15f, R.color.ink3))
+        sheet.addView(Ui.text(context, "Min $min · Max $max $unit", 15f, R.color.ink3))
         sheet.addView(vSpace(context, Ui.dimen(context, R.dimen.space_16)))
 
         val keys = listOf(
             listOf("1", "2", "3"),
             listOf("4", "5", "6"),
             listOf("7", "8", "9"),
-            listOf(".", "0", "âŒ«")
+            listOf(".", "0", "⌫")
         )
         keys.forEach { rowKeys ->
             val rowView = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
@@ -269,7 +269,7 @@ object ScreenKit {
                     }
                     setOnClickListener {
                         entry = when (key) {
-                            "âŒ«" -> entry.dropLast(1)
+                            "⌫" -> entry.dropLast(1)
                             "." -> if (entry.contains('.')) entry else entry + "."
                             else -> (entry + key).trimStart('0').ifBlank { key }
                         }
@@ -324,6 +324,7 @@ object ScreenKit {
     class Feedback(private val context: Context, private val button: TextView) {
         private val handler = android.os.Handler(android.os.Looper.getMainLooper())
         private val originalLabel: String = button.text.toString()
+        private val originalColor: Int = button.currentTextColor
         private var pendingSinceMs: Long = 0
         private var state = State.IDLE
 
@@ -332,7 +333,7 @@ object ScreenKit {
         fun begin() {
             state = State.PENDING
             pendingSinceMs = System.currentTimeMillis()
-            button.text = "Workingâ€¦"
+            button.text = "Working…"
             button.alpha = 0.7f
             handler.removeCallbacksAndMessages(null)
             handler.postDelayed({ fail() }, 3000L)
@@ -343,7 +344,7 @@ object ScreenKit {
             state = State.DONE
             handler.removeCallbacksAndMessages(null)
             button.alpha = 1f
-            button.text = "âœ“ Done"
+            button.text = "✓ Done"
             button.setTextColor(Ui.color(context, R.color.good))
             handler.postDelayed({ reset() }, 1500L)
         }
@@ -372,7 +373,7 @@ object ScreenKit {
             state = State.IDLE
             button.alpha = 1f
             button.text = originalLabel
-            button.setTextColor(Ui.color(context, R.color.ink))
+            button.setTextColor(originalColor)
         }
     }
 }

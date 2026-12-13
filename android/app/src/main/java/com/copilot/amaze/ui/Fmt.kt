@@ -38,6 +38,12 @@ object Fmt {
         return "₹" + String.format(Locale.US, "%.1f", price / kml)
     }
 
+    /** Idle burn in rupees per minute from the live fuel rate (L/h) and price (₹/L). */
+    fun idleCostPerMinute(lph: Double?, price: Double?): String {
+        if (lph == null || price == null || lph < 0 || price <= 0) return "--"
+        return "₹" + String.format(Locale.US, "%.2f", lph * price / 60.0)
+    }
+
     fun duration(totalSeconds: Double?): String {
         if (totalSeconds == null) return "--"
         val s = totalSeconds.roundToInt().coerceAtLeast(0)
