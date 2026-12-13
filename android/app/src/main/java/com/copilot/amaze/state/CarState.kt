@@ -15,6 +15,9 @@ class CarState {
     private var coolant: Double? = null
     private var intake: Double? = null
     private var trims: Double? = null
+    // Firmware sends STFT and LTFT on separate O lines; keep both and sum them.
+    private var stft: Double? = null
+    private var ltft: Double? = null
     private var baro: Double? = null
     private var obdVoltage: Double? = null
     private var maf: Double? = null
@@ -91,7 +94,7 @@ class CarState {
     @Synchronized
     fun clearObd() {
         rpm = null; throttle = null; load = null; coolant = null; intake = null
-        trims = null; baro = null; obdVoltage = null; maf = null; fuelStatus = null
+        trims = null; stft = null; ltft = null; baro = null; obdVoltage = null; maf = null; fuelStatus = null
     }
 
     @Synchronized
@@ -160,8 +163,10 @@ class CarState {
         fields["iat"]?.let { intake = it }; fields["maf"]?.let { maf = it }
         fields["baro"]?.let { baro = it }; fields["fsys"]?.let { fuelStatus = it.toInt() }
         fields["v"]?.let { obdVoltage = it }
-        val stft = fields["stft"]; val ltft = fields["ltft"]
-        if (stft != null || ltft != null) trims = (stft ?: 0.0) + (ltft ?: 0.0)
+        fields["stft"]?.let { stft = it }
+        fields["ltft"]?.let { ltft = it }
+        val s = stft; val l = ltft
+        if (s != null || l != null) trims = (s ?: 0.0) + (l ?: 0.0)
     }
 
     @Synchronized

@@ -64,4 +64,58 @@ class FocusModeTest {
         assertEquals(FocusMode.EFFICIENCY, selector.update(snap(grade = null), 0))
         assertEquals(FocusMode.EFFICIENCY, selector.update(snap(grade = null), 20000))
     }
+
+    @Test
+    fun coolantHoldsBetween98And100InsteadOfFlipping() {
+        val selector = FocusModeSelector()
+        selector.update(snap(), 0)
+        assertEquals(FocusMode.COOLANT, selector.update(snap(coolant = 101.0), 1000))
+        // 99 °C is below the 100 °C entry line but above the 98 °C exit line.
+        for (t in 2000L..120_000L step 1000L) {
+            assertEquals("at $t ms", FocusMode.COOLANT, selector.update(snap(coolant = 99.0), t))
+        }
+        assertEquals(FocusMode.COOLANT, selector.update(snap(coolant = 100.5), 121_000))
+        // Below 98 °C for 30 s leaves.
+        assertEquals(FocusMode.COOLANT, selector.update(snap(coolant = 97.5), 122_000))
+        assertEquals(FocusMode.COOLANT, selector.update(snap(coolant = 97.5), 151_000))
+        assertEquals(FocusMode.EFFICIENCY, selector.update(snap(coolant = 97.5), 152_000))
+    }
+
+    @Test
+    fun coolantTimerRestartsIfItClimbsBackAbove98() {
+        val selector = FocusModeSelector()
+        selector.update(snap(coolant = 104.0), 0)
+        selector.update(snap(coolant = 97.0), 1000)
+        selector.update(snap(coolant = 98.5), 20_000)
+        assertEquals(FocusMode.COOLANT, selector.update(snap(coolant = 97.0), 21_000))
+        assertEquals(FocusMode.COOLANT, selector.update(snap(coolant = 97.0), 40_000))
+        assertEquals(FocusMode.EFFICIENCY, selector.update(snap(coolant = 97.0), 51_000))
+    }
+
+    @Test
+    fun climbLeavesWhenImuStopsReportingGrade() {
+        val selector = FocusModeSelector()
+        selector.update(snap(grade = 4.0), 0)
+        assertEquals(FocusMode.CLIMB, selector.update(snap(grade = 4.0), 5_000))
+        assertEquals(FocusMode.CLIMB, selector.update(snap(grade = null), 14_000))
+        assertEquals(FocusMode.CLIMB, selector.update(snap(grade = null), 23_000))
+        assertEquals(FocusMode.EFFICIENCY, selector.update(snap(grade = null), 24_000))
+    }
+
+    @Test
+    fun descentLeavesWhenImuStopsReportingGrade() {
+        val selector = FocusModeSelector()
+        selector.update(snap(grade = -4.0), 0)
+        assertEquals(FocusMode.DESCENT, selector.update(snap(grade = -4.0), 5_000))
+        assertEquals(FocusMode.DESCENT, selector.update(snap(grade = null, brake = 10.0), 14_000))
+        assertEquals(FocusMode.EFFICIENCY, selector.update(snap(grade = null, brake = 10.0), 24_000))
+    }
+
+    @Test
+    fun descentWithHotBrakesStaysEvenWithoutGrade() {
+        val selector = FocusModeSelector()
+        selector.update(snap(grade = -4.0, brake = 50.0), 0)
+        assertEquals(FocusMode.DESCENT, selector.update(snap(grade = -4.0, brake = 50.0), 5_000))
+        assertEquals(FocusMode.DESCENT, selector.update(snap(grade = null, brake = 50.0), 60_000))
+    }
 }

@@ -32,13 +32,17 @@ class FocusModeSelector(private val alwaysEfficiency: () -> Boolean = { false })
         val coolant = snapshot.coolant
         val overheatRecent = nowMs - lastOverheatEventMs in 0..120_000L
         val hot = (coolant != null && coolant >= 100.0) || overheatRecent
+        // Spec: COOLANT stays until coolant is below 98 °C for 30 s and no overheat
+        // event in the last 2 min. Between 98 and 100 °C the panel must hold, not
+        // flip back and forth. Unknown coolant (OBD gone) counts toward leaving so
+        // the panel cannot get stuck on a dead reading.
         val coolantActive = if (mode == FocusMode.COOLANT && !hot) {
-            if (coolant != null && coolant < 98.0 && !overheatRecent) {
+            if (coolant == null || coolant < 98.0) {
                 if (coolantClearSince == null) coolantClearSince = nowMs
                 nowMs - (coolantClearSince ?: nowMs) < 30_000L
             } else {
                 coolantClearSince = null
-                false
+                true
             }
         } else {
             if (hot) coolantClearSince = null
@@ -70,7 +74,8 @@ class FocusModeSelector(private val alwaysEfficiency: () -> Boolean = { false })
 
         val descent = updateCandidate(
             active = s.grade != null && s.grade <= -2.3 || (s.brakeIndex ?: 0.0) >= 40.0,
-            clear = (s.grade != null && s.grade > -1.2) && (s.brakeIndex ?: 0.0) < 30.0,
+            // A missing grade (IMU stale) counts as level so the panel can't stick.
+            clear = (s.grade == null || s.grade > -1.2) && (s.brakeIndex ?: 0.0) < 30.0,
             candidate = descentCandidateSince,
             setCandidate = { descentCandidateSince = it },
             clearSince = descentClearSince,
@@ -80,7 +85,7 @@ class FocusModeSelector(private val alwaysEfficiency: () -> Boolean = { false })
 
         val climb = updateCandidate(
             active = s.grade != null && s.grade >= 2.3,
-            clear = s.grade != null && s.grade < 1.2,
+            clear = s.grade == null || s.grade < 1.2,
             candidate = climbCandidateSince,
             setCandidate = { climbCandidateSince = it },
             clearSince = climbClearSince,

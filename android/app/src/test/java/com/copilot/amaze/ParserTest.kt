@@ -36,4 +36,15 @@ class ParserTest {
         assertEquals(1L, parser.parseErrors)
         assertTrue(state.snapshot(1100).esp32Connected)
     }
+
+    @Test
+    fun fuelTrimTotalIsShortPlusLongTermFromSeparateLines() {
+        val state = CarState()
+        val parser = Parser(state)
+        parser.handle("""{"k":"O","t":100,"stft":3.1}""", 1000)
+        parser.handle("""{"k":"O","t":200,"ltft":-1.6}""", 1100)
+        assertEquals(1.5, state.snapshot(1100).trims ?: -99.0, 0.001)
+        parser.handle("""{"k":"O","t":300,"stft":2.0}""", 1200)
+        assertEquals(0.4, state.snapshot(1200).trims ?: -99.0, 0.001)
+    }
 }
