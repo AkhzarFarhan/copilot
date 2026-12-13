@@ -14,7 +14,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.copilot.amaze.R
-import com.copilot.amaze.overlay.OverlayController
+import com.copilot.amaze.overlay.PillOverlay
 import com.copilot.amaze.service.CopilotService
 import com.copilot.amaze.state.Snapshot
 import com.copilot.amaze.ui.Ui
@@ -76,7 +76,7 @@ class OnboardingScreen(context: Context) : ScreenHost(context, "Set up Co-Pilot"
             sentence = "Display over other apps (floating pill)",
             required = true,
             fixLabel = "Fix",
-            isDone = { _, _ -> OverlayController.canDraw(context) },
+            isDone = { _, _ -> PillOverlay.canDraw(context) },
             onFix = {
                 context.startActivity(
                     Intent(
@@ -88,14 +88,19 @@ class OnboardingScreen(context: Context) : ScreenHost(context, "Set up Co-Pilot"
         ),
         Check(
             id = "location",
-            sentence = "Location — allow all the time for GPS logging",
+            sentence = "Location for GPS logging and road memory",
             required = true,
             fixLabel = "Fix",
-            isDone = { _, _ ->
-                context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) ==
-                    PackageManager.PERMISSION_GRANTED
-            },
+            isDone = { _, _ -> hasFineLocation() },
             onFix = { requestLocationPermission() }
+        ),
+        Check(
+            id = "location_always",
+            sentence = "Location “Allow all the time”, so GPS keeps working with the screen off",
+            required = false,
+            fixLabel = "Fix",
+            isDone = { _, _ -> hasBackgroundLocation() },
+            onFix = { requestBackgroundLocation() }
         ),
         Check(
             id = "notifications",
@@ -209,21 +214,50 @@ class OnboardingScreen(context: Context) : ScreenHost(context, "Set up Co-Pilot"
         doneButton.isEnabled = requiredDone
     }
 
+    private fun hasFineLocation(): Boolean =
+        context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
+    private fun hasBackgroundLocation(): Boolean =
+        Build.VERSION.SDK_INT < 29 ||
+            context.checkSelfPermission(Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED
+
+    /**
+     * Foreground location first, on its own. Android 11+ ignores a request that asks for
+     * background location in the same breath and grants neither, which left "Done" disabled.
+     * Android 12+ also wants COARSE alongside FINE.
+     */
     private fun requestLocationPermission() {
         val activity = context as? android.app.Activity ?: return
         activity.requestPermissions(
             arrayOf(
                 Manifest.permission.ACCESS_FINE_LOCATION,
-                Manifest.permission.ACCESS_BACKGROUND_LOCATION
+                Manifest.permission.ACCESS_COARSE_LOCATION
             ),
-            4101
+            REQUEST_LOCATION
         )
+    }
+
+    /** "All the time" is a separate, second step (Android 11+ shows it as a settings page). */
+    private fun requestBackgroundLocation() {
+        if (Build.VERSION.SDK_INT < 29) return
+        if (!hasFineLocation()) {
+            requestLocationPermission()
+            return
+        }
+        val activity = context as? android.app.Activity ?: return
+        activity.requestPermissions(arrayOf(Manifest.permission.ACCESS_BACKGROUND_LOCATION), REQUEST_BACKGROUND_LOCATION)
+    }
+
+    companion object {
+        const val REQUEST_LOCATION = 4101
+        const val REQUEST_BACKGROUND_LOCATION = 4103
+        const val REQUEST_NOTIFICATIONS = 4102
     }
 
     private fun requestNotificationPermission() {
         if (Build.VERSION.SDK_INT < 33) return
         val activity = context as? android.app.Activity ?: return
-        activity.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 4102)
+        activity.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQUEST_NOTIFICATIONS)
     }
 }
 

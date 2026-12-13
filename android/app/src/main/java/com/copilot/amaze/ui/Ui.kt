@@ -100,7 +100,8 @@ object Ui {
         } else if (primary) {
             view.background = pressedBackground(
                 roundedFill(context, R.color.accent, 14f),
-                roundedFill(context, R.color.accent, 14f)
+                // Visible press feedback: a glance confirms the tap registered.
+                roundedFill(context, R.color.accent, 14f).apply { alpha = 190 }
             )
             view.setTextColor(color(context, R.color.surface))
         } else {

@@ -3,42 +3,48 @@ package com.copilot.amaze.replay
 import android.content.Context
 import android.net.Uri
 import android.os.SystemClock
-import com.copilot.amaze.gps.GpsClock
-import com.copilot.amaze.proto.Parser
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import org.json.JSONObject
 
 /**
- * Debug-only source that feeds a .jsonl log through the same parser pipeline.
- * GPS rows are routed to [onGpsLine] instead of the ESP32 parser.
+ * Debug-only source that plays a recorded .jsonl drive back in real time.
+ * Every line goes to [onLine]; the service routes it exactly like a USB line
+ * (ESP32 rows to the parser, "I," rows to the IMU counter, G rows to GPS).
+ *
+ * [source] is either "asset:<name>" (the bundled sample drive) or a content/file URI.
  */
 class ReplaySource(
-    private val parser: Parser,
-    private val gpsClock: GpsClock,
-    private val onGpsLine: (String) -> Unit = {}
+    private val onLine: (String) -> Unit,
+    private val onEnd: () -> Unit
 ) {
     @Volatile private var running = false
     private var thread: Thread? = null
 
-    fun start(context: Context, uri: Uri, speedMultiplier: Float = 1f): Boolean {
+    val isRunning: Boolean get() = running
+
+    fun start(context: Context, source: String, speedMultiplier: Float): Boolean {
         stop()
         val lines = try {
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                BufferedReader(InputStreamReader(input, Charsets.UTF_8)).readLines()
+            val input = if (source.startsWith(ASSET_PREFIX)) {
+                context.assets.open(source.removePrefix(ASSET_PREFIX))
+            } else {
+                context.contentResolver.openInputStream(Uri.parse(source))
             } ?: return false
+            input.use { BufferedReader(InputStreamReader(it, Charsets.UTF_8)).readLines() }
         } catch (_: Exception) {
             return false
         }
+        if (lines.isEmpty()) return false
         running = true
         thread = Thread({
             var previousEspMs: Long? = null
             var previousWallMs = SystemClock.elapsedRealtime()
-            for ((index, line) in lines.withIndex()) {
+            for (line in lines) {
                 if (!running) break
+                if (line.isBlank()) continue
                 val espMs = extractEspTime(line)
-                val nowWall = SystemClock.elapsedRealtime()
-                if (espMs != null && previousEspMs != null && index > 0) {
+                if (espMs != null && previousEspMs != null) {
                     val espDelta = (espMs - previousEspMs).coerceIn(0L, 60_000L)
                     val waitMs = (espDelta / speedMultiplier.coerceAtLeast(0.05f)).toLong()
                     val target = previousWallMs + waitMs
@@ -48,21 +54,14 @@ class ReplaySource(
                         try { Thread.sleep(minOf(remaining, 100L)) } catch (_: InterruptedException) { break }
                     }
                 }
-                previousWallMs = SystemClock.elapsedRealtime()
-                if (espMs != null) previousEspMs = espMs
-                val now = SystemClock.elapsedRealtime()
-                if (line.startsWith("I,")) {
-                    // Raw IMU is intentionally not parsed; ReplaySource mirrors the USB fast path.
-                    continue
+                if (espMs != null) {
+                    previousEspMs = espMs
+                    previousWallMs = SystemClock.elapsedRealtime()
                 }
-                if (line.contains("\"k\":\"G\"")) {
-                    onGpsLine(line)
-                } else {
-                    if (espMs != null) gpsClock.noteLine(espMs, now)
-                    parser.handle(line, now)
-                }
+                if (running) onLine(line)
             }
             running = false
+            onEnd()
         }, "replay").apply { isDaemon = true; start() }
         return true
     }
@@ -83,5 +82,10 @@ class ReplaySource(
         } catch (_: Exception) {
             null
         }
+    }
+
+    companion object {
+        const val ASSET_PREFIX = "asset:"
+        const val SAMPLE_DRIVE = "asset:sample_drive.jsonl"
     }
 }

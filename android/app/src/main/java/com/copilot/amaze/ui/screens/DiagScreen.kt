@@ -19,6 +19,8 @@ class DiagScreen(context: Context) : ScreenHost(context, "Diagnostics") {
     private val discoveryBody: LinearLayout
     private val sendButton: TextView
     private val feedback: ScreenKit.Feedback
+    private val replayButton: TextView
+    private val replayNote: TextView
 
     init {
         val (scroll, content) = ScreenKit.scrollPage(context)
@@ -44,7 +46,37 @@ class DiagScreen(context: Context) : ScreenHost(context, "Diagnostics") {
             }
         }
         feedback = ScreenKit.Feedback(context, sendButton)
-        content.addView(sendButton)
+        replayButton = Ui.button(context, "Play sample drive", primary = false).apply {
+            visibility = View.GONE
+            setOnClickListener {
+                val service = CopilotService.instance ?: return@setOnClickListener
+                if (service.replayRunning()) {
+                    service.stopReplay()
+                    replayNote.text = "Sample drive stopped."
+                } else {
+                    val problem = service.startSampleReplay()
+                    replayNote.text = problem ?: "Playing the 5-minute sample drive. Open Drive to watch the Focus panel."
+                }
+                updateReplayButton(service)
+            }
+        }
+        replayNote = Ui.text(context, "", 15f, R.color.ink2)
+        val buttonRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(sendButton)
+            addView(ScreenKit.hSpace(context, Ui.dimen(context, R.dimen.space_16)))
+            addView(replayButton)
+        }
+        content.addView(buttonRow)
+        content.addView(ScreenKit.vSpace(context, Ui.dimen(context, R.dimen.space_8)))
+        content.addView(replayNote)
+    }
+
+    private fun updateReplayButton(service: CopilotService?) {
+        val available = service?.replayAvailable() == true
+        replayButton.visibility = if (available) View.VISIBLE else View.GONE
+        replayNote.visibility = if (available) View.VISIBLE else View.GONE
+        replayButton.text = if (service?.replayRunning() == true) "Stop sample drive" else "Play sample drive"
     }
 
     private fun diagCard(title: String): LinearLayout {
@@ -60,6 +92,7 @@ class DiagScreen(context: Context) : ScreenHost(context, "Diagnostics") {
         rebuild(espBody, espRows(snapshot))
         rebuild(appBody, appRows(snapshot, service))
         rebuild(discoveryBody, discoveryRows(snapshot))
+        updateReplayButton(service)
     }
 
     fun release() {

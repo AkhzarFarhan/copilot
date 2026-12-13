@@ -33,16 +33,17 @@ class AppPrefs(context: Context) {
         get() = prefs.getBoolean("pill_compact", false)
         set(v) { prefs.edit().putBoolean("pill_compact", v).apply() }
 
+    /** Pill position from the screen's top-left corner (gravity TOP|START). */
     var pillXPx: Int
-        get() = prefs.getInt("pill_x", Int.MIN_VALUE)
-        set(v) { prefs.edit().putInt("pill_x", v).apply() }
+        get() = prefs.getInt("pill_left", Int.MIN_VALUE)
+        set(v) { prefs.edit().putInt("pill_left", v).apply() }
 
     var pillYPx: Int
-        get() = prefs.getInt("pill_y", Int.MIN_VALUE)
-        set(v) { prefs.edit().putInt("pill_y", v).apply() }
+        get() = prefs.getInt("pill_top", Int.MIN_VALUE)
+        set(v) { prefs.edit().putInt("pill_top", v).apply() }
 
     var themeMode: String
-        get() = prefs.getString("theme_mode", "auto") ?: "auto"
+        get() = prefs.getString("theme_mode", "light") ?: "light"
         set(v) { prefs.edit().putString("theme_mode", v).apply() }
 
     var alwaysEfficiency: Boolean

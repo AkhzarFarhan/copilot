@@ -1,6 +1,7 @@
 package com.copilot.amaze.ui
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.os.Bundle
@@ -17,7 +18,6 @@ import android.widget.TextView
 import androidx.core.content.ContextCompat
 import com.copilot.amaze.R
 import com.copilot.amaze.data.AppPrefs
-import com.copilot.amaze.overlay.OverlayController
 import com.copilot.amaze.proto.Proto
 import com.copilot.amaze.service.CopilotService
 import com.copilot.amaze.service.CopilotServiceStarter
@@ -33,9 +33,11 @@ import com.copilot.amaze.ui.screens.TripScreen
 import java.util.Locale
 
 /**
- * Single landscape activity: 96 dp rail + content. The service owns all data;
- * this shell only renders snapshots and forwards commands. Night-mode changes
- * recolor in place (configChanges includes uiMode) â€” never recreated.
+ * Single landscape activity: 96 dp rail + content. The service owns all data
+ * (and the floating pill); this shell only renders snapshots and forwards commands.
+ * Theme: Light/Dark force the colors through an override configuration (a switch
+ * restarts the activity once, on the user's tap); Auto follows the head unit's
+ * day/night and rebuilds the views in place when that flips, without a restart.
  */
 class MainActivity : Activity() {
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -76,36 +78,65 @@ class MainActivity : Activity() {
     private data class NavItem(val label: String, val iconRes: Int)
 
     private val snapshotListener: (Snapshot) -> Unit = { snapshot -> onSnapshot(snapshot) }
+    private var resumed = false
+    private var themeLabel: TextView? = null
+    private var appliedNightBits = 0
+
+    /** Until the service exists (first run, after Quit), keep trying to subscribe. */
+    private val hookRetry = object : Runnable {
+        override fun run() {
+            if (hookService()) return
+            mainHandler.postDelayed(this, 500L)
+        }
+    }
+
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(newBase)
+        ThemeManager.overrideConfiguration(AppPrefs(newBase).themeMode)?.let { applyOverrideConfiguration(it) }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         prefs = AppPrefs(this)
+        appliedNightBits = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
         buildShell()
         setContentView(root)
         if (!prefs.onboardingDone) {
             showOnboarding()
         } else {
-            showScreen(0)
+            showScreen(savedInstanceState?.getInt(KEY_SCREEN, 0) ?: 0)
         }
-        hookService()
         CopilotServiceStarter.start(this)
+        hookService()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putInt(KEY_SCREEN, currentScreen)
     }
 
     override fun onResume() {
         super.onResume()
-        hookService()
-        OverlayController.hidePill(this)
-        lastSnapshot?.let { onSnapshot(it) }
+        resumed = true
+        if (!hookService()) {
+            mainHandler.removeCallbacks(hookRetry)
+            mainHandler.post(hookRetry)
+        }
+        serviceHooked?.setDashboardVisible(true)
         CopilotService.latestSnapshot?.let { onSnapshot(it) }
     }
 
     override fun onPause() {
         super.onPause()
-        maybeShowPill()
+        resumed = false
+        mainHandler.removeCallbacks(hookRetry)
+        // The service shows the pill once the dashboard is off screen.
+        CopilotService.instance?.setDashboardVisible(false)
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacksAndMessages(null)
         serviceHooked?.removeSnapshotListener(snapshotListener)
         serviceHooked = null
         super.onDestroy()
@@ -113,10 +144,43 @@ class MainActivity : Activity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        root.setBackgroundColor(Ui.color(this, R.color.bg))
-        rail.background = Ui.roundedStroke(this, R.color.surface, R.color.line, 0f)
-        refreshNavSelection()
+        val night = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+        if (night != appliedNightBits) {
+            // Auto theme and the head unit switched day/night (often with the headlights).
+            // Rebuild the views in place with the other colors: no activity restart, no flash.
+            appliedNightBits = night
+            rebuildInPlace()
+            return
+        }
         lastSnapshot?.let { onSnapshot(it) }
+    }
+
+    @Deprecated("Activity API")
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        CopilotService.instance?.onLocationPermissionChanged()
+        // Refresh the checklist at once instead of waiting for the next update.
+        (currentContentView as? OnboardingScreen)?.bind(CopilotService.latestSnapshot, CopilotService.instance)
+    }
+
+    private fun rebuildInPlace() {
+        val wasOnboarding = onboardingShown
+        val bannerWas = bannerAlert
+        navViews.clear()
+        buildShell()
+        setContentView(root)
+        if (wasOnboarding) showOnboarding() else showScreen(currentScreen)
+        bannerWas?.let { showBanner(it) }
+        CopilotService.instance?.onPillSettingsChanged()
+        lastSnapshot?.let { onSnapshot(it) }
+    }
+
+    /** Called from the rail toggle and from Settings. */
+    fun applyTheme(mode: String) {
+        if (prefs.themeMode == mode) return
+        prefs.themeMode = mode
+        CopilotService.instance?.onPillSettingsChanged()
+        recreate()
     }
 
     private fun buildShell() {
@@ -154,22 +218,10 @@ class MainActivity : Activity() {
                 Ui.dimen(this@MainActivity, R.dimen.rail_width),
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
-            setPadding(0, Ui.dimen(this@MainActivity, R.dimen.space_16), 0, Ui.dimen(this@MainActivity, R.dimen.space_16))
+            setPadding(0, Ui.dimen(this@MainActivity, R.dimen.space_8), 0, Ui.dimen(this@MainActivity, R.dimen.space_8))
         }
         navItems.forEachIndexed { index, item ->
-            val cell = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER
-                minimumHeight = Ui.dimen(this@MainActivity, R.dimen.rail_item_height)
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    Ui.dimen(this@MainActivity, R.dimen.rail_item_height)
-                ).apply {
-                    val m = Ui.dimen(this@MainActivity, R.dimen.space_8)
-                    setMargins(m, Ui.dimen(this@MainActivity, R.dimen.space_4), m, Ui.dimen(this@MainActivity, R.dimen.space_4))
-                }
-                setOnClickListener { showScreen(index) }
-            }
+            val cell = railCell { showScreen(index) }
             val icon = ImageView(this).apply {
                 setImageResource(item.iconRes)
                 val s = Ui.dimen(this@MainActivity, R.dimen.space_32)
@@ -185,7 +237,42 @@ class MainActivity : Activity() {
             navViews += icon to label
             railView.addView(cell)
         }
+        // Quick day/night switch: one tap, no menu, reachable while driving.
+        val themeCell = railCell {
+            applyTheme(ThemeManager.next(prefs.themeMode))
+        }
+        val themeIcon = ImageView(this).apply {
+            setImageResource(R.drawable.ic_theme)
+            setColorFilter(Ui.color(this@MainActivity, R.color.ink2))
+            val s = Ui.dimen(this@MainActivity, R.dimen.space_32)
+            layoutParams = LinearLayout.LayoutParams(s, s).apply { gravity = Gravity.CENTER_HORIZONTAL }
+            contentDescription = "Theme"
+        }
+        val label = Ui.text(this, ThemeManager.label(prefs.themeMode), 13f, R.color.ink2, bold = true).apply {
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+        themeLabel = label
+        themeCell.addView(themeIcon)
+        themeCell.addView(label)
+        railView.addView(themeCell)
         return railView
+    }
+
+    /**
+     * Rail cells share the height: 7 cells fit a 600 dp head unit at ≥ 72 dp each
+     * (the spec's minimum touch target) and grow to 88 dp on taller screens.
+     */
+    private fun railCell(onTap: () -> Unit): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.CENTER
+        minimumHeight = Ui.dimen(this@MainActivity, R.dimen.touch_min)
+        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f).apply {
+            val m = Ui.dimen(this@MainActivity, R.dimen.space_8)
+            setMargins(m, Ui.dimen(this@MainActivity, R.dimen.space_4), m, Ui.dimen(this@MainActivity, R.dimen.space_4))
+        }
+        isClickable = true
+        setOnClickListener { onTap() }
     }
 
 
@@ -220,7 +307,7 @@ class MainActivity : Activity() {
                 rightMargin = Ui.dimen(this@MainActivity, R.dimen.space_16)
             }
         }
-        val close = Ui.text(this, "âœ•", 20f, R.color.ink2, bold = true).apply {
+        val close = Ui.text(this, "✕", 20f, R.color.ink2, bold = true).apply {
             gravity = Gravity.CENTER
             minimumWidth = Ui.dimen(this@MainActivity, R.dimen.space_48)
             minimumHeight = Ui.dimen(this@MainActivity, R.dimen.space_48)
@@ -270,9 +357,8 @@ class MainActivity : Activity() {
     }
 
     private fun attachSnapshotTarget(view: View) {
-        serviceHooked?.let { service ->
-            currentContentView = view
-        }
+        // Always: updates must go to the screen on show, not to the one it replaced.
+        currentContentView = view
     }
 
     private var currentContentView: View? = null
@@ -304,13 +390,18 @@ class MainActivity : Activity() {
     }
 
 
-    private fun hookService() {
-        val service = CopilotService.instance ?: return
-        if (serviceHooked === service) return
+    /** Subscribes to the running service; false if it isn't up yet. */
+    private fun hookService(): Boolean {
+        val service = CopilotService.instance ?: return false
+        if (serviceHooked === service) return true
         serviceHooked?.removeSnapshotListener(snapshotListener)
         serviceHooked = service
         service.addSnapshotListener(snapshotListener)
+        if (resumed) service.setDashboardVisible(true)
+        // Screens built before the service existed hold a null service: rebuild the visible one.
+        if (onboardingShown) showOnboarding() else showScreen(currentScreen)
         CopilotService.latestSnapshot?.let { onSnapshot(it) }
+        return true
     }
 
     private fun onSnapshot(snapshot: Snapshot) {
@@ -330,7 +421,6 @@ class MainActivity : Activity() {
         }
         updateBannerFromSnapshot(snapshot)
         updateStatusCluster(snapshot)
-        OverlayController.updatePill(this, snapshot, bannerAlert)
     }
 
     private fun updateBannerFromSnapshot(snapshot: Snapshot) {
@@ -346,7 +436,8 @@ class MainActivity : Activity() {
         lastAlertId = latest.id
         lastAlertReceivedMs = latest.receivedElapsedMs
         val current = bannerAlert ?: return
-        if (current.priority != 1 && snapshot.nowElapsedMs - bannerShownAtMs > alertLifetimeMs(current.priority)) {
+        // Every banner times out (P1 after 15 s, P2/P3 after 6 s); a tap closes it sooner.
+        if (snapshot.nowElapsedMs - bannerShownAtMs > alertLifetimeMs(current.priority)) {
             hideBanner()
         }
     }
@@ -396,11 +487,11 @@ class MainActivity : Activity() {
         statusEspDot?.setBackgroundColor(
             Ui.color(this, if (snapshot.esp32Connected) R.color.good else R.color.stale)
         )
-        statusObdText?.text = if (snapshot.obdHz == null) "OBD â€“" else "OBD ${Fmt.oneDecimal(snapshot.obdHz)} Hz"
+        statusObdText?.text = if (snapshot.obdHz == null) "OBD –" else "OBD ${Fmt.oneDecimal(snapshot.obdHz)} Hz"
     }
 
-    private fun maybeShowPill() {
-        OverlayController.maybeShowPill(this, prefs)
+    private companion object {
+        const val KEY_SCREEN = "screen"
     }
 }
 

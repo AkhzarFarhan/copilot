@@ -8,12 +8,12 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import com.copilot.amaze.R
 import com.copilot.amaze.data.AppPrefs
-import com.copilot.amaze.overlay.OverlayController
 import com.copilot.amaze.proto.Proto
 import com.copilot.amaze.service.CopilotService
 import com.copilot.amaze.state.Snapshot
 import com.copilot.amaze.ui.SegmentedControl
 import com.copilot.amaze.ui.ToggleView
+import com.copilot.amaze.ui.ThemeManager
 import com.copilot.amaze.ui.Ui
 
 /** Settings (§9.8): two-pane section list + rows; ESP32-backed rows echo via CONFIG. */
@@ -258,19 +258,24 @@ class SettingsScreen(context: Context) : ScreenHost(context, "Settings") {
         sectionBody.addView(
             toggleRow("Floating pill", "Shows over Android Auto", prefs.pillEnabled) { on ->
                 prefs.pillEnabled = on
-                if (!on) OverlayController.hidePill(context)
+                service?.onPillSettingsChanged()
             }
         )
         sectionBody.addView(
             toggleRow("Compact by default", "Gear and coolant only", prefs.pillCompactDefault) { on ->
                 prefs.pillCompactDefault = on
+                service?.onPillSettingsChanged()
             }
         )
         sectionBody.addView(Ui.button(context, "Reset pill position", primary = false).apply {
             layoutParams = (layoutParams as LinearLayout.LayoutParams).apply {
                 topMargin = Ui.dimen(context, R.dimen.space_16)
             }
-            setOnClickListener { OverlayController.resetPosition(context, prefs) }
+            setOnClickListener {
+                prefs.pillXPx = Int.MIN_VALUE
+                prefs.pillYPx = Int.MIN_VALUE
+                service?.resetPillPosition()
+            }
         })
     }
 
@@ -339,22 +344,26 @@ class SettingsScreen(context: Context) : ScreenHost(context, "Settings") {
         sectionBody.addView(Ui.label(context, "THEME"))
         sectionBody.addView(SegmentedControl(context).apply {
             setItems(
-                listOf("Auto", "Light", "Dark"),
+                listOf("Light", "Dark", "Auto"),
                 when (prefs.themeMode) {
-                    "light" -> 1
-                    "dark" -> 2
+                    ThemeManager.DARK -> 1
+                    ThemeManager.AUTO -> 2
                     else -> 0
                 }
             )
             onSelect = { index, _ ->
-                prefs.themeMode = when (index) {
-                    1 -> "light"
-                    2 -> "dark"
-                    else -> "auto"
+                val mode = when (index) {
+                    1 -> ThemeManager.DARK
+                    2 -> ThemeManager.AUTO
+                    else -> ThemeManager.LIGHT
                 }
-                applyThemeMode()
+                val activity = context as? com.copilot.amaze.ui.MainActivity
+                if (activity != null) activity.applyTheme(mode) else prefs.themeMode = mode
             }
         })
+        sectionBody.addView(
+            Ui.text(context, "Auto follows the head unit's day and night setting. The theme button at the bottom of the left rail switches it in one tap.", 15f, R.color.ink2)
+        )
         sectionBody.addView(ScreenKit.vSpace(context, Ui.dimen(context, R.dimen.space_16)))
         sectionBody.addView(Ui.label(context, "FOCUS PANEL"))
         sectionBody.addView(SegmentedControl(context).apply {
@@ -366,24 +375,6 @@ class SettingsScreen(context: Context) : ScreenHost(context, "Settings") {
         })
     }
 
-    private fun applyThemeMode() {
-        val activity = context as? android.app.Activity ?: return
-        val mode = (service?.prefs() ?: AppPrefs(context)).themeMode
-        val night = when (mode) {
-            "dark" -> true
-            "light" -> false
-            else -> (activity.resources.configuration.uiMode and
-                android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
-                android.content.res.Configuration.UI_MODE_NIGHT_YES
-        }
-        val flags = android.content.res.Configuration().apply {
-            uiMode = (uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK.inv()) or
-                if (night) android.content.res.Configuration.UI_MODE_NIGHT_YES
-                else android.content.res.Configuration.UI_MODE_NIGHT_NO
-        }
-        activity.resources.updateConfiguration(flags, activity.resources.displayMetrics)
-        activity.recreate()
-    }
 
 
     private fun buildAdvancedSection() {
@@ -469,8 +460,6 @@ class SettingsScreen(context: Context) : ScreenHost(context, "Settings") {
                     confirmLabel = "Quit",
                     danger = true
                 ) {
-                    val prefs = service?.prefs() ?: AppPrefs(context)
-                    prefs.quitRequested = true
                     CopilotService.quit(context)
                     (context as? android.app.Activity)?.finish()
                 }

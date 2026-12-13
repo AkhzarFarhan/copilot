@@ -31,8 +31,7 @@ class GpsSource(
     private val ring = ArrayDeque<GpsPoint>()
     private var listener: LocationListener? = null
 
-    @Synchronized
-    fun ringSnapshot(): List<GpsPoint> = ring.toList()
+    fun ringSnapshot(): List<GpsPoint> = synchronized(ring) { ring.toList() }
 
     fun start() {
         if (context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) return
@@ -92,6 +91,30 @@ class GpsSource(
             .toString()
         onPoint(point, line)
     }
+
+    /**
+     * Sample-drive replay: a recorded {"k":"G"} row goes into the same ring and
+     * callback as a live fix. Its "t" is already on the ESP32 clock.
+     */
+    fun inject(line: String) {
+        val obj = runCatching { JSONObject(line) }.getOrNull() ?: return
+        if (!obj.has("lat") || !obj.has("lon")) return
+        val point = GpsPoint(
+            esp32Ms = obj.optLong("t", 0L),
+            lat = obj.optDouble("lat"),
+            lon = obj.optDouble("lon"),
+            speedKmh = if (obj.has("gspd")) obj.optDouble("gspd") else null,
+            bearingDeg = if (obj.has("brg")) obj.optDouble("brg").toFloat() else null,
+            accuracyM = if (obj.has("acc")) obj.optDouble("acc").toFloat() else null
+        )
+        synchronized(ring) {
+            ring.addLast(point)
+            while (ring.size > 120) ring.removeFirst()
+        }
+        onPoint(point, line)
+    }
+
+    fun latest(): GpsPoint? = synchronized(ring) { ring.peekLast() }
 
     fun interpolatedAt(esp32Ms: Long): GpsPoint? {
         val points = synchronized(ring) { ring.toList() }

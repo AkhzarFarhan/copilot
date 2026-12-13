@@ -16,13 +16,14 @@ class Parser(
     var linesByKind: MutableMap<String, Long> = mutableMapOf()
         private set
 
-    fun handle(line: String, nowMs: Long) {
+    /** Parses and applies one JSON line; returns the parsed object (or null) so callers don't parse twice. */
+    fun handle(line: String, nowMs: Long): JSONObject? {
         state.noteAnyLine(nowMs)
         val obj = try {
             JSONObject(line)
         } catch (_: Exception) {
             parseErrors++
-            return
+            return null
         }
         val kind = obj.optString("k")
         linesByKind[kind] = (linesByKind[kind] ?: 0L) + 1L
@@ -39,6 +40,7 @@ class Parser(
         } catch (_: Exception) {
             parseErrors++
         }
+        return obj
     }
 
     fun countLines() = linesByKind.toMap()
