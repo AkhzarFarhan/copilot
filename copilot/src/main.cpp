@@ -216,6 +216,7 @@ void loadCounters()
 static const int OUT_LINE_MAX = 768;   // CONFIG line alone is ~680 chars
 RingbufHandle_t outRb = nullptr;
 uint32_t droppedLines = 0;           // lines refused since boot (ring full / oversize)
+volatile uint32_t linesOut = 0;      // lines queued for USB since boot
 portMUX_TYPE dropMux = portMUX_INITIALIZER_UNLOCKED;
 void noteDropped()
 {
@@ -228,6 +229,7 @@ void emitLine(const char* s)
   size_t len = strlen(s);
   if (len >= OUT_LINE_MAX) { len = OUT_LINE_MAX - 1; noteDropped(); }
   if (xRingbufferSend(outRb, s, len, 0) != pdTRUE) noteDropped();   // drop if full, as before
+  else linesOut++;
 }
 
 void emitJson(JsonDocument& d)
@@ -350,6 +352,12 @@ static const LogText LOG_TEXTS[] = {
   {"elm_lost_silent", "The OBD scanner stopped answering requests.",
    "The ECU went to sleep (ignition off) or the scanner hung. It reconnects by itself; unplug it for 10 s if it doesn't."},
   {"elm_ok", "OBD scanner connected.", ""},
+  {"elm_auth_failed", "The OBD scanner refused the Bluetooth PIN (tried 1234 and 0000).",
+   "Check the scanner's PIN in its manual. Remove it from any phone it is paired with, then unplug it for 10 s."},
+  {"elm_name_mismatch", "A Bluetooth device that looks like an OBD scanner has another name; using it.",
+   "Set the scanner's real name (shown in detail) with elm_name, or its address with elm_mac, so the right device is always picked."},
+  {"elm_scan_empty", "The ESP32's Bluetooth scan found no devices at all.",
+   "The scanner is off, out of range, or Bluetooth Low Energy only (the ESP32 needs a Classic Bluetooth ELM327). Is it plugged in with the ignition ON and its light on?"},
 };
 
 const LogText* logText(const char* code)
@@ -426,6 +434,144 @@ void diagLogReplay()
   uint32_t first = total > LOG_KEEP ? total - LOG_KEEP + 1 : 1;
   for (uint32_t n = first; n <= total; n++) emitLogEntry(copy[(n - 1) % LOG_KEEP], true);
 }
+
+// =============================================================================
+// Trace: every step, for the head unit's diagnostic report. One
+// {"k":"D","type":"TRC","c":"BT","m":"..."} line per step. A RAM ring keeps the
+// last TRC_KEEP for {"cmd":"trace"} / {"cmd":"status"}. trace() is safe from any
+// task and from Bluetooth callbacks: it only formats and copies under a
+// spinlock; loop() emits.
+// =============================================================================
+struct TraceEntry
+{
+  uint32_t t, n;
+  char c[4];
+  char m[92];
+};
+static const int TRC_KEEP = 96;
+TraceEntry trcRing[TRC_KEEP];
+uint32_t trcTotal = 0, trcEmitted = 0, trcLost = 0;
+portMUX_TYPE trcMux = portMUX_INITIALIZER_UNLOCKED;
+
+void trace(const char* c, const char* fmt, ...) __attribute__((format(printf, 2, 3)));
+void trace(const char* c, const char* fmt, ...)
+{
+  char m[92];
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(m, sizeof(m), fmt, ap);
+  va_end(ap);
+  uint32_t t = millis();
+  portENTER_CRITICAL(&trcMux);
+  uint32_t n = ++trcTotal;
+  TraceEntry& e = trcRing[(n - 1) % TRC_KEEP];
+  e.t = t; e.n = n;
+  strncpy(e.c, c, sizeof(e.c) - 1); e.c[sizeof(e.c) - 1] = 0;
+  memcpy(e.m, m, sizeof(e.m));
+  portEXIT_CRITICAL(&trcMux);
+}
+
+// Printable copy of a raw reply: CR → '|', other control bytes → '.'.
+const char* esc(const String& in, char* out, size_t cap)
+{
+  size_t j = 0;
+  for (size_t i = 0; i < in.length() && j + 1 < cap; i++)
+  {
+    char ch = in[i];
+    if (ch == '\n') continue;
+    out[j++] = ch == '\r' ? '|' : (ch < 32 || ch > 126) ? '.' : ch;
+  }
+  out[j] = 0;
+  return out;
+}
+
+void emitTrace(const TraceEntry& e, bool again)
+{
+  JsonDocument d;
+  d["k"] = "D"; d["type"] = "TRC";
+  if (again) d["again"] = true;
+  d["t"] = e.t; d["n"] = e.n; d["c"] = e.c; d["m"] = e.m;
+  emitJson(d);
+}
+
+// From loop(): emits new entries, a few per pass, while the output ring has room.
+void traceDrain()
+{
+  for (int i = 0; i < 16; i++)
+  {
+    if (outRb && xRingbufferGetCurFreeSize(outRb) < 3072) return;
+    TraceEntry e;
+    bool have = false;
+    portENTER_CRITICAL(&trcMux);
+    if (trcTotal - trcEmitted > TRC_KEEP)
+    {
+      trcLost += trcTotal - trcEmitted - TRC_KEEP;
+      trcEmitted = trcTotal - TRC_KEEP;
+    }
+    if (trcEmitted < trcTotal)
+    {
+      e = trcRing[trcEmitted % TRC_KEEP];
+      trcEmitted++;
+      have = true;
+    }
+    portEXIT_CRITICAL(&trcMux);
+    if (!have) return;
+    emitTrace(e, false);
+  }
+}
+
+// Replays the ring, oldest first, flagged "again". One entry at a time under
+// the lock (no 10 KB copy); an entry overwritten meanwhile is skipped.
+void traceReplay()
+{
+  portENTER_CRITICAL(&trcMux);
+  uint32_t total = trcTotal;
+  portEXIT_CRITICAL(&trcMux);
+  uint32_t first = total > TRC_KEEP ? total - TRC_KEEP + 1 : 1;
+  for (uint32_t n = first; n <= total; n++)
+  {
+    TraceEntry e;
+    portENTER_CRITICAL(&trcMux);
+    e = trcRing[(n - 1) % TRC_KEEP];
+    portEXIT_CRITICAL(&trcMux);
+    if (e.n == n) emitTrace(e, true);
+  }
+}
+
+// What the OBD task is doing now (DIAG, OLED, trace on change).
+volatile const char* obdPhase = "start";
+void setPhase(const char* p)
+{
+  if (strcmp((const char*)obdPhase, p) == 0) return;
+  obdPhase = p;
+  trace("OBD", "phase %s", p);
+}
+
+// Counters for DIAG and the 30 s pulse
+volatile uint32_t obdReq = 0, obdFail = 0, cmdsRx = 0, cmdsBad = 0;
+char elmLastReply[25] = "", elmLastErr[20] = "";
+portMUX_TYPE elmInfoMux = portMUX_INITIALIZER_UNLOCKED;
+void noteElmReply(const char* reply)
+{
+  portENTER_CRITICAL(&elmInfoMux);
+  strncpy(elmLastReply, reply, sizeof(elmLastReply) - 1);
+  elmLastReply[sizeof(elmLastReply) - 1] = 0;
+  portEXIT_CRITICAL(&elmInfoMux);
+}
+void noteElmErr(const char* code)
+{
+  portENTER_CRITICAL(&elmInfoMux);
+  strncpy(elmLastErr, code, sizeof(elmLastErr) - 1);
+  elmLastErr[sizeof(elmLastErr) - 1] = 0;
+  portEXIT_CRITICAL(&elmInfoMux);
+}
+
+// Last Bluetooth scan (filled after each connect-by-name attempt)
+uint32_t btScanAt = 0;
+int btScanN = -1;                 // -1: no scan yet
+char elmSeen[56] = "";            // "NAME MAC rssi" of the chosen device
+char guessMac[18] = "";           // a likely scanner under another name (RAM only)
+volatile int authResult = -1;     // -1 none, 0 failed, 1 ok (from the GAP callback)
 
 // Event cooldowns (ESP-side; the app has its own debounce too)
 struct Cool
@@ -597,6 +743,33 @@ bool pidSupported(uint8_t pid)
   return (pidMask[blk] >> bit) & 1;
 }
 
+bool elmReplyOk(const String& r);
+
+// Tracing of ELM traffic: every command while elmVerbose (init, discovery,
+// engine doctor); in the fast loop only failures (first 5 of a session, then
+// every 50th) so a 10 Hz loop doesn't flood the line.
+bool elmVerbose = true;
+uint32_t elmSessFails = 0;
+
+void elmTraceCmd(const char* cmd, const String& out, bool prompt, uint32_t ms)
+{
+  bool good = prompt && elmReplyOk(out);
+  obdReq++;
+  if (!good) obdFail++;
+  char e[64];
+  esc(out, e, sizeof(e));
+  if (good) noteElmReply(e);
+  if (elmVerbose)
+  {
+    trace("ELM", "%s > %s (%lums%s)", cmd, e[0] ? e : "-", (unsigned long)ms, prompt ? "" : ", no prompt");
+    return;
+  }
+  if (good) return;
+  uint32_t n = ++elmSessFails;
+  if (n <= 5 || n % 50 == 0)
+    trace("ELM", "fail #%lu %s > %s (%lums%s)", (unsigned long)n, cmd, e[0] ? e : "-", (unsigned long)ms, prompt ? "" : ", timeout");
+}
+
 // Send a command, collect the reply up to the '>' prompt. Returns cleaned lines.
 bool elmCmd(const char* cmd, String& out, uint32_t timeoutMs = 600)
 {
@@ -615,6 +788,7 @@ bool elmCmd(const char* cmd, String& out, uint32_t timeoutMs = 600)
       {
         out.replace("SEARCHING...", "");
         out.trim();
+        elmTraceCmd(cmd, out, true, millis() - t0);
         return true;
       }
 
@@ -625,6 +799,7 @@ bool elmCmd(const char* cmd, String& out, uint32_t timeoutMs = 600)
   }
 
   out.trim();
+  elmTraceCmd(cmd, out, false, millis() - t0);
   return false;
 }
 
@@ -986,6 +1161,7 @@ void elmFailed(const char* code, const char* extra = "")
 {
   uint32_t n = ++elmFailStreak;
   if (n == 1) elmFailSince = millis();
+  noteElmErr(code);
   if (n != 1 && n != 3 && n != 10 && n % 20 != 0) return;
   char detail[48];
   uint32_t s = (millis() - elmFailSince) / 1000;
@@ -994,28 +1170,160 @@ void elmFailed(const char* code, const char* extra = "")
   diagLog(n >= 10 ? LOG_E : LOG_W, code, detail);
 }
 
+// Case-insensitive name compare, and names that are probably an ELM327.
+bool sameNameCI(const char* a, const char* b)
+{
+  return a && b && strcasecmp(a, b) == 0;
+}
+
+bool looksLikeElm(const char* name)
+{
+  static const char* keys[] = {"OBD", "ELM", "VLINK", "V-LINK", "VGATE", "ICAR", "KONNWEI", "CAR SCANNER"};
+  char up[40];
+  size_t i = 0;
+  for (; name[i] && i < sizeof(up) - 1; i++) up[i] = toupper((unsigned char)name[i]);
+  up[i] = 0;
+  for (auto k : keys) if (strstr(up, k)) return true;
+  return false;
+}
+
+// After an inquiry (connect by name): trace every device seen, remember the
+// scanner's address, and pick a likely scanner with another name.
+// Returns the failure code to log if the connect failed.
+const char* traceScan(bool connected)
+{
+  BTScanResults* r = SerialBT.getScanResults();
+  int n = r ? r->getCount() : 0;
+  btScanAt = millis();
+  btScanN = n;
+  trace("BT", "scan saw %d device(s)", n);
+  int exact = -1, guess = -1;
+  for (int i = 0; i < n && i < 20; i++)
+  {
+    BTAdvertisedDevice* dev = r->getDevice(i);
+    if (!dev) continue;
+    std::string nm = dev->haveName() ? dev->getName() : std::string();
+    String mac = dev->getAddress().toString();
+    trace("BT", "  %d: '%s' %s rssi %d cod %06lx", i + 1, nm.empty() ? "(no name)" : nm.c_str(), mac.c_str(),
+          dev->haveRSSI() ? (int)dev->getRSSI() : 0, dev->haveCOD() ? (unsigned long)dev->getCOD() : 0UL);
+    if (exact < 0 && sameNameCI(nm.c_str(), cfg.elmName)) exact = i;
+    else if (guess < 0 && !nm.empty() && looksLikeElm(nm.c_str())) guess = i;
+  }
+  int pick = exact >= 0 ? exact : guess;
+  if (pick < 0)
+  {
+    elmSeen[0] = 0;
+    if (!connected) trace("BT", "no device named '%s'%s", cfg.elmName, n ? " and none looks like a scanner" : "");
+    return n == 0 ? "elm_scan_empty" : "elm_not_found";
+  }
+  BTAdvertisedDevice* dev = r->getDevice(pick);
+  std::string nm = dev->getName();
+  String mac = dev->getAddress().toString();
+  snprintf(elmSeen, sizeof(elmSeen), "%.24s %s %d", nm.c_str(), mac.c_str(), dev->haveRSSI() ? (int)dev->getRSSI() : 0);
+  if (connected) return "";
+  // Seen but not connected: next time connect by its address (the library's
+  // name match is case-sensitive, and a guessed scanner has another name).
+  strncpy(guessMac, mac.c_str(), sizeof(guessMac) - 1);
+  guessMac[sizeof(guessMac) - 1] = 0;
+  if (pick == guess)
+  {
+    trace("BT", "no '%s', but '%s' looks like a scanner: trying %s next", cfg.elmName, nm.c_str(), guessMac);
+    static bool told = false;
+    if (!told)
+    {
+      told = true;
+      char detail[48];
+      snprintf(detail, sizeof(detail), "%.24s %s", nm.c_str(), guessMac);
+      diagLog(LOG_W, "elm_name_mismatch", detail);
+    }
+  }
+  else trace("BT", "'%s' seen at %s but the connect failed: trying its address next", nm.c_str(), guessMac);
+  return "elm_connect_failed";
+}
+
+const char* elmPin = "1234";
+int authFails = 0;
+
 bool elmConnect()
 {
+  static uint32_t tries = 0;
+  tries++;
   uint8_t mac[6];
   bool ok;
   bool byMac = cfg.elmMac[0] && parseMac(cfg.elmMac, mac);
+  // A scanned address is used until every 10th try, which searches by name again.
+  bool byScan = !byMac && guessMac[0] && tries % 10 != 0 && parseMac(guessMac, mac);
   emitStatus("connecting");
-  if (byMac) ok = SerialBT.connect(mac);
-  else ok = SerialBT.connect(String(cfg.elmName));
+  setPhase(byMac || byScan ? "connect" : "scan");
+  authResult = -1;
+  uint32_t t0 = millis();
+  if (byMac || byScan)
+  {
+    trace("BT", "try %lu: connect to %s (%s), PIN %s", (unsigned long)tries, byMac ? cfg.elmMac : guessMac,
+          byMac ? "elm_mac" : "from scan", elmPin);
+    ok = SerialBT.connect(mac);
+  }
+  else
+  {
+    trace("BT", "try %lu: search for '%s' and connect (up to 32 s), PIN %s", (unsigned long)tries, cfg.elmName, elmPin);
+    SerialBT.discoverClear();
+    ok = SerialBT.connect(String(cfg.elmName));
+  }
+  int auth = authResult;
+  trace("BT", "connect %s after %lu ms%s", ok ? "ok" : "failed", (unsigned long)(millis() - t0),
+        auth == 0 ? ", PIN refused" : auth == 1 ? ", PIN accepted" : "");
+  const char* failCode = byMac ? "elm_connect_failed" : "elm_not_found";
+  if (!byMac && !byScan) failCode = traceScan(ok);
+
+  if (auth == 0)
+  {
+    authFails++;
+    elmPin = strcmp(elmPin, "1234") == 0 ? "0000" : "1234";
+    SerialBT.setPin(elmPin);
+    trace("BT", "PIN refused (%d time(s)): next try uses %s", authFails, elmPin);
+    if (authFails >= 2) failCode = "elm_auth_failed";
+  }
+  else if (auth == 1) authFails = 0;
+
   if (!ok)
   {
     emitStatus("connect_failed");
-    if (byMac) elmFailed("elm_connect_failed", cfg.elmMac);
-    else
-    {
-      char name[24]; snprintf(name, sizeof(name), "name %s", cfg.elmName);
-      elmFailed("elm_not_found", name);
-    }
+    char detail[40];
+    if (!strcmp(failCode, "elm_auth_failed")) snprintf(detail, sizeof(detail), "%s", byMac ? cfg.elmMac : guessMac[0] ? guessMac : cfg.elmName);
+    else if (byMac) snprintf(detail, sizeof(detail), "%s", cfg.elmMac);
+    else if (byScan) snprintf(detail, sizeof(detail), "scanned %s", guessMac);
+    else snprintf(detail, sizeof(detail), "name %.15s, %d seen", cfg.elmName, btScanN);
+    elmFailed(failCode, detail);
     return false;
   }
 
   emitStatus("connected");
   return true;
+}
+
+// Bluetooth stack events (SPP) and pairing results: traced as they happen.
+void sppEvent(esp_spp_cb_event_t ev, esp_spp_cb_param_t* p)
+{
+  switch (ev)
+  {
+    case ESP_SPP_INIT_EVT: trace("BT", "spp init, status %d", (int)p->init.status); break;
+    case ESP_SPP_DISCOVERY_COMP_EVT:
+    {
+      char ch[48] = "";
+      size_t len = 0;
+      for (int i = 0; i < p->disc_comp.scn_num && len < sizeof(ch) - 8; i++)
+        len += snprintf(ch + len, sizeof(ch) - len, " %d", (int)p->disc_comp.scn[i]);
+      trace("BT", "sdp done, status %d, %d channel(s):%s", (int)p->disc_comp.status, (int)p->disc_comp.scn_num, ch);
+      break;
+    }
+    case ESP_SPP_CL_INIT_EVT: trace("BT", "spp client init, status %d", (int)p->cl_init.status); break;
+    case ESP_SPP_OPEN_EVT: trace("BT", "spp open, status %d", (int)p->open.status); break;
+    case ESP_SPP_CLOSE_EVT: trace("BT", "spp close, status %d, async %d", (int)p->close.status, (int)p->close.async); break;
+    case ESP_SPP_CONG_EVT: trace("BT", "spp congested %d", (int)p->cong.cong); break;
+    case ESP_SPP_START_EVT: trace("BT", "spp server start, status %d", (int)p->start.status); break;
+    case ESP_SPP_SRV_OPEN_EVT: trace("BT", "spp server open (a device connected to us), status %d", (int)p->srv_open.status); break;
+    default: break;
+  }
 }
 
 // The ECU didn't answer 0100: log the scanner's own words and the port voltage.
@@ -1069,6 +1377,7 @@ bool elmInit()
     return false;
   }
 
+  setPhase("discovery");
   JsonDocument d;
   d["k"] = "D"; d["type"] = "DISCOVERY"; d["t"] = millis();
   elmCmd("ATI", r, 800);      d["elm_ver"] = r;
@@ -1134,22 +1443,36 @@ bool elmInit()
 
 void obdTask(void*)
 {
-  SerialBT.begin("AmazeCoPilot", true);     // master mode
-  SerialBT.setPin("1234");
+  setPhase("bt_start");
+  SerialBT.register_callback(sppEvent);
+  SerialBT.onAuthComplete([](boolean ok) {
+    authResult = ok ? 1 : 0;
+    trace("BT", "pairing %s", ok ? "accepted" : "refused (PIN or bond)");
+  });
+  bool btOk = SerialBT.begin("AmazeCoPilot", true);     // master mode
+  SerialBT.setPin(elmPin);
+  trace("BT", "begin (master) %s, own address %s, free heap %u", btOk ? "ok" : "FAILED",
+        SerialBT.getBtAddressString().c_str(), (unsigned)ESP.getFreeHeap());
   uint32_t backoff = 2000;
   for (;;)
   {
     if (!SerialBT.connected(10) && !elmConnect())
     {
       portENTER_CRITICAL(&obdMux); obd.connected = false; portEXIT_CRITICAL(&obdMux);
+      setPhase("backoff");
+      trace("OBD", "next try in %lu s", (unsigned long)(backoff / 1000));
       vTaskDelay(pdMS_TO_TICKS(backoff));
       backoff = min<uint32_t>(backoff * 2, 15000);
       continue;
     }
 
     backoff = 2000;
+    setPhase("init");
+    elmVerbose = true;
+    elmSessFails = 0;
     if (!elmInit())
     {
+      trace("OBD", "init failed: disconnecting, retry in 3 s");
       SerialBT.disconnect(); vTaskDelay(pdMS_TO_TICKS(3000)); continue;
     }
 
@@ -1163,8 +1486,12 @@ void obdTask(void*)
       elmFailStreak = 0;
     }
     portENTER_CRITICAL(&obdMux); obd.connected = true; portEXIT_CRITICAL(&obdMux);
+    setPhase("doctor");
     runEngineDoctor(true, firstSession);
     firstSession = false;
+    setPhase("run");
+    elmVerbose = false;
+    uint32_t sumAt = millis(), sumReq = obdReq, sumFail = obdFail;
 
     // Two-lane scheduler
     static const uint8_t fastAll[] = {0x0C, 0x0D, 0x11, 0x04, 0x0B};
@@ -1182,8 +1509,18 @@ void obdTask(void*)
 
   while (SerialBT.connected(0) && fails < 8)
     {
+      if (millis() - sumAt >= 30000)
+      {
+        char last[25];
+        portENTER_CRITICAL(&elmInfoMux); memcpy(last, elmLastReply, sizeof(last)); portEXIT_CRITICAL(&elmInfoMux);
+        trace("ELM", "30 s: %lu requests, %lu failed, %.1f Hz fast lane, last reply %s",
+              (unsigned long)(obdReq - sumReq), (unsigned long)(obdFail - sumFail), obdSnapshot().fastHz, last);
+        sumAt = millis(); sumReq = obdReq; sumFail = obdFail;
+      }
+
       if (reqClearDtc)
       {
+        elmVerbose = true;
         reqClearDtc = false;
         readFreezeFrame();                       // keep the evidence first
         String r;
@@ -1194,8 +1531,10 @@ void obdTask(void*)
 
       if (reqReadDtc)
       {
+        elmVerbose = true;
         reqReadDtc = false; runEngineDoctor(false, true);
       }
+      elmVerbose = false;
 
       // Fast lane
       bool ok;
@@ -1253,6 +1592,8 @@ void obdTask(void*)
     }
 
     portENTER_CRITICAL(&obdMux); obd.connected = false; portEXIT_CRITICAL(&obdMux);
+    setPhase("lost");
+    trace("OBD", "session ended: bt %s, %d failed requests in a row", SerialBT.connected(0) ? "up" : "down", fails);
     emitStatus("lost");
     {
       char detail[32];
@@ -2701,6 +3042,29 @@ void emitDiag()
   d["elm_reconn"] = elmReconnects;
   d["hb_fault"] = hbFault;
   d["trip_restored"] = tripRestored;
+  // Where the chain stands (head-unit Findings)
+  d["up_s"] = millis() / 1000;
+  d["obd_phase"] = (const char*)obdPhase;
+  d["bt"] = SerialBT.connected(0);
+  d["app_alive"] = appAlive();
+  d["hb_age_s"] = lastHeartbeat ? (int32_t)((millis() - lastHeartbeat) / 1000) : -1;
+  d["cmds_rx"] = (uint32_t)cmdsRx; d["cmds_bad"] = (uint32_t)cmdsBad;
+  d["tx_lines"] = (uint32_t)linesOut;
+  d["bt_scan"] = btScanN;
+  d["bt_scan_age_s"] = btScanAt ? (int32_t)((millis() - btScanAt) / 1000) : -1;
+  if (elmSeen[0]) d["elm_seen"] = elmSeen; else d["elm_seen"] = nullptr;
+  d["elm_try"] = elmFailStreak;
+  d["elm_pin"] = elmPin;
+  {
+    char last[25], err[20];
+    portENTER_CRITICAL(&elmInfoMux);
+    memcpy(last, elmLastReply, sizeof(last)); memcpy(err, elmLastErr, sizeof(err));
+    portEXIT_CRITICAL(&elmInfoMux);
+    d["elm_reply"] = last; d["elm_err"] = err;
+  }
+  d["obd_req"] = (uint32_t)obdReq; d["obd_fail"] = (uint32_t)obdFail;
+  d["obd_hz"] = o.fastHz;
+  d["trc_n"] = trcTotal; d["trc_lost"] = trcLost;
   emitJson(d);
 }
 
@@ -2803,8 +3167,7 @@ void drawOled(const ObdState& o)
     display.printf("rst:%s drop:%lu\n", resetName(bootReset), (unsigned long)droppedLines);
     display.printf("INA:%d DS:%d CAN:%d\n", inaOk, dsCount, canOk);
     display.printf("phi %.1f fan %.0fC\n", cfg.phiMountRad * 180 / PI, cfg.fanPeakC);
-    if (lastLogCode[0]) display.printf("! %.19s\n", lastLogCode);
-    else display.println("no problems");
+    display.printf("obd:%.8s %.10s\n", (const char*)obdPhase, lastLogCode[0] ? lastLogCode : "ok");
   }
 
   display.display();
@@ -2862,10 +3225,17 @@ void emitConfigLifetime()
 void handleCommand(const char* line)
 {
   JsonDocument d;
-  if (deserializeJson(d, line)) return;
+  cmdsRx++;
+  if (deserializeJson(d, line))
+  {
+    cmdsBad++;
+    trace("APP", "unreadable command: %.48s", line);
+    return;
+  }
   const char* cmd = d["cmd"] | "";
-  if (!strcmp(cmd, "heartbeat")) lastHeartbeat = millis();
-  else if (!strcmp(cmd, "status"))
+  if (!strcmp(cmd, "heartbeat")) { lastHeartbeat = millis(); return; }
+  trace("APP", "command %s", cmd[0] ? cmd : "(none)");
+  if (!strcmp(cmd, "status"))
   {
     emitCachedAgain(lastBoot);
     emitConfigLifetime();
@@ -2873,8 +3243,10 @@ void handleCommand(const char* line)
     emitCachedAgain(lastDtc);
     dsList();
     diagLogReplay();
+    traceReplay();
   }
   else if (!strcmp(cmd, "logs")) diagLogReplay();
+  else if (!strcmp(cmd, "trace")) traceReplay();
   else if (!strcmp(cmd, "read_dtc")) reqReadDtc = true;
   else if (!strcmp(cmd, "clear_dtc") && (d["confirm"] | false)) reqClearDtc = true;
   else if (!strcmp(cmd, "cal_mount_start"))
@@ -2930,7 +3302,21 @@ void handleCommand(const char* line)
   else if (!strcmp(cmd, "elm_mac"))
   {
     strncpy(cfg.elmMac, d["mac"] | "", sizeof(cfg.elmMac) - 1);
+    guessMac[0] = 0;
     saveConfig();
+    trace("APP", "elm_mac set to '%s'", cfg.elmMac);
+    emitConfigLifetime();
+  }
+  else if (!strcmp(cmd, "elm_name"))
+  {
+    const char* nm = d["name"] | "";
+    if (!nm[0]) nm = "OBDII";
+    strncpy(cfg.elmName, nm, sizeof(cfg.elmName) - 1);
+    cfg.elmName[sizeof(cfg.elmName) - 1] = 0;
+    guessMac[0] = 0;
+    saveConfig();
+    trace("APP", "elm_name set to '%s'", cfg.elmName);
+    emitConfigLifetime();
   }
   else if (!strcmp(cmd, "reset_trip"))
   {
@@ -2978,10 +3364,16 @@ void handleCommand(const char* line)
   else if (!strcmp(k, "ac_cabin_min")) cfg.acCabinMin = v;
   else if (!strcmp(k, "brake_k1")) cfg.brakeK1 = v;
   else if (!strcmp(k, "brake_k2")) cfg.brakeK2 = v;
-  else return;
+  else
+  {
+    trace("APP", "unknown setting '%s'", k);
+    return;
+  }
+    trace("APP", "set %s = %g", k, (double)v);
     saveConfig();
     emitConfigLifetime();
   }
+  else trace("APP", "unknown command '%s'", cmd);
 }
 
 void readCommands()
@@ -3017,11 +3409,13 @@ void watchApp(uint32_t now)
       char detail[32]; snprintf(detail, sizeof(detail), "after %lus", (unsigned long)((now - lostAt) / 1000));
       diagLog(LOG_I, "app_back", detail);
     }
+    trace("APP", "heartbeat %s", everAlive ? "back" : "first seen");
     everAlive = true;
   }
   else if (!alive && wasAlive)
   {
     lostAt = now;
+    trace("APP", "heartbeat lost (none for 10 s)");
     diagLog(LOG_W, "app_lost");
   }
   else if (!alive && !everAlive && !toldNever && now > 60000)
@@ -3080,11 +3474,25 @@ void setup()
 
   JsonDocument d;
   d["k"] = "D"; d["type"] = "BOOT"; d["t"] = millis();
-  d["fw"] = "copilot-1.1"; d["boots"] = ctr.boots;
+  d["fw"] = "copilot-1.2"; d["boots"] = ctr.boots;
   d["rst"] = (int)bootReset; d["rst_name"] = resetName(bootReset);
   d["trip_restored"] = tripRestored;
   emitJsonCached(d, lastBoot);
   diagLogInit(bootReset);          // after BOOT: logs the restart reason if it was abnormal
+  trace("SYS", "copilot-1.2 on %s rev %d, %lu MHz, flash %lu MB, IDF %s", ESP.getChipModel(), (int)ESP.getChipRevision(),
+        (unsigned long)ESP.getCpuFreqMHz(), (unsigned long)(ESP.getFlashChipSize() >> 20), esp_get_idf_version());
+  trace("SYS", "reset %s, boot %lu, trip restored %d, heap %u", resetName(bootReset), (unsigned long)ctr.boots,
+        (int)tripRestored, (unsigned)ESP.getFreeHeap());
+  trace("SYS", "cfg elm_name '%s' elm_mac '%s' proto_known %d can %d imu_out %d buzzer %d", cfg.elmName,
+        cfg.elmMac, cfg.protoKnown, cfg.canSniff, cfg.imuOut, cfg.buzzerEnabled);
+  {
+    char found[80] = "";
+    size_t len = 0;
+    for (uint8_t a = 0x08; a < 0x78 && len < sizeof(found) - 6; a++)
+      if (i2cProbe(a)) len += snprintf(found + len, sizeof(found) - len, " %02X", a);
+    trace("SYS", "i2c:%s", found[0] ? found : " nothing answers");
+  }
+  trace("SYS", "oled %d mpu %d ina %d ds18b20 %d can %d", (int)oledOk, (int)mpuOk, (int)inaOk, dsCount, (int)canOk);
   emitConfigLifetime();
   if (dsCount) dsList();
   buzzStart(&BUZZ_BOOT);                     // 60 ms chirp at boot = buzzer wired correctly
@@ -3107,6 +3515,8 @@ void loop()
       item = xRingbufferReceive(outRb, &itemLen, 0);
     }
   }
+
+  traceDrain();
 
   // 2. Sensors
   i2cMaintain();
@@ -3143,6 +3553,18 @@ void loop()
     }
     rtcStore();   // after slowLogic: snapshot includes this second's counters
     watchApp(now);
+    static uint32_t lastPulse = 0;
+    if (now - lastPulse >= 30000)
+    {
+      lastPulse = now;
+      portENTER_CRITICAL(&dropMux); uint32_t dr = droppedLines; portEXIT_CRITICAL(&dropMux);
+      trace("SYS", "up %lus heap %u min %u blk %u stk obd %d loop %d", (unsigned long)(now / 1000),
+            (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMinFreeHeap(), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT),
+            obdHandle ? (int)uxTaskGetStackHighWaterMark(obdHandle) : -1, (int)uxTaskGetStackHighWaterMark(nullptr));
+      trace("SYS", "obd %s bt %d app %d out %lu drop %lu cmds %lu/%lu trc lost %lu", (const char*)obdPhase,
+            (int)SerialBT.connected(0), (int)appAlive(), (unsigned long)linesOut, (unsigned long)dr,
+            (unsigned long)cmdsRx, (unsigned long)cmdsBad, (unsigned long)trcLost);
+    }
   }
 
   if (now - last5 >= 200)

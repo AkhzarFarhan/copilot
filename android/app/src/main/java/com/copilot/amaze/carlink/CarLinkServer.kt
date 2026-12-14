@@ -53,7 +53,11 @@ class CarLinkServer(
     /** Starts on [wanted] (falls back to any free port when it is taken). Returns the port. */
     @Synchronized fun start(wanted: Int = CarLink.PORT): Int {
         server?.let { if (!it.isClosed) return it.localPort }
-        val ss = bind(wanted) ?: bind(0) ?: return 0
+        val ss = bind(wanted) ?: bind(0) ?: run {
+            com.copilot.amaze.core.Trace.log("CARLINK", "server: could not bind a port")
+            return 0
+        }
+        com.copilot.amaze.core.Trace.log("CARLINK", "server listening on port ${ss.localPort}")
         server = ss
         Thread({ acceptLoop(ss) }, "carlink-accept").apply { isDaemon = true }.start()
         ticker = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "carlink-live").apply { isDaemon = true } }.also {
@@ -66,6 +70,7 @@ class CarLinkServer(
     }
 
     @Synchronized fun stop() {
+        if (server != null) com.copilot.amaze.core.Trace.log("CARLINK", "server stopped (${conns.size} connection(s) closed)")
         try { server?.close() } catch (_: Exception) { }
         server = null
         ticker?.shutdownNow()
@@ -92,6 +97,7 @@ class CarLinkServer(
         while (!ss.isClosed) {
             val s = try { ss.accept() } catch (_: Exception) { break }
             if (conns.size >= MAX_CONNECTIONS) {
+                com.copilot.amaze.core.Trace.log("CARLINK", "refused ${s.inetAddress?.hostAddress}: $MAX_CONNECTIONS connections already")
                 try { s.close() } catch (_: Exception) { }
                 continue
             }
@@ -101,10 +107,14 @@ class CarLinkServer(
 
     private fun serve(s: Socket) {
         var conn: Conn? = null
+        val peer = s.inetAddress?.hostAddress ?: "?"
+        var why = "phone closed"
+        com.copilot.amaze.core.Trace.log("CARLINK", "connection from $peer")
         try {
             s.soTimeout = CarLink.SILENT_DROP_MS
             s.tcpNoDelay = true
             (s as? SSLSocket)?.startHandshake()
+            com.copilot.amaze.core.Trace.log("CARLINK", "$peer: TLS ok (${(s as? SSLSocket)?.session?.protocol ?: "plain"})")
             val c = Conn(s, s.getOutputStream())
             c.session = newSession(c::send)
             conn = c
@@ -113,6 +123,7 @@ class CarLinkServer(
             while (!c.session.closed) {
                 val line = readLine(input) ?: break
                 if (line === TOO_LONG) {
+                    why = "line too long"
                     c.send(JSONObject().put("t", "err").put("code", "too_long"))
                     break
                 }
@@ -120,8 +131,11 @@ class CarLinkServer(
             }
         } catch (_: SocketTimeoutException) {
             // 45 s without a line (the phone pings every 15 s): drop.
-        } catch (_: Exception) {
+            why = "silent for ${CarLink.SILENT_DROP_MS / 1000} s"
+        } catch (e: Exception) {
+            why = "${e.javaClass.simpleName}: ${e.message?.take(120)}"
         } finally {
+            com.copilot.amaze.core.Trace.log("CARLINK", "$peer closed: $why")
             conn?.let { it.session.close(); conns.remove(it) }
             try { s.close() } catch (_: Exception) { }
         }

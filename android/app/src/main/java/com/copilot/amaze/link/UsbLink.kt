@@ -14,6 +14,8 @@ import android.os.HandlerThread
 import android.os.PowerManager
 import android.os.Process
 import com.copilot.amaze.core.LinkState
+import com.copilot.amaze.core.Trace
+import android.hardware.usb.UsbConstants
 import com.hoho.android.usbserial.driver.CdcAcmSerialDriver
 import com.hoho.android.usbserial.driver.UsbSerialDriver
 import com.hoho.android.usbserial.driver.UsbSerialPort
@@ -28,7 +30,7 @@ import com.hoho.android.usbserial.driver.UsbSerialProber
  * (a button) instead of asking again every few seconds.
  *
  * DTR and RTS are never touched: the ESP32 DevKit's auto-reset circuit would
- * restart the firmware.
+ * restart the firmware. Every step is traced (category USB) for the report.
  */
 class UsbLink(
     private val context: Context,
@@ -58,9 +60,24 @@ class UsbLink(
 
     val isOpen: Boolean get() = port != null
 
+    // What the report's Findings read (written on the usb thread).
+    @Volatile var devices: List<String> = emptyList(); private set
+    @Volatile var serialDevice: String? = null; private set
+    @Volatile var permission: Boolean? = null; private set
+    @Volatile var openAtMs: Long? = null; private set
+    @Volatile var driverName: String? = null; private set
+    @Volatile var portSetup: String? = null; private set
+    @Volatile var lastOpenError: String? = null; private set
+    private var lastPollSig = ""
+    private val dumped = HashSet<String>()
+
+    private fun t(text: String) = Trace.log("USB", text)
+
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context, intent: Intent) {
             val device = intent.device()
+            t("intent ${intent.action?.substringAfterLast('.')}: ${device?.let { describe(it) } ?: "no device"}" +
+                if (intent.action == ACTION_PERMISSION) ", granted=${intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)}" else "")
             when (intent.action) {
                 ACTION_PERMISSION -> h.post {
                     val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
@@ -126,10 +143,13 @@ class UsbLink(
     }
 
     fun send(line: String) = h.post {
-        val p = port ?: return@post
+        val p = port
+        if (!line.contains("\"heartbeat\"")) Trace.log("TX", (if (p == null) "dropped (port closed): " else "") + line.take(200))
+        if (p == null) return@post
         try {
             p.write((line + "\n").toByteArray(Charsets.UTF_8), 300)
         } catch (e: Exception) {
+            t("write failed: ${exceptionText(e)} (line ${line.take(40)})")
             close("Write failed", e)
         }
     }
@@ -144,7 +164,18 @@ class UsbLink(
     }
 
     private fun poll() {
+        val all = try { usb.deviceList.values.toList() } catch (_: Exception) { emptyList() }
+        devices = all.map { describe(it) }
+        for (x in all) if (dumped.add("${x.deviceId}")) t("device ${dump(x)}")
         val d = findDevice()
+        serialDevice = d?.let { describe(it) }
+        permission = d?.let { usb.hasPermission(it) }
+        val sig = "${devices.joinToString()}|${serialDevice}|${permission}|$refusedDeviceId|$pendingDeviceId"
+        if (sig != lastPollSig) {
+            lastPollSig = sig
+            t("poll: ${all.size} USB device(s)" + (if (all.isNotEmpty()) " [${devices.joinToString("; ")}]" else "") +
+                ", serial match ${serialDevice ?: "none"}, permission ${permission ?: "-"}")
+        }
         if (d == null) {
             listener.onLinkState(LinkState.NO_DEVICE, "ESP32 not plugged in")
             // Something is plugged in, but no serial driver matches it: say what it is.
@@ -179,7 +210,9 @@ class UsbLink(
 
     private fun open(d: UsbDevice) {
         if (port != null) return
+        if (dumped.add("${d.deviceId}")) t("device ${dump(d)}")
         val driver = prober().probeDevice(d)
+        t("open ${describe(d)}: probe → ${driver?.javaClass?.simpleName ?: "no driver"}, ports ${driver?.ports?.size ?: 0}")
         if (driver == null) {
             listener.onLinkState(LinkState.ERROR, "Not a USB serial device")
             listener.onLog("usb_no_driver", describe(d))
@@ -195,23 +228,32 @@ class UsbLink(
             val name = drv.javaClass.simpleName.removeSuffix("SerialDriver")
             val p = drv.ports.firstOrNull()
             if (p == null) { errors += "$name: driver has no port"; continue }
+            val t0 = android.os.SystemClock.elapsedRealtime()
             val conn = try { usb.openDevice(d) } catch (e: Exception) { errors += "$name: ${exceptionText(e)}"; null }
+            t("  $name: openDevice ${if (conn != null) "ok" else "failed"} (${android.os.SystemClock.elapsedRealtime() - t0} ms)")
             if (conn == null) {
                 if (errors.isEmpty() || !errors.last().startsWith("$name:")) errors += "$name: openDevice returned null"
                 break   // no connection at all: another driver won't help
             }
+            var step = "open"
             try {
+                val t1 = android.os.SystemClock.elapsedRealtime()
                 p.open(conn)
+                t("  $name: port open ok (${android.os.SystemClock.elapsedRealtime() - t1} ms)")
+                step = "setParameters"
                 p.setParameters(921_600, UsbSerialPort.DATABITS_8, UsbSerialPort.STOPBITS_1, UsbSerialPort.PARITY_NONE)
+                t("  $name: 921600 8N1 set; DTR/RTS left as they are (auto-reset circuit)")
                 opened = Triple(drv, p, conn)
                 break
             } catch (e: Exception) {
                 try { p.close() } catch (_: Exception) { }
                 try { conn.close() } catch (_: Exception) { }
+                t("  $name: $step failed: ${exceptionText(e)}")
                 errors += "$name: ${exceptionText(e)}"
             }
         }
         if (opened == null) {
+            lastOpenError = errors.joinToString(" · ").ifEmpty { "unknown error" }
             listener.onLinkState(LinkState.ERROR, "Could not open the USB device")
             listener.onLog("usb_open_failed", describe(d) + ": " + errors.joinToString(" · ").ifEmpty { "unknown error" })
             return
@@ -220,6 +262,11 @@ class UsbLink(
         if (errors.isNotEmpty()) listener.onLog("usb_driver_fallback", describe(d) + ": " + errors.joinToString(" · "))
         port = p
         connection = conn
+        lastOpenError = null
+        openAtMs = android.os.SystemClock.elapsedRealtime()
+        driverName = driverUsed.javaClass.simpleName.removeSuffix("SerialDriver")
+        portSetup = "921600 8N1"
+        t("port open: ${describe(d)}, driver $driverName")
         acquireWake()
         listener.onLinkState(LinkState.OPEN, "ESP32 connected")
         listener.onLog("usb_open", "${describe(d)}, ${driverUsed.javaClass.simpleName.removeSuffix("SerialDriver")}, 921600 baud")
@@ -247,6 +294,9 @@ class UsbLink(
     private fun close(why: String, error: Exception? = null) {
         val p = port ?: return
         port = null
+        t("close: $why" + (error?.let { " (${exceptionText(it)})" } ?: "") +
+            (openAtMs?.let { ", was open ${(android.os.SystemClock.elapsedRealtime() - it) / 1000} s" } ?: ""))
+        openAtMs = null
         try { p.close() } catch (_: Exception) { }
         try { connection?.close() } catch (_: Exception) { }
         connection = null
@@ -267,6 +317,31 @@ class UsbLink(
         val id = String.format(java.util.Locale.US, "%04X:%04X", d.vendorId, d.productId)
         val name = try { d.productName } catch (_: Exception) { null }
         return if (name.isNullOrBlank()) id else "$id $name"
+    }
+
+    /** Everything Android tells about a USB device: ids, names, class, interfaces and endpoints. */
+    private fun dump(d: UsbDevice): String {
+        val sb = StringBuilder(describe(d))
+        val maker = try { d.manufacturerName } catch (_: Exception) { null }
+        if (!maker.isNullOrBlank()) sb.append(", maker ").append(maker)
+        sb.append(", class ${d.deviceClass}/${d.deviceSubclass}/${d.deviceProtocol}, id ${d.deviceId}, ${d.interfaceCount} interface(s)")
+        for (i in 0 until d.interfaceCount) {
+            val f = d.getInterface(i)
+            sb.append("; if${f.id} class ${f.interfaceClass}/${f.interfaceSubclass}/${f.interfaceProtocol}")
+            for (e in 0 until f.endpointCount) {
+                val ep = f.getEndpoint(e)
+                val type = when (ep.type) {
+                    UsbConstants.USB_ENDPOINT_XFER_BULK -> "bulk"
+                    UsbConstants.USB_ENDPOINT_XFER_INT -> "int"
+                    UsbConstants.USB_ENDPOINT_XFER_CONTROL -> "ctrl"
+                    else -> "iso"
+                }
+                sb.append(" ep").append(Integer.toHexString(ep.address)).append(' ').append(type)
+                    .append(if (ep.direction == UsbConstants.USB_DIR_IN) " in " else " out ").append(ep.maxPacketSize)
+            }
+        }
+        sb.append(", permission ").append(try { usb.hasPermission(d) } catch (_: Exception) { "?" })
+        return sb.toString()
     }
 
     private fun exceptionText(e: Exception): String =

@@ -66,7 +66,8 @@ class LinkDoctor(private val console: Console, private val wall: () -> Long) {
             else -> "ESP32"
         }
 
-        const val SILENT_MS = 5_000L
+        /** Without OBD the ESP32 sends only a DIAG line every 5 s: allow two missed. */
+        const val SILENT_MS = 12_000L
         const val OBD_NONE_MS = 60_000L
         const val HB_PAUSED_MS = 10_000L
         const val BOOT_LOOP_WINDOW_MS = 10 * 60_000L

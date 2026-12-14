@@ -10,6 +10,7 @@ import android.os.Bundle
 class UsbAttachActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        com.copilot.amaze.core.Trace.log("LIFE", "USB attach activity (Android saw a matching device)")
         CopilotService.start(this, CopilotService.ACTION_USB)
         finish()
     }
@@ -18,6 +19,7 @@ class UsbAttachActivity : Activity() {
 /** Starts the service after the head unit boots. */
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
+        com.copilot.amaze.core.Trace.log("LIFE", "broadcast ${intent?.action}")
         if (intent?.action == Intent.ACTION_BOOT_COMPLETED) CopilotService.start(context, CopilotService.ACTION_BOOT)
     }
 }

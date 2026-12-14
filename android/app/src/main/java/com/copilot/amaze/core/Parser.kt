@@ -13,6 +13,8 @@ interface ParserSink {
     fun onConfig() {}
     /** A `D` `LOG` line (PROTOCOL 2.5.1); [again] for replays. */
     fun onEspLog(o: JSONObject, again: Boolean) {}
+    /** A firmware 1.2+ `TRC` line: one step the ESP32 took (Bluetooth, ELM, …). */
+    fun onEspTrace(o: JSONObject, again: Boolean) {}
 }
 
 /**
@@ -104,6 +106,7 @@ class Parser(private val state: CarState, private val sink: ParserSink) {
             "DISCOVERY" -> state.setDiscovery(o)
             "DIAG" -> state.setDiag(o, now)
             "LOG" -> sink.onEspLog(o, again)
+            "TRC" -> sink.onEspTrace(o, again)
             "OVERSIZE" -> state.noteOversize(Oversize(o.str("what") ?: "?", o.int("len") ?: 0))
             "DS18B20" -> {
                 val arr = o.optJSONArray("probes")

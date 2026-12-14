@@ -73,6 +73,7 @@ class MainActivity : Activity(), Host, DriveView.Actions {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        com.copilot.amaze.core.Trace.log("LIFE", "activity create" + if (savedInstanceState != null) " (restored)" else "")
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         engine = Hub.engine(this)
         Ui.init(this)
@@ -90,6 +91,7 @@ class MainActivity : Activity(), Host, DriveView.Actions {
 
     override fun onResume() {
         super.onResume()
+        com.copilot.amaze.core.Trace.log("LIFE", "activity resume")
         resumed = true
         engine.dashboardVisible = true
         hideSystemBars()
@@ -100,6 +102,7 @@ class MainActivity : Activity(), Host, DriveView.Actions {
 
     override fun onPause() {
         super.onPause()
+        com.copilot.amaze.core.Trace.log("LIFE", "activity pause")
         resumed = false
         engine.dashboardVisible = false
         main.removeCallbacks(refresh)

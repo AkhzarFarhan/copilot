@@ -25,6 +25,8 @@ import com.copilot.amaze.core.GpsInfo
 import com.copilot.amaze.core.GpsTrack
 import com.copilot.amaze.core.LineSplitter
 import com.copilot.amaze.core.LinkDoctor
+import com.copilot.amaze.core.LinkChain
+import com.copilot.amaze.core.Trace
 import com.copilot.amaze.core.LinkState
 import com.copilot.amaze.core.Obd
 import com.copilot.amaze.core.Parser
@@ -101,6 +103,24 @@ class Engine(private val app: Context) {
     /** Wall ms of the newest ESP32 scanner/ECU warning or error. */
     @Volatile private var espObdProblemAt: Long? = null
 
+    // ---- Exhaustive trace (DIAGNOSTICS_PLAN.md): counters since the port opened
+    private val bytesIn = AtomicLong()
+    @Volatile private var lastByteMs: Long? = null
+    private val rawTraced = java.util.concurrent.atomic.AtomicInteger()
+    private val junkTraced = java.util.concurrent.atomic.AtomicInteger()
+    private val parseErrTraced = java.util.concurrent.atomic.AtomicInteger()
+    @Volatile private var junkSample: String? = null
+    private var parseErrorsAtOpen = 0L
+    /** Latest raw ESP32 state line per type (BOOT, CONFIG, DIAG, …, elm) for the report. */
+    private val lastRaw = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private var lastDiagTraced = 0L
+    private val espTrcSeen = LinkedHashSet<String>()
+    @Volatile private var heartbeatWhy: String? = "link closed"
+    private var lastPulse = 0L
+    private var pulseBytes = 0L
+    private var pulseJson = 0L
+    private var pulseJunk = 0L
+
     enum class Send { SENT, NOT_CONNECTED, DEMO }
 
     // ---------------------------------------------------------------- sessions
@@ -167,6 +187,14 @@ class Engine(private val app: Context) {
             if (!demo) espLog(this, o, again)
         }
 
+        override fun onEspTrace(o: JSONObject, again: Boolean) {
+            if (demo) return
+            val key = "${state.bootInfo()?.boots}:${o.long("n")}"
+            if (!espTrcSeen.add(key)) return
+            while (espTrcSeen.size > 600) espTrcSeen.remove(espTrcSeen.first())
+            Trace.log("ESP." + (o.str("c") ?: "?"), (if (again) "(replay) " else "") + "@${o.long("t")?.let { it / 1000.0 } ?: "?"}s " + (o.str("m") ?: ""))
+        }
+
         override fun onConfig() {
             if (demo) return
             configSinceOpen = true
@@ -213,12 +241,21 @@ class Engine(private val app: Context) {
 
     val linkListener = object : UsbLink.Listener {
         override fun onLinkState(state: LinkState, text: String) {
+            if (state != linkState || text != linkText) Trace.log("LINK", "${state.name.lowercase()}: $text")
             linkState = state
             linkText = text
         }
 
         override fun onOpened() {
             splitter.reset()
+            bytesIn.set(0)
+            lastByteMs = null
+            rawTraced.set(0)
+            junkTraced.set(0)
+            parseErrTraced.set(0)
+            junkSample = null
+            parseErrorsAtOpen = real.parser.errors
+            Trace.log("LINK", "port open: recording the first $RAW_TRACE_LINES lines raw; sending status")
             linkOpen = true
             keyOnChecked = false
             h.post {
@@ -231,6 +268,7 @@ class Engine(private val app: Context) {
         }
 
         override fun onClosed() {
+            Trace.log("LINK", "port closed after ${bytesIn.get()} bytes, ${jsonLines.get()} JSON lines total")
             linkOpen = false
             h.post {
                 doctor.onClosed()
@@ -238,7 +276,11 @@ class Engine(private val app: Context) {
             }
         }
 
-        override fun onBytes(buf: ByteArray, len: Int) = splitter.feed(buf, 0, len)
+        override fun onBytes(buf: ByteArray, len: Int) {
+            bytesIn.addAndGet(len.toLong())
+            lastByteMs = SystemClock.elapsedRealtime()
+            splitter.feed(buf, 0, len)
+        }
 
         override fun onLog(code: String, detail: String?) {
             h.post { doctor.onUsb(code, detail) }
@@ -249,6 +291,8 @@ class Engine(private val app: Context) {
     private fun onLine(buf: ByteArray, len: Int) {
         val now = SystemClock.elapsedRealtime()
         val mode = prefs.logMode
+        val raw = rawTraced.get() < RAW_TRACE_LINES && rawTraced.incrementAndGet() <= RAW_TRACE_LINES
+        if (raw) Trace.log("RX", "#${rawTraced.get()} " + String(buf, 0, minOf(len, 300), Charsets.UTF_8))
         when {
             len > 1 && buf[0] == 'I'.code.toByte() && buf[1] == ','.code.toByte() -> {
                 imuCount.incrementAndGet()
@@ -258,9 +302,14 @@ class Engine(private val app: Context) {
                 jsonLines.incrementAndGet()
                 if (mode != "off") logger.append(buf, 0, len, now)
                 val line = String(buf, 0, len, Charsets.UTF_8)
-                h.post { handleLine(real, line, now) }
+                h.post { handleLine(real, line, now, raw) }
             }
-            len > 0 -> junkLines.incrementAndGet()     // not IMU, not JSON: boot noise or a wrong baud rate
+            len > 0 -> {                                // not IMU, not JSON: boot noise or a wrong baud rate
+                junkLines.incrementAndGet()
+                val hex = Trace.hex(buf, len, 24)
+                junkSample = hex
+                if (!raw && junkTraced.incrementAndGet() <= 10) Trace.log("RX", "unreadable line ($len bytes): $hex")
+            }
         }
     }
 
@@ -310,15 +359,35 @@ class Engine(private val app: Context) {
     private var imuRate = 0
     private var lastRateAt = 0L
 
-    private fun handleLine(s: Session, line: String, now: Long) {
+    private fun handleLine(s: Session, line: String, now: Long, traced: Boolean = false) {
         s.curNow = now
         s.curWall = System.currentTimeMillis()
         if (s.demo && line.contains("\"k\":\"G\"")) {
             demoFix(s, line, now)
             return
         }
-        val k = s.parser.handle(line, now, s.curWall) ?: return
-        if (!s.demo) kindCounts[k] = (kindCounts[k] ?: 0) + 1
+        val k = s.parser.handle(line, now, s.curWall)
+        if (s.demo) return
+        if (k == null) {
+            if (!traced && parseErrTraced.incrementAndGet() <= 10) Trace.log("RX", "parse error: ${line.take(200)}")
+            return
+        }
+        kindCounts[k] = (kindCounts[k] ?: 0) + 1
+        if (k == "D" || k == "E" || k == "S") traceStateLine(k, line, now, traced)
+    }
+
+    /** D / E / S lines into the trace (TRC lines arrive via onEspTrace; DIAG once a minute). */
+    private fun traceStateLine(k: String, line: String, now: Long, traced: Boolean) {
+        val type = Regex("\"type\":\"([A-Z0-9_]+)\"").find(line)?.groupValues?.get(1)
+            ?: if (line.contains("\"elm\":")) "elm" else if (k == "E") "EVENT" else k
+        if (type == "TRC") return
+        if (k == "D" || k == "S") lastRaw[type] = line.take(1200)
+        if (traced) return
+        if (type == "DIAG") {
+            if (now - lastDiagTraced < 60_000) return
+            lastDiagTraced = now
+        }
+        Trace.log("RX", line.take(400))
     }
 
     private fun handleEvent(s: Session, e: AlertEvent) {
@@ -477,6 +546,7 @@ class Engine(private val app: Context) {
                 doctor.tick(now, linkOpen && demo == null, last, junkLines.get(), jsonLines.get(),
                     real.state.telemetry(now)?.bt == true, espObdProblemAt, linkOpen && demo == null && !player.ready)
                 saveConsole(force = false)
+                if (now - lastPulse >= 30_000) { lastPulse = now; pulse(now) }
             }
             h.postDelayed(this, 200)
         }
@@ -518,6 +588,16 @@ class Engine(private val app: Context) {
     }
 
     private fun heartbeat(now: Long) {
+        val why = when {
+            link == null || !linkOpen -> "link closed"
+            demo != null -> "demo drive playing"
+            !player.ready -> "sound isn't ready"
+            else -> null
+        }
+        if (why != heartbeatWhy) {
+            Trace.log("HB", if (why == null) "heartbeats to the ESP32 start" else "heartbeats paused: $why")
+            heartbeatWhy = why
+        }
         val l = link ?: return
         if (!linkOpen || demo != null || !player.ready) return
         if (now - lastHeartbeat < 3_000) return
@@ -587,9 +667,9 @@ class Engine(private val app: Context) {
     val isLinkOpen: Boolean get() = linkOpen
 
     fun send(cmd: String): Send {
-        if (demo != null) return Send.DEMO
+        if (demo != null) { Trace.log("TX", "not sent (demo drive): $cmd"); return Send.DEMO }
         val l = link
-        if (l == null || !linkOpen) return Send.NOT_CONNECTED
+        if (l == null || !linkOpen) { Trace.log("TX", "not sent (ESP32 not connected): $cmd"); return Send.NOT_CONNECTED }
         l.send(cmd)
         when (cmd) {
             Commands.STATUS -> statusSentAt = SystemClock.elapsedRealtime()
@@ -612,28 +692,160 @@ class Engine(private val app: Context) {
 
     // ---------------------------------------------------------------- console
 
-    /** The console as plain text (Copy, Share, Send to phone), oldest first. */
-    fun consoleReport(entries: List<ConsoleEntry> = console.entries()): String {
+    /** The full diagnostic report (Copy, Share, Send to phone, Car Link `diag`). */
+    fun consoleReport(entries: List<ConsoleEntry> = console.entries()): String = fullReport(REPORT_TRACE_LINES, entries)
+
+    /** What the Findings are computed from. */
+    fun chainInput(): LinkChain.Input {
+        val now = SystemClock.elapsedRealtime()
+        val s = realSnapshot()
+        val l = link
+        return LinkChain.Input(
+            now = now,
+            usbDevices = l?.devices ?: emptyList(),
+            serialDevice = l?.serialDevice,
+            permission = l?.permission,
+            linkState = linkState,
+            linkText = linkText,
+            openSinceMs = if (linkOpen) l?.openAtMs else null,
+            driver = l?.driverName,
+            portSetup = l?.portSetup,
+            lastOpenError = l?.lastOpenError,
+            bytesIn = bytesIn.get(),
+            lastByteMs = lastByteMs,
+            jsonLines = jsonLines.get(),
+            junkLines = junkLines.get(),
+            parseErrors = real.parser.errors - parseErrorsAtOpen,
+            junkSample = junkSample,
+            boot = s.boot,
+            diag = s.diag,
+            diagRxMs = s.diagRxMs.takeIf { it > 0 },
+            heartbeatsSent = heartbeats.get(),
+            heartbeatBlocked = if (linkOpen) heartbeatWhy else null,
+            elm = s.elm,
+            discovery = s.discovery,
+            obdConnected = s.obdConnected,
+            teleAgeMs = if (s.t != null) 0L else null,
+            demo = demo != null,
+            elmName = s.config?.str("elm_name")
+        )
+    }
+
+    /**
+     * Header, Findings, Problems, System, Settings, the latest raw ESP32 state
+     * lines, then the newest [traceLines] trace entries.
+     */
+    fun fullReport(traceLines: Int, entries: List<ConsoleEntry> = console.entries()): String {
         val s = realSnapshot()
         val b = s.boot
         val wall = System.currentTimeMillis()
-        val header = listOf(
-            "Amaze Co-Pilot console · " + java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss Z", java.util.Locale.US).format(java.util.Date(wall)),
-            "Head unit app ${com.copilot.amaze.BuildConfig.VERSION_NAME} · Android ${android.os.Build.VERSION.RELEASE} · ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}",
-            if (b != null) "ESP32 firmware ${b.fw ?: "?"} · boot ${b.boots ?: "?"} · last reset ${b.rstName ?: "?"}" else "ESP32: no BOOT line since the app started",
-            "Now: USB ${linkState.name.lowercase()} (${linkText}) · ESP32 ${real.state.lastLineMs()?.let { "last line ${(SystemClock.elapsedRealtime() - it) / 1000} s ago" } ?: "no line yet"} · OBD ${s.elm ?: if (s.obdConnected) "connected" else "no data"}"
-        )
-        return Console.report(entries.sortedWith(compareBy({ it.wallMs }, { it.seq })), header)
+        val nowMs = SystemClock.elapsedRealtime()
+        val sb = StringBuilder()
+        sb.append("== Amaze Co-Pilot diagnostic report ==\n")
+        sb.append(java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss Z", java.util.Locale.US).format(java.util.Date(wall))).append('\n')
+        sb.append("Head unit app ${com.copilot.amaze.BuildConfig.VERSION_NAME} · Android ${android.os.Build.VERSION.RELEASE} · ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}\n")
+        sb.append(if (b != null) "ESP32 firmware ${b.fw ?: "?"} · boot ${b.boots ?: "?"} · last reset ${b.rstName ?: "?"}\n" else "ESP32: no BOOT line since the app started\n")
+        sb.append("Now: USB ${linkState.name.lowercase()} (${linkText}) · ESP32 ${real.state.lastLineMs()?.let { "last line ${(nowMs - it) / 1000} s ago" } ?: "no line yet"} · OBD ${s.elm ?: if (s.obdConnected) "connected" else "no data"}\n")
+
+        sb.append("\n== Findings ==\n")
+        sb.append(try { LinkChain.render(LinkChain.evaluate(chainInput())) } catch (e: Exception) { "could not evaluate: $e\n" })
+
+        sb.append("\n== Problems (console) ==\n")
+        sb.append(Console.report(entries.sortedWith(compareBy({ it.wallMs }, { it.seq })), emptyList()))
+
+        sb.append("\n== System ==\n")
+        systemInfo().forEach { sb.append(it).append('\n') }
+
+        sb.append("\n== Settings ==\n")
+        sb.append(prefs.dump().entries.joinToString(", ") { "${it.key}=${it.value}" }).append('\n')
+
+        sb.append("\n== Latest ESP32 state lines ==\n")
+        if (lastRaw.isEmpty()) sb.append("(none received)\n")
+        for (k in listOf("BOOT", "CONFIG", "LIFETIME", "DIAG", "DISCOVERY", "elm", "DTC", "DS18B20")) lastRaw[k]?.let { sb.append(k).append(": ").append(it).append('\n') }
+        for ((k, v) in lastRaw) if (k !in setOf("BOOT", "CONFIG", "LIFETIME", "DIAG", "DISCOVERY", "elm", "DTC", "DS18B20")) sb.append(k).append(": ").append(v).append('\n')
+
+        val trace = Trace.app.last(traceLines)
+        sb.append("\n== Trace (newest ${trace.size} of ${Trace.app.size()}; Save full log has everything) ==\n")
+        sb.append(Trace.render(trace))
+        return sb.toString()
     }
 
-    /** Asks the ESP32 to replay its kept LOG entries (firmware 1.1+). */
-    fun requestEspLogs(): Send = send(Commands.LOGS)
+    /** Everything about the head unit that can matter for USB, sound and staying alive. */
+    private fun systemInfo(): List<String> {
+        val out = ArrayList<String>()
+        out += "Device ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} (${android.os.Build.DEVICE}, board ${android.os.Build.BOARD}, hw ${android.os.Build.HARDWARE}), ABI ${android.os.Build.SUPPORTED_ABIS.joinToString()}"
+        out += "Android ${android.os.Build.VERSION.RELEASE} SDK ${android.os.Build.VERSION.SDK_INT}, build ${android.os.Build.DISPLAY}"
+        out += "App ${com.copilot.amaze.BuildConfig.VERSION_NAME} (${com.copilot.amaze.BuildConfig.VERSION_CODE})${if (com.copilot.amaze.BuildConfig.DEBUG) " debug" else ""}, up ${SystemClock.elapsedRealtime() / 60_000} min since boot"
+        try {
+            val pm = app.packageManager
+            out += "USB host feature ${pm.hasSystemFeature(android.content.pm.PackageManager.FEATURE_USB_HOST)}, Bluetooth ${pm.hasSystemFeature(android.content.pm.PackageManager.FEATURE_BLUETOOTH)}"
+        } catch (_: Exception) { }
+        try {
+            val pw = app.getSystemService(android.os.PowerManager::class.java)
+            val thermal = if (android.os.Build.VERSION.SDK_INT >= 29) ", thermal status ${pw.currentThermalStatus}" else ""
+            out += "Power save ${pw.isPowerSaveMode}, battery optimisation ignored ${pw.isIgnoringBatteryOptimizations(app.packageName)}$thermal"
+        } catch (_: Exception) { }
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 28) {
+                val us = app.getSystemService(android.app.usage.UsageStatsManager::class.java)
+                out += "App standby bucket ${us.appStandbyBucket} (10 active, 20 working set, 30 frequent, 40 rare, 45 restricted)"
+            }
+        } catch (_: Exception) { }
+        try {
+            val bi = app.registerReceiver(null, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED))
+            if (bi != null) {
+                val lvl = bi.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1)
+                val scale = bi.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, 100)
+                val plug = bi.getIntExtra(android.os.BatteryManager.EXTRA_PLUGGED, 0)
+                val temp = bi.getIntExtra(android.os.BatteryManager.EXTRA_TEMPERATURE, 0) / 10.0
+                out += "Battery ${if (lvl >= 0) lvl * 100 / scale else -1}%, plugged $plug, ${temp}°C"
+            }
+        } catch (_: Exception) { }
+        try {
+            val am = app.getSystemService(android.app.ActivityManager::class.java)
+            val mi = android.app.ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
+            val rt = Runtime.getRuntime()
+            out += "Memory: system ${mi.availMem / 1_048_576}/${mi.totalMem / 1_048_576} MB free${if (mi.lowMemory) " (LOW)" else ""}; app heap ${(rt.totalMemory() - rt.freeMemory()) / 1_048_576}/${rt.maxMemory() / 1_048_576} MB"
+        } catch (_: Exception) { }
+        val sn = realSnapshot()
+        out += "Sound ready ${player.ready}, speech ${sn.app.ttsReady}, demo ${demo != null}, recording ${logger.fileOpen} (mode ${prefs.logMode})"
+        out += "Car Link: ${try { carLink.describe() } catch (e: Exception) { "?" }}"
+        out += "Time zone ${java.util.TimeZone.getDefault().id}, locale ${java.util.Locale.getDefault()}"
+        return out
+    }
+
+    /** Every 30 s into the trace: is data flowing, and is the app healthy. */
+    private fun pulse(now: Long) {
+        val b = bytesIn.get()
+        val j = jsonLines.get()
+        val k = junkLines.get()
+        val s = real.state.snapshot(now, real.side)
+        Trace.log("PULSE", "link ${linkState.name.lowercase()}${link?.openAtMs?.let { if (linkOpen) " ${(now - it) / 1000}s" else "" } ?: ""}" +
+            ", in ${(b - pulseBytes) / 30} B/s, ${(j - pulseJson)} JSON + ${(k - pulseJunk)} junk lines/30s" +
+            ", kinds ${rates.entries.sortedBy { it.key }.joinToString(" ") { "${it.key}${it.value}" }.ifEmpty { "-" }}/s" +
+            ", last line ${real.state.lastLineMs()?.let { "${(now - it) / 1000}s" } ?: "never"} ago" +
+            ", parse errors ${real.parser.errors}, heartbeats ${heartbeats.get()}${heartbeatWhy?.let { " (paused: $it)" } ?: ""}")
+        Trace.log("PULSE", "obd ${if (s.obdConnected) "connected" else "no"} (elm ${s.elm ?: "-"}, phase ${s.diag?.str("obd_phase") ?: "-"})" +
+            ", telemetry ${if (s.t != null) "fresh" else "none"}, sound ${player.ready}, gps ${real.gps?.let { "${(now - real.gpsAtMs) / 1000}s old" } ?: "none"}" +
+            ", app heap ${Runtime.getRuntime().let { (it.totalMemory() - it.freeMemory()) / 1_048_576 }} MB, demo ${demo != null}")
+        pulseBytes = b
+        pulseJson = j
+        pulseJunk = k
+    }
+
+    /** Asks the ESP32 to replay what it kept: BOOT, CONFIG, LOG entries and (1.2+) its trace. */
+    fun requestEspLogs(): Send = send(Commands.STATUS)
 
     fun clearConsole() = h.post {
         console.clear()
-        doctor.log("app_start", "console cleared")
+        Trace.app.clear()
+        doctor.log("app_start", "console and trace cleared")
+        Trace.log("LIFE", "console and trace cleared by the user")
         saveConsole(force = true)
     }
+
+    /** Report plus the whole saved trace (Save full log). */
+    fun fullLogText(): String = fullReport(0) + "\n== Full trace (saved file) ==\n" + Trace.app.fileText()
 
     /** Reads what the crash handler left, the previous run's exit reason, and the saved console. */
     private fun loadConsole() {
@@ -771,6 +983,7 @@ class Engine(private val app: Context) {
 
     /** Plays the bundled demo drive. Refused while the ESP32 is connected. */
     fun startDemo(): Boolean {
+        Trace.log("LIFE", "demo drive requested")
         if (linkOpen) return false
         h.post {
             if (demo != null) return@post
@@ -791,6 +1004,7 @@ class Engine(private val app: Context) {
     fun stopDemo() = h.post { stopDemoNow() }
 
     private fun stopDemoNow() {
+        if (demo != null) Trace.log("LIFE", "demo drive stopped")
         demoPlayer?.stop()
         demoPlayer = null
         demo = null
@@ -801,6 +1015,8 @@ class Engine(private val app: Context) {
     private val day = DayKey()
 
     init {
+        Trace.log("LIFE", "engine start: app ${com.copilot.amaze.BuildConfig.VERSION_NAME} (${com.copilot.amaze.BuildConfig.VERSION_CODE}), Android ${android.os.Build.VERSION.RELEASE} (SDK ${android.os.Build.VERSION.SDK_INT})")
+        Trace.log("CFG", prefs.dump().entries.joinToString(", ") { "${it.key}=${it.value}" })
         h.post {
             loadConsole()
             store.read(store.tripBookFile)?.let { real.book.load(it) }
@@ -812,6 +1028,11 @@ class Engine(private val app: Context) {
     }
 
     companion object {
+        /** Lines recorded raw after each USB open. */
+        const val RAW_TRACE_LINES = 30
+        /** Trace lines in Copy / Share / Send to phone (the saved file has all). */
+        const val REPORT_TRACE_LINES = 800
+
         /** Written by [com.copilot.amaze.App]'s crash handler, read at the next start. */
         const val CRASH_FILE = "console_crash.txt"
     }

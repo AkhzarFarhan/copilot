@@ -153,13 +153,14 @@ The firmware already applies the cooldown listed; the app may add its own deboun
 | :--- | :--- | :--- |
 | *(none; has `elm`)* | ELM327 state change | `elm`: `connecting`, `connected`, `connect_failed`, `ecu_no_reply`, `lost` |
 | `BOOT` | Every boot | `fw` (version), `boots` (count), `rst` (reset-reason code), `rst_name` (e.g. `POWERON`, `BROWNOUT`, `PANIC`, `TASK_WDT`, `SW`, `UNKNOWN`), `trip_restored` (bool: trip and counters carried over from before a crash / watchdog / brownout / `reboot`; `POWERON` = key cycle never restores) |
-| `DIAG` | Every 5 s | `rst`, `rst_name`, `drop` (lines refused since boot), `heap`, `heap_min`, `heap_max` (largest free block) — **bytes**; `stk_obd`, `stk_loop` (stack high-water marks, **bytes**; `-1` if unknown); `i2c_err` (failed I²C reads); `i2c_rec` (I²C driver restarts after SDA was found stuck low); `imu_ovf` (FIFO overflows); `imu_ok` (IMU sample within 250 ms); `oled_ok`; `ina_ok`; `ina_lead` (INA226 12 V lead reading plausibly); `ds_n` (DS18B20 probes found); `obd_age_ms` (ms since last fast-lane reply, `-1` if disconnected); `elm_reconn` (ELM327 reconnects this boot); `hb_fault` (handbrake input judged broken, alarm muted); `trip_restored` |
+| `DIAG` | Every 5 s | `rst`, `rst_name`, `drop` (lines refused since boot), `heap`, `heap_min`, `heap_max` (largest free block) — **bytes**; `stk_obd`, `stk_loop` (stack high-water marks, **bytes**; `-1` if unknown); `i2c_err` (failed I²C reads); `i2c_rec` (I²C driver restarts after SDA was found stuck low); `imu_ovf` (FIFO overflows); `imu_ok` (IMU sample within 250 ms); `oled_ok`; `ina_ok`; `ina_lead` (INA226 12 V lead reading plausibly); `ds_n` (DS18B20 probes found); `obd_age_ms` (ms since last fast-lane reply, `-1` if disconnected); `elm_reconn` (ELM327 reconnects this boot); `hb_fault` (handbrake input judged broken, alarm muted); `trip_restored`. Firmware `copilot-1.2`+ adds the chain fields in 2.5.3 |
 | `CONFIG` | Boot, `status`, after any setting change or calibration | See below |
 | `LIFETIME` | Boot, `status`, after any setting change or calibration (right after `CONFIG`) | `eng_h`, `idle_h`, `cold_starts`, `short_trips`, `total_km`, `clutch_kj_life` |
 | `OVERSIZE` | When a serialized line exceeds 767 chars and is dropped | `what` (the dropped line's `type`, else `k`), `len` (measured length that would have been sent) |
 | `DISCOVERY` | Each ELM327 connect | `elm_ver`, `proto`, `volt`, `pids` (3 hex bitmaps for PIDs 01–20, 21–40, 41–60), `m06` (raw `0600` reply), `m06_misfire` (bool), `maf` (bool), `ms_plain5`, `ms_suffix5` (ms for 5 requests), `suffix` (bool), `multi` (bool) |
 | `DS18B20` | Boot, `ds_list`, `ds_role` | `probes`: `[{idx, rom, c, role}]` (`role` = `vent` / `outside` / `cabin` when assigned) |
 | `LOG` | When a connection problem starts, repeats or clears; replayed by `logs` and `status` | See 2.5.1 |
+| `TRC` | Every step the firmware takes on Bluetooth, the scanner, commands and the system (`copilot-1.2`+); replayed by `trace` and `status` | See 2.5.2 |
 
 **`CONFIG` fields:** `mass`, `ve`, `fuel_cal`, `price`, `latency_ms`, `phi_deg` (mount offset), `axis` (`[fwd,left,up]` codes), `acc_lsb_g` (8192), `gyro_lsb_dps` (65.5), `bands` (5 × `[lo,hi]` rpm per km/h), `fan_peak` (learned °C, 0 = not learned), `hb`, `can`, `elm_mac`, `elm_name`, `speed_cal`, `wheel_r`, `redline`, `buzzer`, `app_alive`, `ill` (ILL-dim enabled), `ill_on` (headlight circuit live now), `thr` (object of detector thresholds, section 4), `ina`, `ds` (probe count), `mpu`, `oled`, `imu_out` (1 = stream `I` lines). Lifetime counters (`eng_h`, `idle_h`, `cold_starts`, `short_trips`, `total_km`, `clutch_kj_life`) are in the separate `LIFETIME` line, emitted right after `CONFIG`.
 
@@ -191,7 +192,10 @@ restart, not a power-on. A repeating failure is logged at tries 1, 3 and 10, the
 | `app_lost` | W | Heartbeats stopped (10 s). The ESP32 can't see the USB cable itself |
 | `app_back` | I | Heartbeats again (`detail`: how long they were missing) |
 | `elm_not_found` | W/E | Bluetooth connect by name failed |
-| `elm_connect_failed` | W/E | Bluetooth connect to the saved `elm_mac` failed |
+| `elm_connect_failed` | W/E | Bluetooth connect to the saved `elm_mac` (or the scanned address) failed |
+| `elm_scan_empty` | W/E | The Bluetooth search saw no devices at all (`copilot-1.2`+) |
+| `elm_name_mismatch` | W | No device is called `elm_name`, but one looks like a scanner (`detail`: its real name and MAC); logged once (`copilot-1.2`+) |
+| `elm_auth_failed` | W/E | The scanner refused the PIN, `1234` and `0000` both tried (`copilot-1.2`+) |
 | `elm_no_at` | W/E | Bluetooth up, but an init AT command got no reply (`detail`: the command) |
 | `ecu_no_reply` | W/E | Scanner answers, `0100` doesn't (`detail`: raw reply and `ATRV`) |
 | `elm_low_volt` | W | `ATRV` below 11.5 V at discovery |
@@ -199,7 +203,55 @@ restart, not a power-on. A repeating failure is logged at tries 1, 3 and 10, the
 | `elm_lost_silent` | W | 8 requests in a row unanswered while reading |
 | `elm_ok` | I | Scanner connected and ECU answering (`detail`: failed tries before, if any) |
 
-The OLED diagnostics page (page 2) shows the last `W`/`E` code, or `no problems`.
+The OLED diagnostics page (page 2) shows the last `W`/`E` code, or `no problems`, and (`copilot-1.2`+)
+the OBD phase.
+
+#### 2.5.2 `TRC` — step-by-step trace (firmware `copilot-1.2`+)
+
+```json
+{"k":"D","type":"TRC","t":31544,"n":57,"c":"BT","m":"seen 'OBDII' 00:1D:A5:68:98:8B rssi -61 cod 0x1f00"}
+```
+
+| Field | Notes |
+| :--- | :--- |
+| `t` | `millis()` when the step happened (this boot) |
+| `n` | Entry number this boot, from 1; the app drops `(boot, n)` it already has |
+| `c` | Category: `SYS` (chip, reset, config, I²C scan, sensors, 30 s pulse), `BT` (each search result, connect attempt, PIN, SPP event, auth result), `OBD` (phase changes, back-off), `ELM` (every AT/OBD command with its raw reply and ms during init, discovery and the engine doctor; in the fast loop the first 5 failures, then every 50th, plus a 30 s summary), `APP` (every command received except `heartbeat`, bad JSON, heartbeats starting and stopping) |
+| `m` | Free text, up to 91 chars. CR is shown as `\|`, other control characters as `.` |
+| `again` | `true` on replays |
+
+The newest 96 entries are kept in RAM (not across restarts). Entries are sent as they happen,
+at most 16 per loop pass and only while the serial output buffer has room; entries the buffer
+could not take before they were overwritten are counted in `DIAG.trc_lost`.
+
+#### 2.5.3 `DIAG` chain fields (firmware `copilot-1.2`+)
+
+| Field | Meaning |
+| :--- | :--- |
+| `up_s` | Seconds since boot |
+| `obd_phase` | `start`, `bt_start`, `scan`, `connect`, `backoff`, `init`, `discovery`, `doctor`, `run`, `lost` |
+| `bt` | Bluetooth link to the scanner up |
+| `app_alive`, `hb_age_s` | Heartbeat fresh (< 10 s); seconds since the last one (`-1` = never) |
+| `cmds_rx`, `cmds_bad` | Commands received, and lines that weren't valid JSON |
+| `tx_lines` | Lines sent since boot |
+| `bt_scan`, `bt_scan_age_s` | Devices the last Bluetooth search saw (`-1` = no search yet), and how long ago |
+| `elm_seen` | The scanner it matched: `name MAC rssi`, or `null` |
+| `elm_try`, `elm_pin` | Failed connect tries in a row; the PIN in use (`1234` or `0000`) |
+| `elm_reply`, `elm_err` | Last raw reply from the scanner (24 chars); last failure code |
+| `obd_req`, `obd_fail`, `obd_hz` | Fast-loop requests and failures since boot; replies per second |
+| `trc_n`, `trc_lost` | `TRC` entries this boot, and how many were lost (buffer full) |
+
+#### 2.5.4 Finding the scanner (firmware `copilot-1.2`+)
+
+1. With `elm_mac` set: connect to that address.
+2. Otherwise connect by `elm_name` (default `OBDII`); this runs a Bluetooth search, and every device
+   it saw is traced (`BT`: name, MAC, RSSI, class of device).
+3. If no device has that exact name (case-insensitive) but one looks like a scanner (its name holds
+   OBD, ELM, VLINK, V-LINK, VGATE, ICAR, KONNWEI or CAR SCANNER), its address is kept in RAM and
+   used for the next tries; every 10th try searches by name again. `elm_name_mismatch` is logged
+   once with the real name.
+4. PIN `1234` first; on an authentication refusal it alternates with `0000`. Two refusals →
+   `elm_auth_failed`.
 
 ### 2.6 `S` — summaries
 
@@ -243,15 +295,17 @@ One JSON object per line. Unknown commands are ignored. `set`, `status`, `cal_mo
 | Command | Fields | Effect |
 | :--- | :--- | :--- |
 | `heartbeat` | — | Marks the app alive. Send every ~3 s. While fresh (< 10 s), P1 alarms are **not** buzzed locally; the app plays them. |
-| `status` | — | Replays the cached one-time lines in this order, each only if set: cached `BOOT`, `CONFIG`, `LIFETIME`, cached `DISCOVERY`, cached `DTC`, then `DS18B20`, then the kept `LOG` entries. Replayed `BOOT`/`DISCOVERY`/`DTC` lines carry `"again":true` (inserted right after the opening brace); they refresh state only and must not be treated as new occurrences. |
+| `status` | — | Replays the cached one-time lines in this order, each only if set: cached `BOOT`, `CONFIG`, `LIFETIME`, cached `DISCOVERY`, cached `DTC`, then `DS18B20`, then the kept `LOG` entries, then (`copilot-1.2`+) the kept `TRC` entries. Replayed `BOOT`/`DISCOVERY`/`DTC` lines carry `"again":true` (inserted right after the opening brace); they refresh state only and must not be treated as new occurrences. |
 | `logs` | — | Replays the kept `LOG` entries (up to 24, oldest first, `"again":true`) |
+| `trace` | — | Replays the kept `TRC` entries (up to 96, oldest first, `"again":true`) (`copilot-1.2`+). `status` also replays them, after the `LOG` entries |
 | `read_dtc` | — | Re-reads codes, freeze frame and misfires (`S` lines) |
 | `clear_dtc` | `"confirm":true` | Saves the freeze frame, clears codes, then re-reads. Ignored without `confirm`. |
 | `cal_mount_start` / `cal_mount_stop` | — | Mount-angle calibration over an out-and-back drive (needs ≥ 0.5 km) |
 | `cal_gear_start` / `cal_gear_stop` | — | Gear-band calibration (≥ 10 samples per gear; others keep defaults) |
 | `ds_list` | — | Replies with the `DS18B20` line |
 | `ds_role` | `role` (`vent`/`outside`/`cabin`), `idx` | Assigns a probe to a role, saved by ROM address |
-| `elm_mac` | `mac` (`"AA:BB:CC:DD:EE:FF"`) | Connect to this ELM327 by address (empty = by name `OBDII`) |
+| `elm_mac` | `mac` (`"AA:BB:CC:DD:EE:FF"`) | Connect to this ELM327 by address (empty = by `elm_name`). Replies with `CONFIG` |
+| `elm_name` | `name` | The Bluetooth name to search for (empty = `OBDII`); saved. Replies with `CONFIG` (`copilot-1.2`+) |
 | `reset_trip` | — | Zeroes trip km, fuel, cost and clutch heat |
 | `oled_page` | `page` (0 gauges, 1 trip, 2 diagnostics) | Switches the OLED page and dismisses any alert |
 | `reboot` | — | Restarts the ESP32 (e.g. after `can_sniff`). The current trip and counters survive the restart. |

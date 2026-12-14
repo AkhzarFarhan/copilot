@@ -1,5 +1,6 @@
 package com.copilot.amaze.core
 
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -42,6 +43,8 @@ class ParserTest {
         val infos = ArrayList<Pair<BootInfo, Boolean>>()
         var configs = 0
         var espTimes = ArrayList<Long>()
+        val traces = ArrayList<Pair<JSONObject, Boolean>>()
+        override fun onEspTrace(o: JSONObject, again: Boolean) { traces += o to again }
         override fun onEvent(e: AlertEvent) { events += e }
         override fun onBoot(b: BootInfo) { boots += b }
         override fun onBootInfo(b: BootInfo, again: Boolean) { infos += b to again }
@@ -54,6 +57,15 @@ class ParserTest {
     private val p = Parser(state, sink)
 
     private fun h(line: String, now: Long = 1_000) = p.handle(line, now, 0)
+
+    @Test fun traceLinesGoToTheSink() {
+        assertEquals("D", h("""{"k":"D","type":"TRC","t":5,"n":7,"c":"BT","m":"'OBDII' 00:1D:A5:68:98:8B -60"}"""))
+        assertEquals("D", h("""{"k":"D","type":"TRC","again":true,"t":5,"n":7,"c":"BT","m":"x"}"""))
+        assertEquals(2, sink.traces.size)
+        assertEquals("BT", sink.traces[0].first.getString("c"))
+        assertEquals(false, sink.traces[0].second)
+        assertEquals(true, sink.traces[1].second)
+    }
 
     @Test fun telemetryIsACompleteSnapshot() {
         h("""{"k":"T","t":10600,"gear":3,"spd":39.9,"grade":1.2,"fx":0.041,"vdot":0.35,"lph":1.84,"kml":21.7,"cut":false,"brake_idx":0,"trip_km":4.12,"trip_l":0.231,"trip_rs":24,"cut_km":0.3,"idle_s":120,"clutch_kj":18,"obd_hz":7.4,"bt":true}""")

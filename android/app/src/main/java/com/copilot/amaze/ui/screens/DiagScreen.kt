@@ -14,6 +14,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import com.copilot.amaze.core.Commands
 import com.copilot.amaze.core.ConsoleEntry
+import com.copilot.amaze.core.LinkChain
 import com.copilot.amaze.core.Fmt
 import com.copilot.amaze.core.Snapshot
 import com.copilot.amaze.ui.Icon
@@ -39,6 +40,8 @@ class DiagScreen(host: Host) : Screen(host) {
     private val consoleSummary = Kit.caption(ctx, "")
     private val consoleText = Kit.text(ctx, "", 14f, Theme.p.ink, Typeface.MONOSPACE).apply { setTextIsSelectable(true) }
     private var consoleShown = -1L
+    private val findings = Kit.text(ctx, "", 14f, Theme.p.ink, Typeface.MONOSPACE).apply { setTextIsSelectable(true) }
+    private var findingsAt = 0L
     private val clock = SimpleDateFormat("HH:mm:ss", Locale.US)
 
     init {
@@ -58,9 +61,14 @@ class DiagScreen(host: Host) : Screen(host) {
         top.addView(buttonRow(status, usb, demo), Kit.lp(topDp = 16))
         addCard(top)
 
+        val chain = cardWithTitle("Findings")
+        chain.addView(Kit.caption(ctx, "Each link from the head unit to the car's engine computer. ✓ works, ✗ fails (the first ✗ is where it stops), ! warning, ? no evidence yet."), Kit.lp(topDp = 8))
+        chain.addView(findings, Kit.lp(topDp = 12))
+        addCard(chain)
+
         val con = cardWithTitle("Console")
         con.addView(Kit.caption(ctx, "Problems between the head unit, the ESP32 and the OBDII scanner, with what to try. " +
-            "Copy or share the log, or send it to the paired Ubiverse phone."), Kit.lp(topDp = 8))
+            "Copy, Share and Send to phone give the full report (findings, problems, system, the newest trace); Save full log adds the whole trace file."), Kit.lp(topDp = 8))
         con.addView(consoleSummary, Kit.lp(topDp = 12))
         con.addView(consoleText, Kit.lp(topDp = 8))
         val copy = button("Copy") { b ->
@@ -78,13 +86,18 @@ class DiagScreen(host: Host) : Screen(host) {
             else host.toast("Pair a Ubiverse phone first (Settings › Ubiverse phone)")
             b.done()
         }
+        val save = button("Save full log") { b ->
+            val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+            host.exportText("copilot-report-$stamp.txt", host.engine.fullLogText())
+            b.done()
+        }
         val ask = button("Ask ESP32") { b ->
             val since = host.engine.console.version
-            host.command(b, Commands.LOGS) { host.engine.console.version != since }
+            host.command(b, Commands.STATUS) { host.engine.console.version != since || it.configRxMs > 0 }
         }
         val clear = button("Clear") { b -> host.engine.clearConsole(); b.done() }
         con.addView(buttonRow(copy, share, phone), Kit.lp(topDp = 16))
-        con.addView(buttonRow(ask, clear), Kit.lp(topDp = 12))
+        con.addView(buttonRow(save, ask, clear), Kit.lp(topDp = 12))
         addCard(con)
 
         val espCard = cardWithTitle("ESP32")
@@ -104,6 +117,11 @@ class DiagScreen(host: Host) : Screen(host) {
         demoBtn?.invalidate()
 
         bindConsole()
+        if (s.now - findingsAt >= 2_000) {
+            findingsAt = s.now
+            val text = try { LinkChain.render(LinkChain.evaluate(host.engine.chainInput())).trimEnd() } catch (e: Exception) { "could not evaluate: $e" }
+            Kit.setIfChanged(findings, text)
+        }
 
         val d = s.diag
         val b = s.boot

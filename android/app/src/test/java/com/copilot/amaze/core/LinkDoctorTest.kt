@@ -34,24 +34,24 @@ class LinkDoctorTest {
 
     @Test fun silentEsp32AfterOpen() {
         doc.onOpened(10_000)
-        run(10_000, 20_000) { null }
+        run(10_000, 24_000) { null }
         assertEquals(listOf("esp_silent"), codes())
         // Lines start: recovered
-        run(21_000, 22_000) { it }
+        run(25_000, 26_000) { it }
         assertEquals(listOf("esp_silent", "esp_ok"), codes())
     }
 
     @Test fun stoppedAfterTalking() {
         doc.onOpened(0)
         run(0, 5_000) { it }
-        run(6_000, 15_000) { 5_000 }
+        run(6_000, 19_000) { 5_000 }
         assertEquals(listOf("esp_stopped"), codes())
         assertEquals('E', console.entries().single().lvl)
     }
 
     @Test fun linesFromBeforeTheOpenDoNotCount() {
         doc.onOpened(100_000)
-        run(100_000, 110_000) { 50_000 }
+        run(100_000, 114_000) { 50_000 }
         assertEquals(listOf("esp_silent"), codes())
     }
 

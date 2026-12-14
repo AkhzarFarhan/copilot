@@ -58,6 +58,7 @@ class CopilotService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        com.copilot.amaze.core.Trace.log("LIFE", "service create")
         running = true
         Ui.init(this)
         engine = Hub.engine(this)
@@ -85,13 +86,17 @@ class CopilotService : Service() {
         override fun onReceive(c: Context, i: Intent) {
             val now = android.os.SystemClock.elapsedRealtime()
             when (i.action) {
-                Intent.ACTION_SCREEN_OFF -> screenOffAt = now
-                Intent.ACTION_SCREEN_ON -> if (screenOffAt != 0L && now - screenOffAt >= 120_000) engine.welcome.onKeyOn()
+                Intent.ACTION_SCREEN_OFF -> { screenOffAt = now; com.copilot.amaze.core.Trace.log("LIFE", "screen off") }
+                Intent.ACTION_SCREEN_ON -> {
+                    com.copilot.amaze.core.Trace.log("LIFE", "screen on" + if (screenOffAt != 0L) " after ${(now - screenOffAt) / 1000} s off" else "")
+                    if (screenOffAt != 0L && now - screenOffAt >= 120_000) engine.welcome.onKeyOn()
+                }
             }
         }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        com.copilot.amaze.core.Trace.log("LIFE", "service start: ${intent?.action?.substringAfterLast('.') ?: "restart by Android (sticky)"}")
         when (intent?.action) {
             ACTION_QUIT -> {
                 stopEverything()
@@ -105,10 +110,12 @@ class CopilotService : Service() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
+        com.copilot.amaze.core.Trace.log("LIFE", "task removed (dashboard swiped away); service keeps running")
         // Keep running: the dashboard being swiped away must not stop alerts.
     }
 
     override fun onDestroy() {
+        com.copilot.amaze.core.Trace.log("LIFE", "service destroy")
         running = false
         main.removeCallbacksAndMessages(null)
         try { unregisterReceiver(screenReceiver) } catch (_: Exception) { }

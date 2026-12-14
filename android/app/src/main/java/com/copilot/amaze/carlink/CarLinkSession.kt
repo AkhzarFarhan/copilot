@@ -46,9 +46,22 @@ class CarLinkSession(
     /** Handles one line from the phone. */
     fun onLine(line: String) {
         if (closed) return
-        val m = try { JSONObject(line) } catch (_: Exception) { return err(null, "bad") }
+        val m = try { JSONObject(line) } catch (_: Exception) {
+            com.copilot.amaze.core.Trace.log("CARLINK", "unreadable line from the phone (${line.length} chars)")
+            return err(null, "bad")
+        }
         val id = m.opt("id")?.takeIf { it != JSONObject.NULL }
-        when (m.optString("t")) {
+        val t = m.optString("t")
+        // Request types only: never tokens or pairing codes.
+        if (t != "ping") com.copilot.amaze.core.Trace.log("CARLINK", "← $t" + when (t) {
+            "hello" -> " v${m.optInt("v")} ${m.optString("app")} ${m.optString("ver")}, ${m.optString("phone")}, token ${if (m.has("token")) "given" else "none"}"
+            "pull" -> " after ${m.optLong("after")} max ${m.optInt("max")}"
+            "ack" -> " upTo ${m.optLong("upTo")}"
+            "live" -> " on ${m.optBoolean("on")} hz ${m.optInt("hz")}"
+            "diag" -> " ${m.optString("rid")} off ${m.optInt("off")}"
+            else -> ""
+        })
+        when (t) {
             "hello" -> hello(id, m)
             "ping" -> reply("pong", id)
             "pair" -> pair(id, m)
@@ -168,6 +181,7 @@ class CarLinkSession(
     }
 
     private fun err(id: Any?, code: String, extra: JSONObject? = null) {
+        com.copilot.amaze.core.Trace.log("CARLINK", "→ err $code")
         val o = JSONObject().put("code", code)
         extra?.keys()?.forEach { k -> o.put(k, extra.get(k)) }
         reply("err", id, o)

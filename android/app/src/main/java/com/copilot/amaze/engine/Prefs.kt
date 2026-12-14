@@ -49,6 +49,16 @@ class Prefs(context: Context) {
         sp.edit().putString("last_lat", lat.toString()).putString("last_lon", lon.toString()).apply()
     }
 
+    /** Every setting for the diagnostic report, sorted; anything that looks secret is left out. */
+    fun dump(): Map<String, String> =
+        sp.all.filterKeys { k -> SECRET.none { k.contains(it, ignoreCase = true) } }
+            .mapValues { (_, v) -> if (v is Long && v == Long.MIN_VALUE) "unset" else v.toString().take(80) }
+            .toSortedMap()
+
+    private companion object {
+        val SECRET = listOf("token", "secret", "password", "pin", "key", "last_lat", "last_lon", "welcome_name")
+    }
+
     fun getLong(key: String): Long? = sp.getLong(key, Long.MIN_VALUE).takeIf { it != Long.MIN_VALUE }
     fun putLong(key: String, v: Long?) = sp.edit().putLong(key, v ?: Long.MIN_VALUE).apply()
     fun getString(key: String): String? = sp.getString(key, null)

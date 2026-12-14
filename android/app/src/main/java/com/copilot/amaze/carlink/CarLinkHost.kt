@@ -78,7 +78,8 @@ class CarLinkHost(private val app: Context, private val engine: Engine) : CarLin
         diagDir.listFiles()?.sortedByDescending { it.name }?.drop(CarLink.DIAG_KEEP)?.forEach { it.delete() }
         val errors = entries.count { it.lvl == 'E' }
         val warnings = entries.count { it.lvl == 'W' }
-        record(CarLink.diag(w, "Head-unit console", entries.size, errors, warnings, text.length))
+        record(CarLink.diag(w, "Head-unit report", entries.size, errors, warnings, text.length))
+        com.copilot.amaze.core.Trace.log("CARLINK", "report diag:$w queued for the phone (${text.length} chars)")
         return true
     }
 
@@ -163,6 +164,17 @@ class CarLinkHost(private val app: Context, private val engine: Engine) : CarLin
     val running: Boolean get() = server?.running == true
     val port: Int get() = server?.port ?: 0
 
+    /** One line for the report's System section. */
+    fun describe(): String {
+        val srv = server
+        val ips = try {
+            java.net.NetworkInterface.getNetworkInterfaces()?.toList().orEmpty().filter { it.isUp && !it.isLoopback }
+                .flatMap { ni -> ni.inetAddresses.toList().filterIsInstance<java.net.Inet4Address>().map { "${ni.name} ${it.hostAddress}" } }
+        } catch (_: Exception) { emptyList() }
+        return "${phones.all().size} phone(s) paired, server ${if (srv?.running == true) "on port ${srv.port}, ${srv.connections} connection(s)" else "off"}" +
+            ", pairing ${if (gate.isOpen) "open" else "closed"}, journal ${journal.size()} waiting, IPv4 ${ips.joinToString().ifEmpty { "none" }}"
+    }
+
     /** From the service every 2 s: runs the server only when it is useful. Main thread. */
     fun update() {
         watch()
@@ -178,7 +190,8 @@ class CarLinkHost(private val app: Context, private val engine: Engine) : CarLin
                         server = srv
                         advertise(srv.port, id.sha256)
                     }
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    com.copilot.amaze.core.Trace.log("CARLINK", "server start failed: ${e.javaClass.simpleName}: ${e.message?.take(160)}")
                 } finally {
                     starting = false
                 }
@@ -190,6 +203,7 @@ class CarLinkHost(private val app: Context, private val engine: Engine) : CarLin
 
     fun stop() {
         val srv = server ?: return
+        com.copilot.amaze.core.Trace.log("CARLINK", "stopping the server (no paired phone and pairing closed)")
         server = null
         unadvertise()
         io.execute { srv.stop() }
@@ -206,8 +220,8 @@ class CarLinkHost(private val app: Context, private val engine: Engine) : CarLin
             setAttribute("fp", sha.take(16))
         }
         val l = object : NsdManager.RegistrationListener {
-            override fun onServiceRegistered(i: NsdServiceInfo) {}
-            override fun onRegistrationFailed(i: NsdServiceInfo, code: Int) {}
+            override fun onServiceRegistered(i: NsdServiceInfo) { com.copilot.amaze.core.Trace.log("CARLINK", "advertised as ${i.serviceName} (NSD)") }
+            override fun onRegistrationFailed(i: NsdServiceInfo, code: Int) { com.copilot.amaze.core.Trace.log("CARLINK", "NSD advertising failed, code $code") }
             override fun onServiceUnregistered(i: NsdServiceInfo) {}
             override fun onUnregistrationFailed(i: NsdServiceInfo, code: Int) {}
         }
