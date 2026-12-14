@@ -1,0 +1,53 @@
+package com.copilot.amaze.carlink
+
+import com.copilot.amaze.core.ServiceSchedule
+import com.copilot.amaze.core.Snapshot
+import com.copilot.amaze.core.num
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** The `snap` and `status` bodies, built from the engine's snapshots. Pure. */
+object CarLinkViews {
+    private fun r(v: Double?, places: Int) = CarLink.r(v, places)
+
+    /** The live numbers (what the dashboard shows), for `snap`. */
+    fun live(s: Snapshot): JSONObject {
+        val t = s.t
+        return JSONObject()
+            .put("gear", t?.gear ?: JSONObject.NULL)
+            .put("spd", r(t?.spd, 1)).put("rpm", r(s.rpm, 0)).put("ect", r(s.ect, 0))
+            .put("kml", r(t?.kml, 1)).put("lph", r(t?.lph, 2)).put("grade", r(t?.grade, 1))
+            .put("batt", r(s.batteryV, 2)).put("cut", t?.cut ?: JSONObject.NULL)
+            .put("brake", r(t?.brakeIdx, 2)).put("focus", s.app.focus.name)
+            .put("tripKm", r(t?.tripKm, 2)).put("tripL", r(t?.tripL, 3))
+            .put("esp", s.espConnected).put("obd", s.obdConnected).put("demo", s.demo)
+    }
+
+    /** The `status` reply: always from the real car, never the demo. */
+    fun status(s: Snapshot, service: Map<String, Pair<Long, Double?>>, wall: Long): JSONObject {
+        val l = s.lifetime
+        val total = l?.num("total_km")
+        val severe = ServiceSchedule.severe(l?.num("eng_h"), l?.num("idle_h"), l?.num("cold_starts"), l?.num("short_trips"))
+        val svc = JSONArray()
+        for (item in ServiceSchedule.ITEMS) {
+            val rec = service[item.key]
+            val st = ServiceSchedule.status(item, rec?.first, rec?.second, wall, total, severe)
+            svc.put(JSONObject().put("key", item.key).put("title", item.title)
+                .put("lastWall", rec?.first ?: JSONObject.NULL).put("lastKm", r(rec?.second, 1))
+                .put("level", st.level.name.lowercase()).put("text", st.text))
+        }
+        val lifetime = if (l == null) JSONObject.NULL else JSONObject().apply {
+            for (k in listOf("total_km", "eng_h", "idle_h", "cold_starts", "short_trips")) put(k, r(l.num(k), 2))
+        }
+        val dtc = s.dtc
+        return JSONObject()
+            .put("wall", wall)
+            .put("esp", s.espConnected).put("obd", s.obdConnected)
+            .put("battery", r(s.batteryV, 2))
+            .put("lifetime", lifetime)
+            .put("severe", severe)
+            .put("service", svc)
+            .put("dtc", if (dtc == null) JSONObject.NULL else JSONObject()
+                .put("stored", JSONArray(dtc.stored)).put("pending", JSONArray(dtc.pending)).put("ok", dtc.ok))
+    }
+}

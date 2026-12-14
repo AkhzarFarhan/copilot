@@ -94,6 +94,7 @@ class CarState {
     @Synchronized fun price(): Double = config?.num("price")?.takeIf { it > 0 } ?: DEFAULT_PRICE
     @Synchronized fun imuOut(): Int? = config?.int("imu_out")
     @Synchronized fun bootInfo(): BootInfo? = boot
+    @Synchronized fun lifetimeJson(): JSONObject? = lifetime
 
     /** Fresh value of one OBD field, or null when older than its maximum age. */
     @Synchronized fun obd(f: Obd, now: Long): Double? {

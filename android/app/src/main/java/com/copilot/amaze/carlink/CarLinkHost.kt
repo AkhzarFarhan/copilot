@@ -1,0 +1,185 @@
+package com.copilot.amaze.carlink
+
+import android.content.Context
+import android.net.nsd.NsdManager
+import android.net.nsd.NsdServiceInfo
+import android.os.SystemClock
+import com.copilot.amaze.BuildConfig
+import com.copilot.amaze.core.AlertEvent
+import com.copilot.amaze.core.TripRow
+import com.copilot.amaze.engine.Engine
+import com.copilot.amaze.engine.Store
+import java.io.File
+import java.util.concurrent.Executors
+
+/**
+ * Car Link on the head unit (CARLINK.md): owns the journal, the paired phones,
+ * the pairing gate and the TLS server, and advertises it with NSD. The server runs
+ * only while [CopilotService][com.copilot.amaze.service.CopilotService] runs and a
+ * phone is paired (or pairing is open).
+ */
+class CarLinkHost(private val app: Context, private val engine: Engine) : CarLinkBackend {
+    private val dir = File(engine.store.dir, "carlink")
+    val journal = SyncJournal(dir)
+    val phones = PhoneRegistry(dir)
+    val gate = PairingGate({ SystemClock.elapsedRealtime() })
+    private val dtc = DtcTracker(dir) { engine.dtc.phrase(it) }
+    private val io = Executors.newSingleThreadExecutor { r -> Thread(r, "carlink-io").apply { isDaemon = true } }
+
+    @Volatile private var server: CarLinkServer? = null
+    @Volatile private var starting = false
+    @Volatile var fingerprint: String? = null; private set
+    @Volatile private var nsdListener: NsdManager.RegistrationListener? = null
+
+    override val huId: String = engine.prefs.getString("carlink_hu_id") ?: PhoneRegistry.randomToken().take(16).also {
+        engine.prefs.putString("carlink_hu_id", it)
+    }
+    override val huName = "Amaze Co-Pilot"
+    override val version: String = BuildConfig.VERSION_NAME
+
+    override fun wall(): Long = System.currentTimeMillis()
+
+    override fun status() = CarLinkViews.status(engine.realSnapshot(), engine.serviceCopy(), wall())
+
+    override fun live() = CarLinkViews.live(engine.snapshot())
+
+    override fun confirmPairing(phoneName: String): Boolean = gate.await(phoneName)
+
+    override fun onPaired(phone: PhoneRegistry.Phone) {
+        val now = wall()
+        val st = engine.store
+        val entries = CarLink.backfill(Store.parseTrips(st.read(st.tripsFile)), st.fills(), engine.serviceCopy()) +
+            dtc.current(now) + listOfNotNull(engine.realSnapshot().lifetime?.let { CarLink.lifetime(Store.dayKey(now), now, it) })
+        journal.putMissing(entries)
+    }
+
+    // ---------------------------------------------------------------- records
+
+    /** Journals a record; nothing is kept while no phone is paired (backfill covers the files). */
+    fun record(e: CarLink.Entry) {
+        if (!phones.isEmpty()) journal.put(e)
+    }
+
+    fun onTrip(row: TripRow, demo: Boolean) {
+        if (demo && !(BuildConfig.DEBUG && engine.prefs.getLong("carlink_demo") == 1L)) return
+        record(CarLink.trip(row, demo))
+    }
+
+    private val lastAlert = HashMap<String, Long>()
+
+    /** Priority 1–2 alerts from the real car, at most one per id every 10 minutes. */
+    fun onAlert(e: AlertEvent, text: String?) {
+        if (e.prio > 2) return
+        synchronized(lastAlert) {
+            val prev = lastAlert[e.id]
+            if (prev != null && e.wallMs - prev < 600_000) return
+            lastAlert[e.id] = e.wallMs
+        }
+        record(CarLink.alert(e.wallMs, e.id, e.prio, text ?: e.msg))
+    }
+
+    private var dtcRx = 0L
+    private var lifeAt = 0L
+    private var lifeText: String? = null
+
+    /** Every few seconds from the service: fault codes and lifetime counters. Main thread. */
+    private fun watch() {
+        val s = engine.realSnapshot()
+        val d = s.dtc
+        if (d != null && d.ok && d.rxMs != dtcRx) {
+            dtcRx = d.rxMs
+            dtc.update(d.stored, d.pending, wall()).forEach { record(it) }
+        }
+        val now = SystemClock.elapsedRealtime()
+        val l = s.lifetime
+        if (l != null && now - lifeAt > 300_000) {
+            val text = l.toString()
+            if (text != lifeText) {
+                lifeAt = now
+                lifeText = text
+                val w = wall()
+                record(CarLink.lifetime(Store.dayKey(w), w, l))
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- pairing
+
+    fun openPairing(): String {
+        val c = gate.open()
+        update()
+        return c
+    }
+
+    fun forget(id: String) {
+        phones.forget(id)
+        if (phones.isEmpty()) journal.clear() else phones.minAck()?.let { journal.trimUpTo(it) }
+        update()
+    }
+
+    // ---------------------------------------------------------------- lifecycle
+
+    val running: Boolean get() = server?.running == true
+    val port: Int get() = server?.port ?: 0
+
+    /** From the service every 2 s: runs the server only when it is useful. Main thread. */
+    fun update() {
+        watch()
+        val want = !phones.isEmpty() || gate.isOpen
+        if (want && server == null && !starting) {
+            starting = true
+            io.execute {
+                try {
+                    val id = TlsIdentity.loadOrCreate(dir, huName)
+                    fingerprint = id.sha256
+                    val srv = CarLinkServer(id.sslContext(), { send -> CarLinkSession(this, journal, phones, gate, send) })
+                    if (srv.start() > 0) {
+                        server = srv
+                        advertise(srv.port, id.sha256)
+                    }
+                } catch (_: Exception) {
+                } finally {
+                    starting = false
+                }
+            }
+        } else if (!want && server != null) {
+            stop()
+        }
+    }
+
+    fun stop() {
+        val srv = server ?: return
+        server = null
+        unadvertise()
+        io.execute { srv.stop() }
+    }
+
+    private fun advertise(port: Int, sha: String) {
+        val nsd = app.getSystemService(Context.NSD_SERVICE) as? NsdManager ?: return
+        val info = NsdServiceInfo().apply {
+            serviceName = huName
+            serviceType = CarLink.SERVICE_TYPE
+            setPort(port)
+            setAttribute("v", CarLink.VERSION.toString())
+            setAttribute("hu", huId)
+            setAttribute("fp", sha.take(16))
+        }
+        val l = object : NsdManager.RegistrationListener {
+            override fun onServiceRegistered(i: NsdServiceInfo) {}
+            override fun onRegistrationFailed(i: NsdServiceInfo, code: Int) {}
+            override fun onServiceUnregistered(i: NsdServiceInfo) {}
+            override fun onUnregistrationFailed(i: NsdServiceInfo, code: Int) {}
+        }
+        try {
+            nsd.registerService(info, NsdManager.PROTOCOL_DNS_SD, l)
+            nsdListener = l
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun unadvertise() {
+        val l = nsdListener ?: return
+        nsdListener = null
+        try { (app.getSystemService(Context.NSD_SERVICE) as? NsdManager)?.unregisterService(l) } catch (_: Exception) { }
+    }
+}

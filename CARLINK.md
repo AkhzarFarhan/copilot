@@ -1,0 +1,151 @@
+# Car Link: Head Unit ↔ Ubiverse Phone Protocol (version 1)
+
+The contract between this head-unit app (`com.copilot.amaze`) and the **Ubiverse** phone app
+(Car Hub). The head unit is the server; the phone is the client. Both repositories test against
+the same golden files in [`carlink-fixtures/`](carlink-fixtures/), so a change on one side that
+breaks the other fails a test.
+
+> Replaces, for Ubiverse, the browser page of `web/PhoneServer.kt` ("Phone access"). That page
+> still works for any browser; it may be retired later.
+
+---
+
+## 1. Connection
+
+| Property | Value |
+| :--- | :--- |
+| Network | The head unit's Wi-Fi hotspot; the phone joins it. No internet needed |
+| Discovery | The phone tries, in order: the Wi-Fi **gateway** address (the head unit is the hotspot), NSD/mDNS `_ubicar._tcp`, the last address that worked |
+| NSD TXT | `v` (protocol version), `hu` (head-unit id), `fp` (first 16 hex chars of the certificate SHA-256) |
+| Port | **47210** (if it is taken, any free port; NSD carries the real one) |
+| Transport | TLS 1.2 or 1.3 over TCP. The head unit's certificate is self-signed (EC P-256), made once and kept in the app's private files |
+| Trust | The phone **pins the certificate's SHA-256** at pairing. No CA. A changed certificate means "pair again" |
+| Framing | UTF-8 JSON, **one object per line** (`\n`). At most **64 KB** per line; a longer line gets `{"t":"err","code":"too_long"}` and the connection closes |
+| Keep-alive | The phone sends `ping` every 15 s. The head unit drops a connection that sends nothing for **45 s** |
+| Connections | At most 4 at once |
+| When | Only while the head-unit app's service runs (key-on), and only while a phone is paired or pairing is open |
+
+**Rules for both sides:** every request carries an `id` (number or string) and its reply echoes it.
+Unknown fields are ignored. An unknown `t` gets `{"t":"err","code":"unknown"}`. So either side can
+be newer.
+
+---
+
+## 2. Pairing
+
+1. On the head unit: **Settings → Ubiverse phone → Pair a phone**. A 6-digit code shows for 2 minutes.
+2. In Ubiverse: Car Hub → connect. The phone sends `hello` (no token), then `pair` with the code.
+   Spaces in the code are ignored.
+3. The head unit asks the driver **Allow / Deny** with the phone's name. No answer in 60 s is Deny.
+4. On Allow the head unit replies `paired` with a **token** (256 random bits, base64url). The phone
+   keeps the token encrypted and the certificate SHA-256 it saw; later `hello`s carry the token.
+5. Three wrong codes lock pairing for 60 s. A successful pairing closes the window.
+
+The head unit keeps only a SHA-256 of each token (`phones.json`). **Forget** on the head unit
+removes a phone; its next request gets `unauthorized`.
+
+*Threat model:* the hotspot is WPA2 and in the car. The code and the Allow/Deny prompt stop another
+phone on the hotspot from pairing silently; TLS keeps the data private on the air; pinning stops a
+later impostor. The code is not a defence against an active attacker during the 2-minute window.
+
+---
+
+## 3. Messages
+
+`P→H` = phone to head unit, `H→P` = head unit to phone.
+
+| Dir | `t` | Fields | Reply / notes |
+| :-: | :--- | :--- | :--- |
+| P→H | `hello` | `v` (1), `app`, `ver`, `phone`, `token`? | `welcome`. `v` < 1 gets `err version` and the connection closes |
+| H→P | `welcome` | `v`, `hu` (stable id), `name`, `ver`, `wall` (head-unit clock, ms), `seqHead`, `paired` | `paired:false` = no or unknown token: pair, or nothing else is allowed |
+| P→H | `pair` | `code`, `phoneName` | `paired` or `err` (`bad_code`, `locked` + `retryInS`, `pairing_closed`, `denied`, `hello_first`) |
+| H→P | `paired` | `token`, `phone` (id), `seqHead` | The phone is signed in on this connection from now on |
+| P→H | `pull` | `after`, `max` (1–200) | `batch` |
+| H→P | `batch` | `items[]`, `last`, `more` | Items have `seq` > `after`, in order. `last` = the last item's `seq` (or `seqHead` when empty): pull again after it. `more` = there are more now |
+| P→H | `ack` | `upTo` | `ok`. The phone has stored everything up to `upTo`. `upTo` above `seqHead` gets `err bad_ack` + `seqHead` |
+| P→H | `status` | — | `status`: `wall`, `esp`, `obd`, `battery`, `lifetime`, `severe`, `service[]`, `dtc`. Always the real car, never the demo |
+| P→H | `live` | `on`, `hz` (1–5) | `ok`, then `snap` pushes at `hz` while on |
+| H→P | `snap` | `gear`, `spd`, `rpm`, `ect`, `kml`, `lph`, `grade`, `batt`, `cut`, `brake`, `focus`, `tripKm`, `tripL`, `esp`, `obd`, `demo` | No `id`. `demo:true` while the demo drive plays |
+| P→H | `ping` | — | `pong` |
+| P→H | `file` | `name` | Phase 5 (drive logs, report). Now `err unsupported` |
+| P→H | `cmd` | `op`, `rid`, `data` | Phase 5 (`fill`, `service_done` from the phone). Now `err unsupported` |
+| H→P | `err` | `code`, maybe more | Codes: `bad` (not JSON), `unknown`, `hello_first`, `unauthorized`, `version`, `too_long`, plus the ones above |
+
+Any field may be `null` when the head unit doesn't know it (no OBD, no lifetime counters yet).
+
+---
+
+## 4. The journal (what `pull` returns)
+
+Every record the phone should keep goes into an append-only journal with a `seq` number that only grows
+(it survives restarts and never repeats). The phone pulls after the last `seq` it stored, stores the
+batch, then `ack`s. The head unit forgets records once **every** paired phone has acked them. It also caps
+the journal at 2000 records: alerts go first, then the oldest.
+
+Item: `{"seq":7,"kind":"trip","rid":"trip:1765600000000","wall":1765601520400,"data":{…}}`
+
+* **`rid` is the record's identity.** The phone **upserts by `rid`**: a later item with the same `rid`
+  replaces the earlier one (a fault code moving from `stored` to `cleared`, the day's lifetime counters).
+  Receiving the same item twice is normal and harmless.
+* `wall` is the head unit's clock when the record happened (ms since 1970).
+
+| `kind` | `rid` | `data` |
+| :--- | :--- | :--- |
+| `trip` | `trip:<startWall>` | `startWall`, `endWall`, `durationS`, `km`, `litres`, `rupees`, `idleS`, `cutPct`, `clutchKj`, `maxCoolant`, `p1`, `p2`, `p3` (alert counts by priority), `totalKmEnd` (ESP32 lifetime km at the end; `null` for trips saved before this version), `demo`? |
+| `fill` | `fill:<wall>` | `litres`, `price` (₹/L), `kmSinceFill`, `full`, `realKml`, `newCal`, `totalKm` |
+| `service` | `svc:<key>:<wall>` | `key` (`oil`, `air`, `brake`, `coolant`, `battery`), `title`, `km` |
+| `dtc` | `dtc:<code>:<firstSeen>` | `code`, `text`, `state` (`pending` / `stored` / `cleared`), `firstSeen` |
+| `alert` | `alert:<wall>:<id>` | `id`, `prio` (1 or 2 only), `msg`. At most one per `id` every 10 minutes |
+| `lifetime` | `life:<yyyyMMdd>` | `total_km`, `eng_h`, `idle_h`, `cold_starts`, `short_trips` (the ESP32's LIFETIME counters; the latest of the day wins) |
+
+**`total_km` is the ESP32's counter, not the dashboard odometer.** The phone keeps its own offset
+(dashboard − `total_km`) to turn it into odometer readings.
+
+**Backfill.** When a phone pairs, the head unit adds what it had already saved: the trips in `trips.csv`
+(the last 500), every fill-up in `fills.csv`, the last service of each kind, the fault codes present now,
+and today's lifetime counters. Records that were already waiting are not added twice.
+
+**Demo.** Demo drives never reach the journal. Debug builds have a "Journal demo trips" switch for testing;
+those trips carry `"demo":true`.
+
+Nothing is journaled while no phone is paired. Forgetting the last phone empties the journal.
+
+---
+
+## 5. Files on the head unit
+
+All in the app's private storage, `files/copilot/carlink/`:
+
+| File | What |
+| :--- | :--- |
+| `tls.key`, `tls.crt` | The TLS key (PKCS#8) and self-signed certificate (DER) |
+| `phones.json` | Paired phones: id, name, token SHA-256, paired at, last sync, acked up to |
+| `journal.ndjson`, `journal_meta.json` | The journal and its next `seq` / trimmed-up-to |
+| `dtc.json` | Fault codes seen, with when each was first seen |
+
+`trips.csv` and `fills.csv` gained a last column, `total_km`; rows written before it still parse.
+
+---
+
+## 6. Fixtures
+
+[`carlink-fixtures/`](carlink-fixtures/) holds the golden files. Each `NN-*.ndjson` is one conversation:
+
+* line 1 `{"setup":{…}}`: the head unit's state: `hu`, `name`, `ver`, `wall`, `phones` (name + token),
+  `journal` (entries, numbered 1, 2, … in order), `backfill` (what pairing adds), `pairing`
+  (`code`, `allow`, `newToken`, or null when closed), `status`, `snap`;
+* `{"p":{…}}` a line the phone sends; `{"raw":"…"}` a non-JSON line it sends;
+* `{"h":{…}}` the line the head unit must send next (in order; nothing else may be sent);
+* `{"tick":ms}` the head unit's monotonic clock moves to `ms` (pairing lock, live pushes);
+* `{"journal":{…}}` a new record is journaled on the head unit;
+* `{"expect":{…}}` checks: `journalSize`, `phones`, `closed`.
+
+`records.ndjson` gives the exact `kind` / `rid` / `wall` / `data` the head unit produces for known inputs
+(see `CarLinkFixturesTest`).
+
+Desk test without the phone:
+
+```bash
+openssl s_client -connect <head-unit-ip>:47210 -quiet
+{"t":"hello","id":1,"v":1,"app":"desk","ver":"0","phone":"Laptop"}
+```

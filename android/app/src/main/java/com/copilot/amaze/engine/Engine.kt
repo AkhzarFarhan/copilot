@@ -283,6 +283,7 @@ class Engine(private val app: Context) {
 
     private fun alert(s: Session, e: AlertEvent) {
         val text = AlertPolicy.text(e, dtc::phrase)
+        if (!s.demo && e.id != "ROAD_AHEAD") carLink.onAlert(e, text)
         val d = AlertPolicy.decide(e, prefs.voice, text)
         if (d.banner && text != null) s.banner.offer(e.prio, text, e.id, e.rxMs)
         if (!d.sound || !s.debounce.allow(e.id, e.prio, e.rxMs)) return
@@ -293,9 +294,12 @@ class Engine(private val app: Context) {
     private fun onTripFinished(s: Session, row: TripRow) {
         if (s.demo) {
             s.history = listOf(row) + s.history
+            carLink.onTrip(row, demo = true)
         } else {
-            store.appendTrip(row)
+            val r = if (row.totalKm == null) row.copy(totalKm = lifetimeKm()) else row
+            store.appendTrip(r)
             s.history = store.trips()
+            carLink.onTrip(r, demo = false)
         }
     }
 
@@ -509,6 +513,15 @@ class Engine(private val app: Context) {
         return s.state.snapshot(now, side)
     }
 
+    /** The real car's snapshot, even while the demo plays (Car Link status). */
+    fun realSnapshot(): Snapshot = real.state.snapshot(SystemClock.elapsedRealtime(), real.side)
+
+    /** The ESP32's lifetime km counter, if it has sent one. */
+    private fun lifetimeKm(): Double? = real.state.lifetimeJson()?.num("total_km")
+
+    /** Car Link to the Ubiverse phone app (CARLINK.md). */
+    val carLink: com.copilot.amaze.carlink.CarLinkHost by lazy { com.copilot.amaze.carlink.CarLinkHost(app, this) }
+
     val isDemo: Boolean get() = demo != null
     val isLinkOpen: Boolean get() = linkOpen
 
@@ -551,7 +564,9 @@ class Engine(private val app: Context) {
 
     fun recordFill(fill: Store.Fill, newCal: Double?, price: Double) {
         h.post {
-            store.appendFill(fill)
+            val f = if (fill.totalKm == null) fill.copy(totalKm = lifetimeKm()) else fill
+            store.appendFill(f)
+            carLink.record(com.copilot.amaze.carlink.CarLink.fill(f))
             prefs.putLong("prev_fill_full", if (fill.full) 1 else 0)
             real.book.onFill()
             persist(force = true)
@@ -599,11 +614,18 @@ class Engine(private val app: Context) {
     val service: MutableMap<String, Pair<Long, Double?>> by lazy { loadService() }
 
     fun markServiceDone(key: String, totalKm: Double?) {
-        service[key] = System.currentTimeMillis() to totalKm
+        val wall = System.currentTimeMillis()
         val o = JSONObject()
-        for ((k, v) in service) o.put(k, JSONObject().put("wall", v.first).put("km", v.second ?: JSONObject.NULL))
+        synchronized(service) {
+            service[key] = wall to totalKm
+            for ((k, v) in service) o.put(k, JSONObject().put("wall", v.first).put("km", v.second ?: JSONObject.NULL))
+        }
         store.writeAtomic(store.serviceFile, o.toString())
+        carLink.record(com.copilot.amaze.carlink.CarLink.service(key, wall, totalKm))
     }
+
+    /** A copy of the service ledger, safe from any thread. */
+    fun serviceCopy(): Map<String, Pair<Long, Double?>> = synchronized(service) { HashMap(service) }
 
     private fun loadService(): MutableMap<String, Pair<Long, Double?>> {
         val map = HashMap<String, Pair<Long, Double?>>()

@@ -1,0 +1,21 @@
+{"setup":{"hu":"hu-test-0001","name":"Amaze Co-Pilot","ver":"1.0-test","wall":1765700000000,"phones":[{"name":"Pixel 8","token":"tok-pixel-8"}],"journal":[],"backfill":[],"pairing":null}}
+{"raw":"this is not json"}
+{"h":{"t":"err","code":"bad"}}
+{"p":{"t":"pull","id":1,"after":0}}
+{"h":{"t":"err","id":1,"code":"hello_first"}}
+{"p":{"t":"pair","id":2,"code":"123456","phoneName":"X"}}
+{"h":{"t":"err","id":2,"code":"hello_first"}}
+{"p":{"t":"hello","id":3,"v":1,"app":"ubiverse","ver":"3.0","phone":"Pixel 8","token":"tok-wrong"}}
+{"h":{"t":"welcome","id":3,"v":1,"hu":"hu-test-0001","name":"Amaze Co-Pilot","ver":"1.0-test","wall":1765700000000,"seqHead":0,"paired":false}}
+{"p":{"t":"status","id":4}}
+{"h":{"t":"err","id":4,"code":"unauthorized"}}
+{"p":{"t":"pair","id":5,"code":"123456","phoneName":"X"}}
+{"h":{"t":"err","id":5,"code":"pairing_closed"}}
+{"p":{"t":"warp","id":6,"speed":9}}
+{"h":{"t":"err","id":6,"code":"unknown"}}
+{"p":{"t":"ping","id":"p-7"}}
+{"h":{"t":"pong","id":"p-7"}}
+{"p":{"t":"hello","id":8,"v":0,"app":"ubiverse","ver":"3.0","phone":"Pixel 8"}}
+{"h":{"t":"err","id":8,"code":"version","v":1}}
+{"p":{"t":"ping","id":9}}
+{"expect":{"closed":true}}

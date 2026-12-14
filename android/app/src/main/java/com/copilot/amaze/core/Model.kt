@@ -164,7 +164,9 @@ data class TripRow(
     val maxCoolant: Double?,
     val p1: Int,
     val p2: Int,
-    val p3: Int
+    val p3: Int,
+    /** ESP32 lifetime km counter when the trip ended (Car Link); null in rows saved before it existed. */
+    val totalKm: Double? = null
 ) {
     val kml: Double? get() = if (litres >= 0.05) km / litres else null
 }

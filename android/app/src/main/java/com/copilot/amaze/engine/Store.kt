@@ -38,53 +38,74 @@ class Store(context: Context) {
     // ---- Trip history (plan 10.1): keep the last 500 rows ----
 
     fun appendTrip(r: TripRow) {
-        append(tripsFile, listOf(
-            r.startWallMs, "%.0f".format(Locale.US, r.durationS), "%.2f".format(Locale.US, r.km),
-            "%.3f".format(Locale.US, r.litres), "%.0f".format(Locale.US, r.rupees), "%.0f".format(Locale.US, r.idleS),
-            "%.1f".format(Locale.US, r.cutPct), "%.0f".format(Locale.US, r.clutchKj),
-            r.maxCoolant?.let { "%.0f".format(Locale.US, it) } ?: "", r.p1, r.p2, r.p3
-        ).joinToString(","))
+        append(tripsFile, tripLine(r))
         val lines = read(tripsFile)?.lines()?.filter { it.isNotBlank() } ?: return
         if (lines.size > 600) writeAtomic(tripsFile, lines.takeLast(500).joinToString("\n") + "\n")
     }
 
-    fun trips(max: Int = 30): List<TripRow> {
-        val text = read(tripsFile) ?: return emptyList()
-        return text.lines().filter { it.isNotBlank() }.takeLast(max).mapNotNull { line ->
-            val f = line.split(',')
-            if (f.size < 12) return@mapNotNull null
-            TripRow(
-                startWallMs = f[0].toLongOrNull() ?: return@mapNotNull null,
-                durationS = f[1].toDoubleOrNull() ?: 0.0, km = f[2].toDoubleOrNull() ?: 0.0,
-                litres = f[3].toDoubleOrNull() ?: 0.0, rupees = f[4].toDoubleOrNull() ?: 0.0,
-                idleS = f[5].toDoubleOrNull() ?: 0.0, cutPct = f[6].toDoubleOrNull() ?: 0.0,
-                clutchKj = f[7].toDoubleOrNull() ?: 0.0, maxCoolant = f[8].toDoubleOrNull(),
-                p1 = f[9].toIntOrNull() ?: 0, p2 = f[10].toIntOrNull() ?: 0, p3 = f[11].toIntOrNull() ?: 0
-            )
-        }.reversed()
-    }
+    /** Newest first. */
+    fun trips(max: Int = 30): List<TripRow> = parseTrips(read(tripsFile), max)
 
     // ---- Fill-ups (plan 10.3) ----
 
     data class Fill(
         val wallMs: Long, val litres: Double, val price: Double, val km: Double,
-        val full: Boolean, val realKml: Double?, val newCal: Double?
+        val full: Boolean, val realKml: Double?, val newCal: Double?,
+        /** ESP32 lifetime km counter at the fill (Car Link); null in rows saved before it existed. */
+        val totalKm: Double? = null
     )
 
-    fun appendFill(f: Fill) = append(fillsFile, listOf(
-        f.wallMs, "%.2f".format(Locale.US, f.litres), "%.2f".format(Locale.US, f.price), "%.1f".format(Locale.US, f.km),
-        if (f.full) 1 else 0, f.realKml?.let { "%.2f".format(Locale.US, it) } ?: "",
-        f.newCal?.let { "%.4f".format(Locale.US, it) } ?: ""
-    ).joinToString(","))
+    fun appendFill(f: Fill) = append(fillsFile, fillLine(f))
 
-    fun fills(): List<Fill> = (read(fillsFile) ?: "").lines().filter { it.isNotBlank() }.mapNotNull { line ->
-        val f = line.split(',')
-        if (f.size < 7) return@mapNotNull null
-        Fill(f[0].toLongOrNull() ?: return@mapNotNull null, f[1].toDoubleOrNull() ?: 0.0, f[2].toDoubleOrNull() ?: 0.0,
-            f[3].toDoubleOrNull() ?: 0.0, f[4] == "1", f[5].toDoubleOrNull(), f[6].toDoubleOrNull())
-    }
+    fun fills(): List<Fill> = parseFills(read(fillsFile))
 
     companion object {
+        private fun f(fmt: String, v: Double) = fmt.format(Locale.US, v)
+
+        /** One trips.csv line. Column 13 (totalKm) was added for Car Link; older rows have 12. */
+        fun tripLine(r: TripRow): String = listOf(
+            r.startWallMs, f("%.0f", r.durationS), f("%.2f", r.km), f("%.3f", r.litres), f("%.0f", r.rupees),
+            f("%.0f", r.idleS), f("%.1f", r.cutPct), f("%.0f", r.clutchKj), r.maxCoolant?.let { f("%.0f", it) } ?: "",
+            r.p1, r.p2, r.p3, r.totalKm?.let { f("%.1f", it) } ?: ""
+        ).joinToString(",")
+
+        fun parseTrip(line: String): TripRow? {
+            val c = line.split(',')
+            if (c.size < 12) return null
+            return TripRow(
+                startWallMs = c[0].toLongOrNull() ?: return null,
+                durationS = c[1].toDoubleOrNull() ?: 0.0, km = c[2].toDoubleOrNull() ?: 0.0,
+                litres = c[3].toDoubleOrNull() ?: 0.0, rupees = c[4].toDoubleOrNull() ?: 0.0,
+                idleS = c[5].toDoubleOrNull() ?: 0.0, cutPct = c[6].toDoubleOrNull() ?: 0.0,
+                clutchKj = c[7].toDoubleOrNull() ?: 0.0, maxCoolant = c[8].toDoubleOrNull(),
+                p1 = c[9].toIntOrNull() ?: 0, p2 = c[10].toIntOrNull() ?: 0, p3 = c[11].toIntOrNull() ?: 0,
+                totalKm = c.getOrNull(12)?.toDoubleOrNull()
+            )
+        }
+
+        /** The last [max] rows of a trips.csv text, newest first. */
+        fun parseTrips(text: String?, max: Int = Int.MAX_VALUE): List<TripRow> =
+            (text ?: "").lines().filter { it.isNotBlank() }.takeLast(max).mapNotNull { parseTrip(it) }.reversed()
+
+        /** One fills.csv line. Column 8 (totalKm) was added for Car Link; older rows have 7. */
+        fun fillLine(x: Fill): String = listOf(
+            x.wallMs, f("%.2f", x.litres), f("%.2f", x.price), f("%.1f", x.km),
+            if (x.full) 1 else 0, x.realKml?.let { f("%.2f", it) } ?: "",
+            x.newCal?.let { f("%.4f", it) } ?: "", x.totalKm?.let { f("%.1f", it) } ?: ""
+        ).joinToString(",")
+
+        fun parseFill(line: String): Fill? {
+            val c = line.split(',')
+            if (c.size < 7) return null
+            return Fill(c[0].toLongOrNull() ?: return null, c[1].toDoubleOrNull() ?: 0.0, c[2].toDoubleOrNull() ?: 0.0,
+                c[3].toDoubleOrNull() ?: 0.0, c[4] == "1", c[5].toDoubleOrNull(), c[6].toDoubleOrNull(),
+                c.getOrNull(7)?.toDoubleOrNull())
+        }
+
+        /** Oldest first, as in the file. */
+        fun parseFills(text: String?): List<Fill> =
+            (text ?: "").lines().filter { it.isNotBlank() }.mapNotNull { parseFill(it) }
+
         fun date(ms: Long): String = SimpleDateFormat("d MMM", Locale.US).format(Date(ms))
         fun dateTime(ms: Long): String = SimpleDateFormat("d MMM HH:mm", Locale.US).format(Date(ms))
         fun time(ms: Long): String = SimpleDateFormat("HH:mm", Locale.US).format(Date(ms))

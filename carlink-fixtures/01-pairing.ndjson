@@ -1,0 +1,16 @@
+{"setup":{"hu":"hu-test-0001","name":"Amaze Co-Pilot","ver":"1.0-test","wall":1765700000000,"phones":[],"journal":[],"backfill":[{"kind":"trip","rid":"trip:1765600000000","wall":1765601520400,"data":{"startWall":1765600000000,"endWall":1765601520400,"durationS":1520,"km":18.23,"litres":1.235,"rupees":129,"idleS":210,"cutPct":12.3,"clutchKj":36,"maxCoolant":94,"p1":0,"p2":2,"p3":5,"totalKmEnd":40210.6}}],"pairing":{"code":"123456","allow":true,"newToken":"tok-new-phone"}}}
+{"p":{"t":"hello","id":1,"v":1,"app":"ubiverse","ver":"3.0","phone":"Pixel 8"}}
+{"h":{"t":"welcome","id":1,"v":1,"hu":"hu-test-0001","name":"Amaze Co-Pilot","ver":"1.0-test","wall":1765700000000,"seqHead":0,"paired":false}}
+{"p":{"t":"pull","id":2,"after":0,"max":50}}
+{"h":{"t":"err","id":2,"code":"unauthorized"}}
+{"p":{"t":"pair","id":3,"code":"654321","phoneName":"Pixel 8"}}
+{"h":{"t":"err","id":3,"code":"bad_code"}}
+{"p":{"t":"pair","id":4,"code":"123 456","phoneName":"Pixel 8"}}
+{"h":{"t":"paired","id":4,"token":"tok-new-phone","phone":"0e39a3df","seqHead":1}}
+{"p":{"t":"pull","id":5,"after":0,"max":50}}
+{"h":{"t":"batch","id":5,"items":[{"seq":1,"kind":"trip","rid":"trip:1765600000000","wall":1765601520400,"data":{"startWall":1765600000000,"endWall":1765601520400,"durationS":1520,"km":18.23,"litres":1.235,"rupees":129,"idleS":210,"cutPct":12.3,"clutchKj":36,"maxCoolant":94,"p1":0,"p2":2,"p3":5,"totalKmEnd":40210.6}}],"last":1,"more":false}}
+{"p":{"t":"ack","id":6,"upTo":1}}
+{"h":{"t":"ok","id":6}}
+{"expect":{"journalSize":0,"phones":1}}
+{"p":{"t":"pair","id":7,"code":"123456","phoneName":"Another"}}
+{"h":{"t":"err","id":7,"code":"pairing_closed"}}

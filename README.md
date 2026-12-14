@@ -10,6 +10,7 @@ An intelligent, sensor-fused automotive co-pilot designed specifically for the *
 > 🎨 **App UI / UX Spec (light theme):** See [**ANDROID_UI_SPEC.md**](ANDROID_UI_SPEC.md) and the mockup [`diagrams/app_ui_mockup.svg`](diagrams/app_ui_mockup.svg).
 > 📱 **Android Head-Unit App Plan:** See [**ANDROID_APP_PLAN.md**](ANDROID_APP_PLAN.md) for the lightweight companion app (dashboard, floating pill, voice alerts, logging, road memory) and the two firmware changes it needs.
 > 📡 **Serial Protocol (ESP32 ↔ Head Unit):** See [**PROTOCOL.md**](PROTOCOL.md), the single reference for every message, command and setting the firmware uses.
+> 📱 **Car Link (Head Unit ↔ Ubiverse phone app):** See [**CARLINK.md**](CARLINK.md): pairing, TLS, the sync journal and the shared test fixtures in [`carlink-fixtures/`](carlink-fixtures/).
 > 🔊 **Audio Event Engine & Protocol:** See [**AUDIO_EVENT_ENGINE_ARCHITECTURE.md**](AUDIO_EVENT_ENGINE_ARCHITECTURE.md) for the real-time JSON protocol, audio ducking flow, priority queuing, and code blueprints.
 > 🔋 **ELM327 Battery Drain Fix (1-Wire ACC Reroute):** See [**ELM327_BATTERY_DRAIN_FIX.md**](ELM327_BATTERY_DRAIN_FIX.md) for the step-by-step guide to stop the OBD2 adapter from draining the 35Ah car battery when parked.
 > 🧭 **Idea Review & Shortlist:** See [**IDEA_REVIEW_AND_SHORTLIST.md**](IDEA_REVIEW_AND_SHORTLIST.md) for a feasibility check of every idea in this repo, three design problems to fix first, and the seven features most worth building.

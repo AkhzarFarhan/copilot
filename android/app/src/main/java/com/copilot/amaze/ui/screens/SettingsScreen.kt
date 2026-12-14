@@ -39,6 +39,10 @@ class SettingsScreen(host: Host, private val onThemeChanged: () -> Unit) : Scree
     private val phoneInfo = Kit.body(ctx, "")
     private var phoneAt = 0L
     private var welcomeToggle: LockRow? = null
+    private val linkInfo = Kit.body(ctx, "")
+    private val linkPhones = Kit.col(ctx)
+    private var linkPhonesKey: String? = null
+    private var linkRequest: com.copilot.amaze.carlink.PairingGate.Request? = null
 
     init {
         // ---- Car
@@ -186,6 +190,23 @@ class SettingsScreen(host: Host, private val onThemeChanged: () -> Unit) : Scree
         phone.addView(newPin, Kit.lp(android.view.ViewGroup.LayoutParams.WRAP_CONTENT, topDp = 12))
         addCard(phone)
 
+        // ---- Ubiverse phone (Car Link)
+        val link = cardWithTitle("Ubiverse phone")
+        link.addView(Kit.caption(ctx, "The Ubiverse app on your phone copies trips, fill-ups, service and fault codes from this head unit, and shows live data, over the hotspot. No internet needed. Tap Pair, then type the code in Ubiverse (Car Hub)."), Kit.lp(topDp = 4))
+        link.addView(linkInfo, Kit.lp(topDp = 12))
+        link.addView(linkPhones, Kit.lp(topDp = 4))
+        val pair = button("Pair a phone", ActionButton.Style.PRIMARY) {
+            host.engine.carLink.openPairing()
+            CopilotService.start(ctx)
+            it.done()
+        }
+        link.addView(pair, Kit.lp(ViewGroup.LayoutParams.WRAP_CONTENT, topDp = 12))
+        if (BuildConfig.DEBUG) {
+            link.addView(toggleRow("Journal demo trips", "Testing only: demo trips go to the phone", false,
+                prefs.getLong("carlink_demo") == 1L) { prefs.putLong("carlink_demo", if (it) 1 else 0) }, Kit.lp(topDp = 8))
+        }
+        addCard(link)
+
         // ---- App
         val app = cardWithTitle("App")
         app.addView(Kit.body(ctx, "Version ${BuildConfig.VERSION_NAME}"), Kit.lp(topDp = 8))
@@ -291,6 +312,7 @@ class SettingsScreen(host: Host, private val onThemeChanged: () -> Unit) : Scree
             Kit.setIfChanged(phoneInfo, "PIN: " + com.copilot.amaze.web.PhoneServer.pin(host.engine) + "\n" +
                 (if (addrs.isEmpty()) "No network yet: turn on the head unit's hotspot." else "Address: " + addrs.joinToString("  or  ")))
         }
+        bindLink()
         val mass = s.cfgNum("mass")
         people?.selected = if (mass == null) -1 else (((mass - 975) / 75).toInt() - 1).let { if (it in 0..4) it else -1 }
         if (SystemClock.elapsedRealtime() - usedAt > 5_000) {
@@ -302,4 +324,42 @@ class SettingsScreen(host: Host, private val onThemeChanged: () -> Unit) : Scree
     }
 
     private var usedAt = 0L
+
+    private fun bindLink() {
+        val cl = host.engine.carLink
+        val g = cl.gate
+        val waiting = cl.journal.size()
+        Kit.setIfChanged(linkInfo, when {
+            g.isOpen -> "Pairing code: ${g.code?.chunked(3)?.joinToString(" ")} · ${g.secondsLeft} s left"
+            cl.running -> "Ready for the phone" + (if (waiting > 0) " · $waiting records to send" else "")
+            cl.phones.isEmpty() -> "No phone paired"
+            else -> "Starting…"
+        })
+        val list = cl.phones.all()
+        val key = list.joinToString("|") { it.id + ":" + it.lastSyncAt }
+        if (key != linkPhonesKey) {
+            linkPhonesKey = key
+            linkPhones.removeAllViews()
+            list.forEachIndexed { i, p ->
+                if (i > 0) linkPhones.addView(Kit.divider(ctx))
+                val sync = p.lastSyncAt?.let { "Last sync " + com.copilot.amaze.engine.Store.dateTime(it) } ?: "Not synced yet"
+                val (row, _) = listRow(p.name, "", sync)
+                val forget = ActionButton(ctx, "Forget", ActionButton.Style.DANGER)
+                forget.onTap = {
+                    Dialogs.confirm(ctx, "Forget ${p.name}?", "It stops syncing until it is paired again.", "Forget", danger = true) {
+                        cl.forget(p.id)
+                    }
+                }
+                row.addView(forget, Kit.lp(ViewGroup.LayoutParams.WRAP_CONTENT, startDp = 12))
+                linkPhones.addView(row)
+            }
+        }
+        val req = g.pending
+        if (req != null && req !== linkRequest) {
+            linkRequest = req
+            Dialogs.confirm(ctx, "Allow this phone?",
+                "\"${req.phoneName}\" typed the right code. Allow it to read trips, fill-ups, service, fault codes and live data?",
+                "Allow", cancel = "Deny", onCancel = { g.decide(req, false) }) { g.decide(req, true) }
+        }
+    }
 }

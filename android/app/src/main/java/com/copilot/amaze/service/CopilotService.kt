@@ -49,6 +49,7 @@ class CopilotService : Service() {
             promoteIfNeeded()
             val w = web ?: com.copilot.amaze.web.PhoneServer(engine).also { web = it }
             if (engine.prefs.getLong("phone_on") == 1L) w.start() else w.stop()
+            engine.carLink.update()
             main.postDelayed(this, 2_000)
         }
     }
@@ -112,6 +113,7 @@ class CopilotService : Service() {
         main.removeCallbacksAndMessages(null)
         try { unregisterReceiver(screenReceiver) } catch (_: Exception) { }
         web?.stop()
+        engine.carLink.stop()
         pill?.stop()
         gps?.release()
         engine.detachLink()

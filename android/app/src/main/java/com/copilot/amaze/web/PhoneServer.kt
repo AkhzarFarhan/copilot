@@ -245,8 +245,8 @@ class PhoneServer(private val engine: Engine) {
     companion object {
         const val PORT = 8080
         private val NAME_RE = Regex("[0-9_]+\\.jsonl")
-        private const val TRIPS_HEADER = "start_ms,duration_s,km,litres,rupees,idle_s,fuel_cut_pct,clutch_kj,max_coolant_c,p1,p2,p3\n"
-        private const val FILLS_HEADER = "time_ms,litres,price_per_l,km_since_fill,full,real_kml,new_fuel_cal\n"
+        private const val TRIPS_HEADER = "start_ms,duration_s,km,litres,rupees,idle_s,fuel_cut_pct,clutch_kj,max_coolant_c,p1,p2,p3,total_km\n"
+        private const val FILLS_HEADER = "time_ms,litres,price_per_l,km_since_fill,full,real_kml,new_fuel_cal,total_km\n"
 
         /** The PIN, created on first use. */
         fun pin(engine: Engine): String {

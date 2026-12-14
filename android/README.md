@@ -58,6 +58,11 @@ key-on.
   health and alerts, plus downloads (mechanic report, CSVs, drive logs). It is
   read-only. The head unit's hotspot switches off with the ignition, so open the
   page before switching off; the open tab keeps showing the last data afterwards.
+* **Ubiverse phone (Car Link):** Settings → Ubiverse phone → Pair a phone, then
+  type the 6-digit code in Ubiverse (Car Hub) and tap **Allow** on the head unit.
+  From then on Ubiverse copies trips, fill-ups, service and fault codes over the
+  hotspot by itself (TLS, port 47210), and can show live data. Contract:
+  [`../CARLINK.md`](../CARLINK.md).
 
 ## How it is built
 
@@ -66,6 +71,7 @@ key-on.
 | Pure logic (JVM-tested) | `core/` | line splitter, parser, car state, Focus panel rules, trip book, fuel ledger, road memory, alert policy, formatting |
 | Engine | `engine/Engine.kt` | one per process; parses lines on its own thread, runs the rules, plays alerts, keeps ledgers; the UI only reads `snapshot()` |
 | Service | `service/CopilotService.kt` | foreground service: USB link, GPS, floating pill, heartbeat |
+| Car Link | `carlink/` | TLS server for the Ubiverse phone app: pairing, journal (`SyncJournal`), backfill, NSD; JVM-tested against `../carlink-fixtures/` |
 | USB | `link/UsbLink.kt` | 921600 baud, never touches DTR/RTS (would reset the ESP32), asks USB permission once per plug-in |
 | Audio | `audio/` | synthesized chimes + text-to-speech, P1 interrupts everything |
 | UI | `ui/` | one activity, Canvas-drawn Drive screen and widgets, colour tokens in `ui/Theme.kt` |
