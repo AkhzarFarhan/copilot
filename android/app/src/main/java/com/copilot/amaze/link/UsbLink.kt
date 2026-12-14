@@ -14,7 +14,8 @@ import android.os.HandlerThread
 import android.os.PowerManager
 import android.os.Process
 import com.copilot.amaze.core.LinkState
-import com.hoho.android.usbserial.driver.Ch34xSerialDriver
+import com.hoho.android.usbserial.driver.CdcAcmSerialDriver
+import com.hoho.android.usbserial.driver.UsbSerialDriver
 import com.hoho.android.usbserial.driver.UsbSerialPort
 import com.hoho.android.usbserial.driver.UsbSerialProber
 
@@ -184,30 +185,44 @@ class UsbLink(
             listener.onLog("usb_no_driver", describe(d))
             return
         }
-        val p = driver.ports.firstOrNull()
-        var openError: Exception? = null
-        val conn = try { usb.openDevice(d) } catch (e: Exception) { openError = e; null }
-        if (p == null || conn == null) {
+        // A chip that speaks plain CDC-ACM too gets a second try with that driver
+        // when its vendor driver fails to start it.
+        val drivers = listOf(driver) +
+            if (driver !is CdcAcmSerialDriver && CdcAcmSerialDriver.probe(d)) listOf(CdcAcmSerialDriver(d)) else emptyList()
+        var opened: Triple<UsbSerialDriver, UsbSerialPort, UsbDeviceConnection>? = null
+        val errors = ArrayList<String>()
+        for (drv in drivers) {
+            val name = drv.javaClass.simpleName.removeSuffix("SerialDriver")
+            val p = drv.ports.firstOrNull()
+            if (p == null) { errors += "$name: driver has no port"; continue }
+            val conn = try { usb.openDevice(d) } catch (e: Exception) { errors += "$name: ${exceptionText(e)}"; null }
+            if (conn == null) {
+                if (errors.isEmpty() || !errors.last().startsWith("$name:")) errors += "$name: openDevice returned null"
+                break   // no connection at all: another driver won't help
+            }
+            try {
+                p.open(conn)
+                p.setParameters(921_600, UsbSerialPort.DATABITS_8, UsbSerialPort.STOPBITS_1, UsbSerialPort.PARITY_NONE)
+                opened = Triple(drv, p, conn)
+                break
+            } catch (e: Exception) {
+                try { p.close() } catch (_: Exception) { }
+                try { conn.close() } catch (_: Exception) { }
+                errors += "$name: ${exceptionText(e)}"
+            }
+        }
+        if (opened == null) {
             listener.onLinkState(LinkState.ERROR, "Could not open the USB device")
-            listener.onLog("usb_open_failed", describe(d) + ": " +
-                (openError?.let { exceptionText(it) } ?: if (p == null) "driver has no port" else "openDevice returned null"))
+            listener.onLog("usb_open_failed", describe(d) + ": " + errors.joinToString(" · ").ifEmpty { "unknown error" })
             return
         }
-        try {
-            p.open(conn)
-            p.setParameters(921_600, UsbSerialPort.DATABITS_8, UsbSerialPort.STOPBITS_1, UsbSerialPort.PARITY_NONE)
-        } catch (e: Exception) {
-            try { p.close() } catch (_: Exception) { }
-            try { conn.close() } catch (_: Exception) { }
-            listener.onLinkState(LinkState.ERROR, e.message ?: "USB open failed")
-            listener.onLog("usb_open_failed", describe(d) + ": " + exceptionText(e))
-            return
-        }
+        val (driverUsed, p, conn) = opened
+        if (errors.isNotEmpty()) listener.onLog("usb_driver_fallback", describe(d) + ": " + errors.joinToString(" · "))
         port = p
         connection = conn
         acquireWake()
         listener.onLinkState(LinkState.OPEN, "ESP32 connected")
-        listener.onLog("usb_open", "${describe(d)}, ${driver.javaClass.simpleName.removeSuffix("SerialDriver")}, 921600 baud")
+        listener.onLog("usb_open", "${describe(d)}, ${driverUsed.javaClass.simpleName.removeSuffix("SerialDriver")}, 921600 baud")
         listener.onOpened()
         val t = Thread({ readLoop(p) }, "usb-read")
         t.isDaemon = true
@@ -262,7 +277,9 @@ class UsbLink(
 
     private fun prober(): UsbSerialProber {
         val table = UsbSerialProber.getDefaultProbeTable()
-        table.addProduct(0x1A86, 0x55D4, Ch34xSerialDriver::class.java)   // CH9102
+        // CH9102 (and CH343) are CDC-ACM chips, not CH340s: the CH34x driver's init
+        // fails on them ("Expected 0x0 byte, but get 0x9").
+        table.addProduct(0x1A86, 0x55D4, CdcAcmSerialDriver::class.java)
         return UsbSerialProber(table)
     }
 
