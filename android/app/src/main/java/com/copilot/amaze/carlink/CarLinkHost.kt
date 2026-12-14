@@ -40,7 +40,7 @@ class CarLinkHost(private val app: Context, private val engine: Engine) : CarLin
     override fun wall(): Long = System.currentTimeMillis()
 
     override fun status() = CarLinkViews.status(engine.realSnapshot(), engine.serviceCopy(), wall(),
-        engine.console.problems(wall() - 30 * 60_000L))
+        engine.console.problems(wall() - 30 * 60_000L), engine.linkState.name.lowercase())
 
     // ---------------------------------------------------------------- console reports
 

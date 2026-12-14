@@ -621,7 +621,7 @@ class Engine(private val app: Context) {
             "Amaze Co-Pilot console · " + java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss Z", java.util.Locale.US).format(java.util.Date(wall)),
             "Head unit app ${com.copilot.amaze.BuildConfig.VERSION_NAME} · Android ${android.os.Build.VERSION.RELEASE} · ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}",
             if (b != null) "ESP32 firmware ${b.fw ?: "?"} · boot ${b.boots ?: "?"} · last reset ${b.rstName ?: "?"}" else "ESP32: no BOOT line since the app started",
-            "Now: USB ${s.linkText.ifEmpty { s.link.name }} · ESP32 ${if (s.espConnected) "sending" else "silent"} · OBD ${s.elm ?: if (s.obdConnected) "connected" else "no data"}"
+            "Now: USB ${linkState.name.lowercase()} (${linkText}) · ESP32 ${real.state.lastLineMs()?.let { "last line ${(SystemClock.elapsedRealtime() - it) / 1000} s ago" } ?: "no line yet"} · OBD ${s.elm ?: if (s.obdConnected) "connected" else "no data"}"
         )
         return Console.report(entries.sortedWith(compareBy({ it.wallMs }, { it.seq })), header)
     }
