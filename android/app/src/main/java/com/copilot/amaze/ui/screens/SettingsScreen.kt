@@ -153,6 +153,27 @@ class SettingsScreen(host: Host, private val onThemeChanged: () -> Unit) : Scree
         welcome.addView(buttonRow(choose, play, remove), Kit.lp(topDp = 12))
         addCard(welcome)
 
+        // ---- Engine sound
+        val es = cardWithTitle("Engine sound")
+        es.addView(Kit.caption(ctx, "A synthesized premium engine that follows your revs and throttle, mixed over the music. It lowers itself while alerts speak."), Kit.lp(topDp = 4))
+        val p = host.engine.prefs
+        es.addView(toggleRow("Play engine sound", "Follows the real RPM from the OBDII adapter", false, p.getLong("engine_sound") == 1L) { on ->
+            p.putLong("engine_sound", if (on) 1 else 0)
+        }, Kit.lp(topDp = 8))
+        val profiles = com.copilot.amaze.core.EngineSynth.PROFILES
+        es.addView(Kit.text(ctx, "Character", 20f, Theme.p.ink), Kit.lp(topDp = 12))
+        es.addView(Segmented(ctx, listOf("V8", "Flat-6", "V12"), profiles.indexOfFirst { it.key == (p.getString("engine_profile") ?: "v8") }.coerceAtLeast(0)) { i ->
+            p.putString("engine_profile", profiles[i].key)
+        }, Kit.lp(topDp = 8))
+        es.addView(Kit.caption(ctx, "V8 grand tourer: deep burble · Flat-6 sports car: metallic rasp · V12 supercar: smooth scream"), Kit.lp(topDp = 6))
+        es.addView(Kit.text(ctx, "Volume", 20f, Theme.p.ink), Kit.lp(topDp = 12))
+        es.addView(Segmented(ctx, listOf("Low", "Medium", "High"), (p.getLong("engine_vol") ?: 1L).toInt().coerceIn(0, 2)) { i ->
+            p.putLong("engine_vol", i.toLong())
+        }, Kit.lp(topDp = 8))
+        val pv = button("Preview", icon = com.copilot.amaze.ui.Icon.PLAY) { host.engine.engineSound.preview(); it.done() }
+        es.addView(pv, Kit.lp(android.view.ViewGroup.LayoutParams.WRAP_CONTENT, topDp = 12))
+        addCard(es)
+
         // ---- Phone access (web page on the hotspot)
         val phone = cardWithTitle("Phone access")
         phone.addView(Kit.caption(ctx, "Open the address below in the browser of a phone on the head unit's hotspot to see live data, trips, fill-ups and health, and to download reports and logs. Read-only. Works while the head unit is on."), Kit.lp(topDp = 4))

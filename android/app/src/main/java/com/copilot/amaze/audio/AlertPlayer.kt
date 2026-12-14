@@ -31,10 +31,13 @@ class AlertPlayer(private val context: Context) {
     private class Item(val prio: Int, val chime: String?, val speech: String?)
 
     private val queue = ArrayDeque<Item>()
-    private var playing = false
+    @Volatile private var playing = false
     private var gen = 0
 
     /** Chimes are ready: the app can sound P1 alerts (gates the heartbeat). */
+    /** True while an alert or the welcome sound plays (the engine sound ducks). */
+    val busy: Boolean get() = playing || media != null
+
     @Volatile var ready = false
         private set
 
@@ -166,7 +169,7 @@ class AlertPlayer(private val context: Context) {
         queue.removeFirstOrNull()?.let { begin(it) }
     }
 
-    private var media: android.media.MediaPlayer? = null
+    @Volatile private var media: android.media.MediaPlayer? = null
 
     /** Plays an audio file (the welcome sound) with ducking, cut after [maxMs]. An alert interrupts it. */
     fun playFile(file: java.io.File, maxMs: Long) = h.post {

@@ -62,6 +62,24 @@ class Engine(private val app: Context) {
     val logger = SessionLogger(app, prefs.logCapMb)
     val player = AlertPlayer(app)
     val welcome = Welcome(app, prefs, player)
+
+    /** Engine sound: follows the shown data source (car or demo). */
+    val engineSound = com.copilot.amaze.audio.EngineSound(
+        live = {
+            val s = shown()
+            val now = SystemClock.elapsedRealtime()
+            val rpm = s.state.obd(Obd.RPM, now)
+            val t = s.state.telemetry(now)
+            val thr = s.state.obd(Obd.THR, now)?.let { (it - 12.0) / 70.0 } ?: 0.0
+            val load = s.state.obd(Obd.LOD, now)?.let { (it - 25.0) / 65.0 } ?: 0.0
+            rpm to if (t?.cut == true) 0.0 else maxOf(thr, load).coerceIn(0.0, 1.0)
+        },
+        settings = {
+            Triple(prefs.getLong("engine_sound") == 1L, prefs.getString("engine_profile") ?: "v8",
+                when (prefs.getLong("engine_vol")) { 0L -> 0.35; 2L -> 0.9; else -> 0.6 })
+        },
+        alertBusy = { player.busy }
+    )
     val dtc: Dtc by lazy {
         try { Dtc.parse(app.assets.open("dtc_en.json").bufferedReader().readText()) } catch (_: Exception) { Dtc.EMPTY }
     }
@@ -396,6 +414,7 @@ class Engine(private val app: Context) {
             tickSession(real, now)
             demo?.let { tickSession(it, now) }
             heartbeat(now)
+            engineSound.poke()
             persist(force = false)
             if (now - lastRateAt >= 1_000) {
                 rates = HashMap(kindCounts)
