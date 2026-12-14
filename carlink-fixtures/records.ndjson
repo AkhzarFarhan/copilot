@@ -6,3 +6,4 @@
 {"name":"dtc_cleared","entry":{"kind":"dtc","rid":"dtc:P0301:1765670000000","wall":1765675000000,"data":{"code":"P0301","text":"Cylinder 1 misfire","state":"cleared","firstSeen":1765670000000}}}
 {"name":"alert","entry":{"kind":"alert","rid":"alert:1765680000000:OVERHEAT","wall":1765680000000,"data":{"id":"OVERHEAT","prio":1,"msg":"Engine is overheating, pull over"}}}
 {"name":"lifetime","entry":{"kind":"lifetime","rid":"life:20251214","wall":1765690000000,"data":{"total_km":40750.12,"eng_h":1210.46,"idle_h":301.2,"cold_starts":2100,"short_trips":640}}}
+{"name":"diag","entry":{"kind":"diag","rid":"diag:1765699800000","wall":1765699800000,"data":{"title":"Head-unit console","lines":12,"errors":2,"warnings":3,"chars":2048}}}

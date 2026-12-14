@@ -57,21 +57,44 @@ later impostor. The code is not a defence against an active attacker during the 
 | Dir | `t` | Fields | Reply / notes |
 | :-: | :--- | :--- | :--- |
 | P→H | `hello` | `v` (1), `app`, `ver`, `phone`, `token`? | `welcome`. `v` < 1 gets `err version` and the connection closes |
-| H→P | `welcome` | `v`, `hu` (stable id), `name`, `ver`, `wall` (head-unit clock, ms), `seqHead`, `paired` | `paired:false` = no or unknown token: pair, or nothing else is allowed |
+| H→P | `welcome` | `v`, `hu` (stable id), `name`, `ver`, `wall` (head-unit clock, ms), `seqHead`, `paired`, `caps[]` | `paired:false` = no or unknown token: pair, or nothing else is allowed. `caps` lists optional features (now `"diag"`); missing on older head units = none |
 | P→H | `pair` | `code`, `phoneName` | `paired` or `err` (`bad_code`, `locked` + `retryInS`, `pairing_closed`, `denied`, `hello_first`) |
 | H→P | `paired` | `token`, `phone` (id), `seqHead` | The phone is signed in on this connection from now on |
 | P→H | `pull` | `after`, `max` (1–200) | `batch` |
 | H→P | `batch` | `items[]`, `last`, `more` | Items have `seq` > `after`, in order. `last` = the last item's `seq` (or `seqHead` when empty): pull again after it. `more` = there are more now |
 | P→H | `ack` | `upTo` | `ok`. The phone has stored everything up to `upTo`. `upTo` above `seqHead` gets `err bad_ack` + `seqHead` |
-| P→H | `status` | — | `status`: `wall`, `esp`, `obd`, `battery`, `lifetime`, `severe`, `service[]`, `dtc`. Always the real car, never the demo |
+| P→H | `status` | — | `status`: `wall`, `usb`, `esp`, `obd`, `battery`, `lifetime`, `severe`, `service[]`, `dtc`, `problems[]`. Always the real car, never the demo. `usb` = head unit ↔ ESP32 link: `no_device`, `permission_needed`, `permission_pending`, `open`, `error`. `problems` = the console's warnings and errors of the last 30 minutes, newest first, at most 5: `{lvl, src, code, msg, detail, wall, count}` (see 3.1) |
 | P→H | `live` | `on`, `hz` (1–5) | `ok`, then `snap` pushes at `hz` while on |
 | H→P | `snap` | `gear`, `spd`, `rpm`, `ect`, `kml`, `lph`, `grade`, `batt`, `cut`, `brake`, `focus`, `tripKm`, `tripL`, `esp`, `obd`, `demo` | No `id`. `demo:true` while the demo drive plays |
+| P→H | `diag` | `rid` (default `"live"`), `off` (default 0) | `diag`: `rid`, `off`, `total`, `text`, `next`. One piece (at most 12 000 chars) of a console report. Ask again with `off = next` until `next` is `null`. `rid:"live"` makes a fresh report now: the reply's `rid` is `live:<wall>`, use it for the later pieces. Unknown or deleted report: `err not_found` |
 | P→H | `ping` | — | `pong` |
 | P→H | `file` | `name` | Phase 5 (drive logs, report). Now `err unsupported` |
 | P→H | `cmd` | `op`, `rid`, `data` | Phase 5 (`fill`, `service_done` from the phone). Now `err unsupported` |
 | H→P | `err` | `code`, maybe more | Codes: `bad` (not JSON), `unknown`, `hello_first`, `unauthorized`, `version`, `too_long`, plus the ones above |
 
 Any field may be `null` when the head unit doesn't know it (no OBD, no lifetime counters yet).
+
+### 3.1 Console reports (`diag`)
+
+The head unit keeps a console of link problems: the USB link to the ESP32 (no device, refused permission,
+port won't open, I/O error, unplugged), an ESP32 that is silent, unreadable or restarting, no engine data,
+and the ESP32's own `LOG` lines about the OBD scanner and the car's ECU (see `PROTOCOL.md` 2.5.1). Each
+entry has `lvl` (`E` error, `W` warning, `I` info), `src` (`USB`, `ESP32`, `OBD`, `APP`), a stable
+`code`, a plain-words `msg`, maybe a `detail` and a `hint` (what to check).
+
+On the head unit, Diagnostics → Console has **Copy**, **Share** and **Send to phone**. Send to phone saves
+the report as text and journals a small `diag` record (section 4); the phone fetches the text with the
+`diag` request. The phone can also ask for `rid:"live"` at any time. The text is meant for people: show
+it as is (monospace), let the user copy or share it; don't parse it.
+
+Report text: header lines (app, Android, device, ESP32 firmware / boot / reset, link states now), then
+`Entries: N (E errors, W warnings)`, then per day `== yyyy-MM-dd ==` and one block per entry:
+
+```
+13:40:02  W  OBD   elm_not_found  OBD scanner not found over Bluetooth.
+                  name OBDII; try 3, 14s · ESP32 boot 12, 14s after start
+                  → Is the scanner plugged in and the ignition ON? …
+```
 
 ---
 
@@ -96,6 +119,7 @@ Item: `{"seq":7,"kind":"trip","rid":"trip:1765600000000","wall":1765601520400,"d
 | `service` | `svc:<key>:<wall>` | `key` (`oil`, `air`, `brake`, `coolant`, `battery`), `title`, `km` |
 | `dtc` | `dtc:<code>:<firstSeen>` | `code`, `text`, `state` (`pending` / `stored` / `cleared`), `firstSeen` |
 | `alert` | `alert:<wall>:<id>` | `id`, `prio` (1 or 2 only), `msg`. At most one per `id` every 10 minutes |
+| `diag` | `diag:<wall>` | `title`, `lines` (entries), `errors`, `warnings`, `chars` (report length). A console report sent from the head unit; fetch the text with `diag` (`rid` = this `rid`). The head unit keeps the last 10 |
 | `lifetime` | `life:<yyyyMMdd>` | `total_km`, `eng_h`, `idle_h`, `cold_starts`, `short_trips` (the ESP32's LIFETIME counters; the latest of the day wins) |
 
 **`total_km` is the ESP32's counter, not the dashboard odometer.** The phone keeps its own offset
@@ -122,6 +146,9 @@ All in the app's private storage, `files/copilot/carlink/`:
 | `phones.json` | Paired phones: id, name, token SHA-256, paired at, last sync, acked up to |
 | `journal.ndjson`, `journal_meta.json` | The journal and its next `seq` / trimmed-up-to |
 | `dtc.json` | Fault codes seen, with when each was first seen |
+| `diag/<wall>.txt` | Console reports sent to the phone (the last 10) |
+
+The console itself is `files/copilot/console.jsonl` (the last 400 entries).
 
 `trips.csv` and `fills.csv` gained a last column, `total_km`; rows written before it still parse.
 
@@ -133,7 +160,8 @@ All in the app's private storage, `files/copilot/carlink/`:
 
 * line 1 `{"setup":{…}}`: the head unit's state: `hu`, `name`, `ver`, `wall`, `phones` (name + token),
   `journal` (entries, numbered 1, 2, … in order), `backfill` (what pairing adds), `pairing`
-  (`code`, `allow`, `newToken`, or null when closed), `status`, `snap`;
+  (`code`, `allow`, `newToken`, or null when closed), `status`, `snap`, `diag` (report text by `rid`;
+  `"live"` is what a live request returns, under `live:<wall>`);
 * `{"p":{…}}` a line the phone sends; `{"raw":"…"}` a non-JSON line it sends;
 * `{"h":{…}}` the line the head unit must send next (in order; nothing else may be sent);
 * `{"tick":ms}` the head unit's monotonic clock moves to `ms` (pairing lock, live pushes);

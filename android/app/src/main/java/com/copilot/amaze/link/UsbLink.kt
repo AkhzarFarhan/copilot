@@ -39,6 +39,8 @@ class UsbLink(
         fun onClosed()
         /** Called on the read thread with raw bytes. */
         fun onBytes(buf: ByteArray, len: Int)
+        /** A step's result for the console: a [LinkDoctor][com.copilot.amaze.core.LinkDoctor] code and short context. */
+        fun onLog(code: String, detail: String?) {}
     }
 
     private val usb = context.getSystemService(Context.USB_SERVICE) as UsbManager
@@ -69,6 +71,7 @@ class UsbLink(
                     } else {
                         refusedDeviceId = d?.deviceId
                         listener.onLinkState(LinkState.PERMISSION_NEEDED, "USB permission refused")
+                        listener.onLog("usb_permission", d?.let { describe(it) })
                     }
                 }
                 UsbManager.ACTION_USB_DEVICE_ATTACHED -> h.post {
@@ -125,8 +128,8 @@ class UsbLink(
         val p = port ?: return@post
         try {
             p.write((line + "\n").toByteArray(Charsets.UTF_8), 300)
-        } catch (_: Exception) {
-            close("Write failed")
+        } catch (e: Exception) {
+            close("Write failed", e)
         }
     }
 
@@ -143,6 +146,10 @@ class UsbLink(
         val d = findDevice()
         if (d == null) {
             listener.onLinkState(LinkState.NO_DEVICE, "ESP32 not plugged in")
+            // Something is plugged in, but no serial driver matches it: say what it is.
+            val others = try { usb.deviceList.values.toList() } catch (_: Exception) { emptyList() }
+            if (others.isEmpty()) listener.onLog("usb_no_device", null)
+            else listener.onLog("usb_no_driver", others.joinToString("; ") { describe(it) })
             return
         }
         if (usb.hasPermission(d)) {
@@ -151,6 +158,7 @@ class UsbLink(
         }
         if (d.deviceId == refusedDeviceId) {
             listener.onLinkState(LinkState.PERMISSION_NEEDED, "Allow USB access for the ESP32")
+            listener.onLog("usb_permission", describe(d))
             return
         }
         if (d.deviceId == pendingDeviceId) return
@@ -160,9 +168,11 @@ class UsbLink(
         try {
             usb.requestPermission(d, pi)
             listener.onLinkState(LinkState.PERMISSION_PENDING, "Waiting for USB permission")
+            listener.onLog("usb_permission_wait", describe(d))
         } catch (e: Exception) {
             pendingDeviceId = null
             listener.onLinkState(LinkState.ERROR, e.message ?: "USB permission request failed")
+            listener.onLog("usb_permission", "request failed: ${exceptionText(e)}")
         }
     }
 
@@ -171,12 +181,16 @@ class UsbLink(
         val driver = prober().probeDevice(d)
         if (driver == null) {
             listener.onLinkState(LinkState.ERROR, "Not a USB serial device")
+            listener.onLog("usb_no_driver", describe(d))
             return
         }
         val p = driver.ports.firstOrNull()
-        val conn = try { usb.openDevice(d) } catch (_: Exception) { null }
+        var openError: Exception? = null
+        val conn = try { usb.openDevice(d) } catch (e: Exception) { openError = e; null }
         if (p == null || conn == null) {
             listener.onLinkState(LinkState.ERROR, "Could not open the USB device")
+            listener.onLog("usb_open_failed", describe(d) + ": " +
+                (openError?.let { exceptionText(it) } ?: if (p == null) "driver has no port" else "openDevice returned null"))
             return
         }
         try {
@@ -186,12 +200,14 @@ class UsbLink(
             try { p.close() } catch (_: Exception) { }
             try { conn.close() } catch (_: Exception) { }
             listener.onLinkState(LinkState.ERROR, e.message ?: "USB open failed")
+            listener.onLog("usb_open_failed", describe(d) + ": " + exceptionText(e))
             return
         }
         port = p
         connection = conn
         acquireWake()
         listener.onLinkState(LinkState.OPEN, "ESP32 connected")
+        listener.onLog("usb_open", "${describe(d)}, ${driver.javaClass.simpleName.removeSuffix("SerialDriver")}, 921600 baud")
         listener.onOpened()
         val t = Thread({ readLoop(p) }, "usb-read")
         t.isDaemon = true
@@ -205,15 +221,15 @@ class UsbLink(
         while (port === p) {
             val n = try {
                 p.read(buf, 200)
-            } catch (_: Exception) {
-                h.post { if (port === p) close("USB read failed") }
+            } catch (e: Exception) {
+                h.post { if (port === p) close("USB read failed", e) }
                 return
             }
             if (n > 0) listener.onBytes(buf, n)
         }
     }
 
-    private fun close(why: String) {
+    private fun close(why: String, error: Exception? = null) {
         val p = port ?: return
         port = null
         try { p.close() } catch (_: Exception) { }
@@ -222,8 +238,24 @@ class UsbLink(
         reader = null
         releaseWake()
         listener.onClosed()
-        listener.onLinkState(if (findDevice() == null) LinkState.NO_DEVICE else LinkState.ERROR, why)
+        val gone = findDevice() == null
+        listener.onLinkState(if (gone) LinkState.NO_DEVICE else LinkState.ERROR, why)
+        when {
+            why == "Stopped" -> Unit
+            error != null -> listener.onLog("usb_io_failed", "$why: ${exceptionText(error)}" + if (gone) "; device gone" else "")
+            else -> listener.onLog(if (gone) "usb_unplugged" else "usb_io_failed", why)
+        }
     }
+
+    /** "1A86:7523 USB Serial" — vendor:product and the product name when Android gives it. */
+    private fun describe(d: UsbDevice): String {
+        val id = String.format(java.util.Locale.US, "%04X:%04X", d.vendorId, d.productId)
+        val name = try { d.productName } catch (_: Exception) { null }
+        return if (name.isNullOrBlank()) id else "$id $name"
+    }
+
+    private fun exceptionText(e: Exception): String =
+        e.javaClass.simpleName + (e.message?.let { ": ${it.take(160)}" } ?: "")
 
     private fun findDevice(): UsbDevice? =
         prober().findAllDrivers(usb).firstOrNull()?.device

@@ -14,6 +14,8 @@ import com.copilot.amaze.core.BootInfo
 import com.copilot.amaze.core.CarState
 import com.copilot.amaze.core.ClockAlign
 import com.copilot.amaze.core.Commands
+import com.copilot.amaze.core.Console
+import com.copilot.amaze.core.ConsoleEntry
 import com.copilot.amaze.core.Counters
 import com.copilot.amaze.core.Debouncer
 import com.copilot.amaze.core.Dtc
@@ -22,6 +24,7 @@ import com.copilot.amaze.core.FocusSelector
 import com.copilot.amaze.core.GpsInfo
 import com.copilot.amaze.core.GpsTrack
 import com.copilot.amaze.core.LineSplitter
+import com.copilot.amaze.core.LinkDoctor
 import com.copilot.amaze.core.LinkState
 import com.copilot.amaze.core.Obd
 import com.copilot.amaze.core.Parser
@@ -87,6 +90,17 @@ class Engine(private val app: Context) {
     private val thread = HandlerThread("engine").apply { start() }
     private val h = Handler(thread.looper)
 
+    /** Connection problems in plain words (Diagnostics → Console; Car Link `diag`). */
+    val console = Console()
+    private val doctor = LinkDoctor(console) { System.currentTimeMillis() }
+    private val consoleFile get() = java.io.File(store.dir, "console.jsonl")
+    private var consoleSaved = -1L
+    private var consoleSavedAt = 0L
+    private val junkLines = AtomicLong()
+    private val jsonLines = AtomicLong()
+    /** Wall ms of the newest ESP32 scanner/ECU warning or error. */
+    @Volatile private var espObdProblemAt: Long? = null
+
     enum class Send { SENT, NOT_CONNECTED, DEMO }
 
     // ---------------------------------------------------------------- sessions
@@ -141,9 +155,17 @@ class Engine(private val app: Context) {
         override fun onBoot(b: BootInfo) {
             clock.reset()
             track.clear()
+            if (!demo) doctor.onBoot(curNow, b.fw, b.rstName, b.boots)
         }
 
-        override fun onBootInfo(b: BootInfo, again: Boolean) = book.onBootInfo(b.boots, b.tripRestored, again)
+        override fun onBootInfo(b: BootInfo, again: Boolean) {
+            if (!demo) doctor.onFirmware(b.fw)
+            book.onBootInfo(b.boots, b.tripRestored, again)
+        }
+
+        override fun onEspLog(o: JSONObject, again: Boolean) {
+            if (!demo) espLog(this, o, again)
+        }
 
         override fun onConfig() {
             if (demo) return
@@ -200,6 +222,7 @@ class Engine(private val app: Context) {
             linkOpen = true
             keyOnChecked = false
             h.post {
+                doctor.onOpened(SystemClock.elapsedRealtime())
                 if (demo != null) stopDemoNow()
                 configSinceOpen = false
                 sendStatus()
@@ -209,10 +232,17 @@ class Engine(private val app: Context) {
 
         override fun onClosed() {
             linkOpen = false
-            h.post { onLinkClosed() }
+            h.post {
+                doctor.onClosed()
+                onLinkClosed()
+            }
         }
 
         override fun onBytes(buf: ByteArray, len: Int) = splitter.feed(buf, 0, len)
+
+        override fun onLog(code: String, detail: String?) {
+            h.post { doctor.onUsb(code, detail) }
+        }
     }
 
     /** Called on the USB read thread for each complete line. */
@@ -225,11 +255,28 @@ class Engine(private val app: Context) {
                 if (mode == "full") logger.append(buf, 0, len, now)
             }
             buf[0] == '{'.code.toByte() -> {
+                jsonLines.incrementAndGet()
                 if (mode != "off") logger.append(buf, 0, len, now)
                 val line = String(buf, 0, len, Charsets.UTF_8)
                 h.post { handleLine(real, line, now) }
             }
+            len > 0 -> junkLines.incrementAndGet()     // not IMU, not JSON: boot noise or a wrong baud rate
         }
+    }
+
+    /** An ESP32 `LOG` line → console. Replays from this ESP32 boot get their real time back. */
+    private fun espLog(s: Session, o: JSONObject, again: Boolean) {
+        val code = o.str("code") ?: return
+        val lvl = o.str("lvl")?.firstOrNull()?.takeIf { it in "EWI" } ?: 'I'
+        val espT = o.long("t")
+        val boot = o.long("boot")
+        val wallNow = System.currentTimeMillis()
+        val wall = if (again && espT != null && boot != null && boot == s.state.bootInfo()?.boots) {
+            s.clock.offset(s.curNow)?.let { off -> wallNow - (s.curNow - (espT + off)) } ?: wallNow
+        } else wallNow
+        val src = LinkDoctor.espSource(code)
+        val e = console.add(lvl, src, code, o.str("msg") ?: code, o.str("hint"), o.str("detail"), wall, boot, o.long("n"), espT)
+        if (e != null && !again && e.isProblem && src == "OBD") espObdProblemAt = wall
     }
 
     private fun onLinkClosed() {
@@ -427,6 +474,9 @@ class Engine(private val app: Context) {
                 lastRateAt = now
                 val last = real.state.lastLineMs()
                 if (logger.fileOpen && (last == null || now - last > 30_000)) logger.close()
+                doctor.tick(now, linkOpen && demo == null, last, junkLines.get(), jsonLines.get(),
+                    real.state.telemetry(now)?.bt == true, espObdProblemAt, linkOpen && demo == null && !player.ready)
+                saveConsole(force = false)
             }
             h.postDelayed(this, 200)
         }
@@ -476,12 +526,23 @@ class Engine(private val app: Context) {
         l.send(Commands.HEARTBEAT)
     }
 
+    private fun saveConsole(force: Boolean) {
+        val v = console.version
+        if (v == consoleSaved) return
+        val now = SystemClock.elapsedRealtime()
+        if (!force && now - consoleSavedAt < 10_000) return
+        consoleSaved = v
+        consoleSavedAt = now
+        store.writeAtomic(consoleFile, console.save())
+    }
+
     private fun persist(force: Boolean) {
         val now = SystemClock.elapsedRealtime()
         if (real.book.dirty && (force || now - real.lastPersist >= 30_000)) {
             real.lastPersist = now
             store.writeAtomic(store.tripBookFile, real.book.toJson())
         }
+        if (force) saveConsole(force = true)
         if (real.road.dirty && (force || now - real.lastRoadPersist >= 60_000)) {
             real.lastRoadPersist = now
             store.writeAtomic(store.roadFile, real.road.toCsv())
@@ -548,6 +609,75 @@ class Engine(private val app: Context) {
     @Volatile private var calGear = false
 
     fun askUsbPermission() = link?.askPermission()
+
+    // ---------------------------------------------------------------- console
+
+    /** The console as plain text (Copy, Share, Send to phone), oldest first. */
+    fun consoleReport(entries: List<ConsoleEntry> = console.entries()): String {
+        val s = realSnapshot()
+        val b = s.boot
+        val wall = System.currentTimeMillis()
+        val header = listOf(
+            "Amaze Co-Pilot console · " + java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss Z", java.util.Locale.US).format(java.util.Date(wall)),
+            "Head unit app ${com.copilot.amaze.BuildConfig.VERSION_NAME} · Android ${android.os.Build.VERSION.RELEASE} · ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}",
+            if (b != null) "ESP32 firmware ${b.fw ?: "?"} · boot ${b.boots ?: "?"} · last reset ${b.rstName ?: "?"}" else "ESP32: no BOOT line since the app started",
+            "Now: USB ${s.linkText.ifEmpty { s.link.name }} · ESP32 ${if (s.espConnected) "sending" else "silent"} · OBD ${s.elm ?: if (s.obdConnected) "connected" else "no data"}"
+        )
+        return Console.report(entries.sortedWith(compareBy({ it.wallMs }, { it.seq })), header)
+    }
+
+    /** Asks the ESP32 to replay its kept LOG entries (firmware 1.1+). */
+    fun requestEspLogs(): Send = send(Commands.LOGS)
+
+    fun clearConsole() = h.post {
+        console.clear()
+        doctor.log("app_start", "console cleared")
+        saveConsole(force = true)
+    }
+
+    /** Reads what the crash handler left, the previous run's exit reason, and the saved console. */
+    private fun loadConsole() {
+        console.load(store.read(consoleFile))
+        val crash = java.io.File(store.dir, CRASH_FILE)
+        store.read(crash)?.let { text ->
+            val lines = text.lines()
+            doctor.log("app_crash", lines.take(14).joinToString("\n").take(1500))
+            crash.delete()
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            try {
+                val am = app.getSystemService(android.app.ActivityManager::class.java)
+                val info = am.getHistoricalProcessExitReasons(app.packageName, 0, 1).firstOrNull()
+                val seen = prefs.getLong("console_exit_seen") ?: 0L
+                if (info != null && info.timestamp > seen) {
+                    prefs.putLong("console_exit_seen", info.timestamp)
+                    val why = exitReason(info.reason)
+                    val detail = why + (info.description?.let { " · ${it.take(120)}" } ?: "")
+                    val bad = info.reason in setOf(
+                        android.app.ApplicationExitInfo.REASON_CRASH, android.app.ApplicationExitInfo.REASON_CRASH_NATIVE,
+                        android.app.ApplicationExitInfo.REASON_ANR, android.app.ApplicationExitInfo.REASON_LOW_MEMORY,
+                        android.app.ApplicationExitInfo.REASON_SIGNALED, android.app.ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE
+                    )
+                    if (bad) doctor.log("app_exit", detail)
+                }
+            } catch (_: Exception) {
+            }
+        }
+        doctor.log("app_start", com.copilot.amaze.BuildConfig.VERSION_NAME)
+    }
+
+    private fun exitReason(r: Int): String = when (r) {
+        android.app.ApplicationExitInfo.REASON_CRASH -> "crash"
+        android.app.ApplicationExitInfo.REASON_CRASH_NATIVE -> "native crash"
+        android.app.ApplicationExitInfo.REASON_ANR -> "not responding (ANR)"
+        android.app.ApplicationExitInfo.REASON_LOW_MEMORY -> "killed for memory"
+        android.app.ApplicationExitInfo.REASON_SIGNALED -> "killed by the system"
+        android.app.ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE -> "killed for battery/CPU use"
+        android.app.ApplicationExitInfo.REASON_USER_REQUESTED -> "stopped by the user"
+        android.app.ApplicationExitInfo.REASON_USER_STOPPED -> "force-stopped"
+        android.app.ApplicationExitInfo.REASON_PACKAGE_UPDATED -> "app updated"
+        else -> "reason $r"
+    }
 
     fun dismissBanner() = h.post { shown().banner.dismiss() }
 
@@ -672,12 +802,18 @@ class Engine(private val app: Context) {
 
     init {
         h.post {
+            loadConsole()
             store.read(store.tripBookFile)?.let { real.book.load(it) }
             store.read(store.roadFile)?.let { real.road.loadCsv(it) }
             real.history = store.trips()
         }
         h.post(tick)
         player.start(prefs.alertChannel, prefs.boost)
+    }
+
+    companion object {
+        /** Written by [com.copilot.amaze.App]'s crash handler, read at the next start. */
+        const val CRASH_FILE = "console_crash.txt"
     }
 
     /** Local date key (yyyyMMdd), recomputed only when the day changes. */

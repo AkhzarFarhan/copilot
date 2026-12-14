@@ -1,0 +1,17 @@
+{"setup":{"hu":"hu-test-0001","name":"Amaze Co-Pilot","ver":"1.0-test","wall":1765700000000,"phones":[{"name":"Pixel 8","token":"tok-pixel-8"}],"journal":[{"kind":"diag","rid":"diag:1765699800000","wall":1765699800000,"data":{"title":"Head-unit console","lines":1,"errors":0,"warnings":1,"chars":216}}],"backfill":[],"pairing":null,"status":{"esp":true},"diag":{"diag:1765699800000":"Amaze Co-Pilot console · 2025-12-14 13:43:20 +0530\nEntries: 1 (0 errors, 1 warnings)\n\n== 2025-12-14 ==\n13:40:02  W  OBD   elm_not_found  OBD scanner not found over Bluetooth.\n                  name OBDII; try 3, 14s\n","live":"Amaze Co-Pilot console · live\nEntries: 0 (0 errors, 0 warnings)\n"}}}
+{"p":{"t":"diag","id":1,"rid":"live"}}
+{"h":{"t":"err","id":1,"code":"hello_first"}}
+{"p":{"t":"hello","id":2,"v":1,"app":"ubiverse","ver":"3.1","phone":"Pixel 8","token":"tok-pixel-8"}}
+{"h":{"t":"welcome","id":2,"v":1,"hu":"hu-test-0001","name":"Amaze Co-Pilot","ver":"1.0-test","wall":1765700000000,"seqHead":1,"paired":true,"caps":["diag"]}}
+{"p":{"t":"pull","id":3,"after":0,"max":200}}
+{"h":{"t":"batch","id":3,"items":[{"seq":1,"kind":"diag","rid":"diag:1765699800000","wall":1765699800000,"data":{"title":"Head-unit console","lines":1,"errors":0,"warnings":1,"chars":216}}],"last":1,"more":false}}
+{"p":{"t":"diag","id":4,"rid":"diag:1765699800000"}}
+{"h":{"t":"diag","id":4,"rid":"diag:1765699800000","off":0,"total":216,"text":"Amaze Co-Pilot console · 2025-12-14 13:43:20 +0530\nEntries: 1 (0 errors, 1 warnings)\n\n== 2025-12-14 ==\n13:40:02  W  OBD   elm_not_found  OBD scanner not found over Bluetooth.\n                  name OBDII; try 3, 14s\n","next":null}}
+{"p":{"t":"ack","id":5,"upTo":1}}
+{"h":{"t":"ok","id":5}}
+{"p":{"t":"diag","id":6,"rid":"live"}}
+{"h":{"t":"diag","id":6,"rid":"live:1765700000000","off":0,"total":64,"text":"Amaze Co-Pilot console · live\nEntries: 0 (0 errors, 0 warnings)\n","next":null}}
+{"p":{"t":"diag","id":7,"rid":"diag:1"}}
+{"h":{"t":"err","id":7,"code":"not_found"}}
+{"p":{"t":"diag","id":8,"rid":"diag:1765699800000","off":99999}}
+{"h":{"t":"diag","id":8,"rid":"diag:1765699800000","off":216,"total":216,"text":"","next":null}}

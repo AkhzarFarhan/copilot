@@ -1,12 +1,19 @@
 package com.copilot.amaze.ui.screens
 
 import android.annotation.SuppressLint
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.graphics.Typeface
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
 import android.os.SystemClock
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.copilot.amaze.core.Commands
+import com.copilot.amaze.core.ConsoleEntry
 import com.copilot.amaze.core.Fmt
 import com.copilot.amaze.core.Snapshot
 import com.copilot.amaze.ui.Icon
@@ -15,6 +22,9 @@ import com.copilot.amaze.ui.Ui
 import com.copilot.amaze.ui.widgets.ActionButton
 import com.copilot.amaze.ui.widgets.Kit
 import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /** Diagnostics (plan 9.9, spec 5.8): ESP32 and app counters in monospace. */
 @SuppressLint("ViewConstructor")
@@ -26,6 +36,10 @@ class DiagScreen(host: Host) : Screen(host) {
     private val disc = Kit.col(ctx)
     private val link = Kit.body(ctx, "")
     private var demoBtn: ActionButton? = null
+    private val consoleSummary = Kit.caption(ctx, "")
+    private val consoleText = Kit.text(ctx, "", 14f, Theme.p.ink, Typeface.MONOSPACE).apply { setTextIsSelectable(true) }
+    private var consoleShown = -1L
+    private val clock = SimpleDateFormat("HH:mm:ss", Locale.US)
 
     init {
         val top = cardWithTitle("Connection")
@@ -44,6 +58,35 @@ class DiagScreen(host: Host) : Screen(host) {
         top.addView(buttonRow(status, usb, demo), Kit.lp(topDp = 16))
         addCard(top)
 
+        val con = cardWithTitle("Console")
+        con.addView(Kit.caption(ctx, "Problems between the head unit, the ESP32 and the OBDII scanner, with what to try. " +
+            "Copy or share the log, or send it to the paired Ubiverse phone."), Kit.lp(topDp = 8))
+        con.addView(consoleSummary, Kit.lp(topDp = 12))
+        con.addView(consoleText, Kit.lp(topDp = 8))
+        val copy = button("Copy") { b ->
+            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("Co-Pilot console", host.engine.consoleReport()))
+            host.toast("Console copied")
+            b.done()
+        }
+        val share = button("Share") { b ->
+            host.shareText("Co-Pilot console", host.engine.consoleReport())
+            b.done()
+        }
+        val phone = button("Send to phone") { b ->
+            if (host.engine.carLink.sendDiag()) host.toast("Sent: the phone gets it at its next sync")
+            else host.toast("Pair a Ubiverse phone first (Settings › Ubiverse phone)")
+            b.done()
+        }
+        val ask = button("Ask ESP32") { b ->
+            val since = host.engine.console.version
+            host.command(b, Commands.LOGS) { host.engine.console.version != since }
+        }
+        val clear = button("Clear") { b -> host.engine.clearConsole(); b.done() }
+        con.addView(buttonRow(copy, share, phone), Kit.lp(topDp = 16))
+        con.addView(buttonRow(ask, clear), Kit.lp(topDp = 12))
+        addCard(con)
+
         val espCard = cardWithTitle("ESP32")
         espCard.addView(esp, Kit.lp(topDp = 8))
         val appCard = cardWithTitle("App")
@@ -59,6 +102,8 @@ class DiagScreen(host: Host) : Screen(host) {
         Kit.setIfChanged(link, "${s.linkText} · ESP32 ${if (s.espConnected) "sending" else "silent"} · OBDII ${s.elm ?: if (s.obdConnected) "connected" else "--"}")
         demoBtn?.label = if (s.demo) "Stop demo" else "Play demo drive"
         demoBtn?.invalidate()
+
+        bindConsole()
 
         val d = s.diag
         val b = s.boot
@@ -112,6 +157,36 @@ class DiagScreen(host: Host) : Screen(host) {
         table(disc, discRows)
     }
 
+    /** The newest [SHOWN] console entries, newest first, coloured by level; rebuilt only when the console changes. */
+    private fun bindConsole() {
+        val console = host.engine.console
+        val v = console.version
+        if (v == consoleShown) return
+        consoleShown = v
+        val all = console.entries()
+        val e = all.count { it.lvl == 'E' }
+        val w = all.count { it.lvl == 'W' }
+        Kit.setIfChanged(consoleSummary, if (all.isEmpty()) "No entries yet" else
+            "${all.size} entries · $e errors · $w warnings${if (all.size > SHOWN) " · newest $SHOWN shown, Copy and Share include all" else ""}")
+        val p = Theme.p
+        val sb = SpannableStringBuilder()
+        for (x in all.sortedWith(compareBy<ConsoleEntry>({ it.wallMs }, { it.seq })).takeLast(SHOWN).asReversed()) {
+            if (sb.isNotEmpty()) sb.append('\n')
+            val start = sb.length
+            sb.append(clock.format(Date(x.wallMs))).append("  ").append(x.lvl).append("  ").append(x.src.padEnd(5)).append(' ').append(x.msg)
+            if (x.count > 1) sb.append("  ×").append(x.count.toString())
+            val color = when (x.lvl) { 'E' -> p.critText; 'W' -> p.warnText; else -> p.ink2 }
+            sb.setSpan(ForegroundColorSpan(color), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            val more = listOfNotNull(x.detail?.lineSequence()?.firstOrNull(), x.hint?.let { "→ $it" })
+            for (m in more) {
+                val s0 = sb.length
+                sb.append('\n').append("          ").append(m)
+                sb.setSpan(ForegroundColorSpan(p.ink3), s0, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+        }
+        consoleText.text = sb
+    }
+
     private fun table(box: LinearLayout, rows: List<Triple<String, String, Boolean>>) {
         val p = Theme.p
         while (box.childCount > rows.size) box.removeViewAt(box.childCount - 1)
@@ -128,4 +203,8 @@ class DiagScreen(host: Host) : Screen(host) {
     }
 
     private fun mono(s: String): TextView = Kit.text(ctx, s, 15f, Theme.p.ink, Typeface.MONOSPACE, 2)
+
+    private companion object {
+        const val SHOWN = 40
+    }
 }

@@ -18,6 +18,12 @@ object CarLink {
     const val MAX_PULL = 200
     const val SILENT_DROP_MS = 45_000
     const val JOURNAL_CAP = 2000
+    /** What this head unit offers beyond version 1's base (`welcome.caps`). */
+    val CAPS = listOf("diag")
+    /** Characters of report text per `diag` reply: worst case ~36 KB of UTF-8, under the 64 KB line limit. */
+    const val DIAG_CHUNK = 12_000
+    /** Reports kept on the head unit for the phone to fetch. */
+    const val DIAG_KEEP = 10
 
     /** One record before it gets a sequence number. */
     data class Entry(val kind: String, val rid: String, val wall: Long, val data: JSONObject)
@@ -61,6 +67,15 @@ object CarLink {
     fun dtc(code: String, text: String, state: String, firstSeenWall: Long, wall: Long): Entry = Entry(
         "dtc", "dtc:$code:$firstSeenWall", wall, JSONObject()
             .put("code", code).put("text", text).put("state", state).put("firstSeen", firstSeenWall)
+    )
+
+    /**
+     * The driver sent the console to the phone. The text itself is fetched with the
+     * `diag` request (rid = this record's rid), so the journal stays small.
+     */
+    fun diag(wall: Long, title: String, lines: Int, errors: Int, warnings: Int, chars: Int): Entry = Entry(
+        "diag", "diag:$wall", wall, JSONObject()
+            .put("title", title).put("lines", lines).put("errors", errors).put("warnings", warnings).put("chars", chars)
     )
 
     fun alert(wall: Long, id: String, prio: Int, msg: String?): Entry = Entry(

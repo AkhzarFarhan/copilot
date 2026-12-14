@@ -1,6 +1,6 @@
 {"setup":{"hu":"hu-test-0001","name":"Amaze Co-Pilot","ver":"1.0-test","wall":1765700000000,"phones":[],"journal":[],"backfill":[],"pairing":{"code":"123456","allow":true,"newToken":"tok-new-phone"}}}
 {"p":{"t":"hello","id":1,"v":1,"app":"ubiverse","ver":"3.0","phone":"Pixel 8"}}
-{"h":{"t":"welcome","id":1,"v":1,"hu":"hu-test-0001","name":"Amaze Co-Pilot","ver":"1.0-test","wall":1765700000000,"seqHead":0,"paired":false}}
+{"h":{"t":"welcome","id":1,"v":1,"hu":"hu-test-0001","name":"Amaze Co-Pilot","ver":"1.0-test","wall":1765700000000,"seqHead":0,"paired":false,"caps":["diag"]}}
 {"p":{"t":"pair","id":2,"code":"000001","phoneName":"Pixel 8"}}
 {"h":{"t":"err","id":2,"code":"bad_code"}}
 {"p":{"t":"pair","id":3,"code":"000002","phoneName":"Pixel 8"}}

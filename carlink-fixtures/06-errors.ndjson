@@ -6,7 +6,7 @@
 {"p":{"t":"pair","id":2,"code":"123456","phoneName":"X"}}
 {"h":{"t":"err","id":2,"code":"hello_first"}}
 {"p":{"t":"hello","id":3,"v":1,"app":"ubiverse","ver":"3.0","phone":"Pixel 8","token":"tok-wrong"}}
-{"h":{"t":"welcome","id":3,"v":1,"hu":"hu-test-0001","name":"Amaze Co-Pilot","ver":"1.0-test","wall":1765700000000,"seqHead":0,"paired":false}}
+{"h":{"t":"welcome","id":3,"v":1,"hu":"hu-test-0001","name":"Amaze Co-Pilot","ver":"1.0-test","wall":1765700000000,"seqHead":0,"paired":false,"caps":["diag"]}}
 {"p":{"t":"status","id":4}}
 {"h":{"t":"err","id":4,"code":"unauthorized"}}
 {"p":{"t":"pair","id":5,"code":"123456","phoneName":"X"}}

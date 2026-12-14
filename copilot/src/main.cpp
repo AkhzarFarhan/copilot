@@ -285,6 +285,148 @@ void emitCachedAgain(char* cache)
   else emitLine(buf);            // would not fit: emit without the flag, never truncate JSON
 }
 
+// =============================================================================
+// Diagnostic log: connection problems in plain words, for the head-unit console
+// (and a PC serial monitor). Each entry is one {"k":"D","type":"LOG"} line.
+// The last LOG_KEEP entries live in RTC memory: they survive a crash, watchdog
+// or brownout restart (not a power-on) and are replayed on {"cmd":"logs"} and
+// {"cmd":"status"}, so a problem that happened while the USB link to the head
+// unit was down still reaches the app once it is back.
+// =============================================================================
+enum LogLvl : uint8_t { LOG_I = 0, LOG_W = 1, LOG_E = 2 };
+struct LogEntry
+{
+  uint32_t t;          // millis() when it happened
+  uint32_t n;          // number since the ring was created (survives soft restarts)
+  uint16_t boot;       // ctr.boots of the boot it happened in
+  uint8_t lvl;
+  uint8_t pad;
+  char code[20];
+  char detail[48];
+};
+static const int LOG_KEEP = 24;
+struct LogRing
+{
+  uint32_t magic;
+  uint32_t total;      // entries ever written; next index = total % LOG_KEEP
+  LogEntry e[LOG_KEEP];
+};
+RTC_NOINIT_ATTR LogRing logRing;
+static const uint32_t LOG_MAGIC = 0x10C0B0A7;
+portMUX_TYPE logMux = portMUX_INITIALIZER_UNLOCKED;
+char lastLogCode[20] = "";   // for the OLED diagnostics page
+
+struct LogText
+{
+  const char* code; const char* msg; const char* hint;
+};
+// Message and what to check, by code. The app shows them as sent, so the
+// wording lives here and a firmware update can improve it.
+static const LogText LOG_TEXTS[] = {
+  {"boot_brownout", "ESP32 restarted: its supply voltage dipped (brownout).",
+   "The head unit's USB port may sag while cranking. Power the ESP32 from a steady 5 V supply (buck converter or powered hub)."},
+  {"boot_panic", "ESP32 restarted after a firmware crash.",
+   "The trip carried over. Send this log with the firmware version so the crash can be found."},
+  {"boot_wdt", "ESP32 restarted by its watchdog: a task froze.",
+   "The trip carried over. If it repeats, send this log."},
+  {"boot_sw", "ESP32 restarted on request.", ""},
+  {"app_never", "No heartbeat from the head-unit app since the ESP32 started.",
+   "Check the USB cable from the ESP32 to the head unit, that the Co-Pilot app is running and that USB access was allowed. P1 alarms use the ESP32 buzzer meanwhile."},
+  {"app_lost", "The head-unit app stopped answering over USB.",
+   "USB cable loose or unplugged, the app was closed or killed by Android, or the head unit cut USB power. P1 alarms use the ESP32 buzzer meanwhile."},
+  {"app_back", "The head-unit app is back over USB.", ""},
+  {"elm_not_found", "OBD scanner not found over Bluetooth.",
+   "Is it plugged into the OBD port under the dashboard with the ignition ON, and is its light on? A phone paired to it can hold it: turn that phone's Bluetooth off. If its name is not OBDII, set its address with elm_mac."},
+  {"elm_connect_failed", "Could not connect to the OBD scanner at the saved address.",
+   "Is it plugged in with the ignition ON? Is the address right? Clear it with elm_mac \"\" to search by name instead."},
+  {"elm_no_at", "Bluetooth connected, but the scanner does not answer commands.",
+   "Unplug the scanner for 10 s and plug it back in. If the saved address belongs to another device, clear it with elm_mac \"\"."},
+  {"ecu_no_reply", "The scanner answers, but the car's ECU does not.",
+   "Turn the ignition ON or start the engine. UNABLE TO CONNECT or NO DATA usually means ignition off; CAN ERROR or BUS INIT means a wiring or protocol problem at the OBD port."},
+  {"elm_low_volt", "The OBD port voltage is low.",
+   "Below 11.8 V with the engine off means a weak battery or a scanner left draining it; with the engine running, check the charging."},
+  {"elm_lost_bt", "The Bluetooth link to the OBD scanner dropped.",
+   "The scanner was unplugged or lost power (ignition off), or the OBD socket is loose. It reconnects by itself."},
+  {"elm_lost_silent", "The OBD scanner stopped answering requests.",
+   "The ECU went to sleep (ignition off) or the scanner hung. It reconnects by itself; unplug it for 10 s if it doesn't."},
+  {"elm_ok", "OBD scanner connected.", ""},
+};
+
+const LogText* logText(const char* code)
+{
+  for (auto& x : LOG_TEXTS) if (!strcmp(x.code, code)) return &x;
+  return nullptr;
+}
+
+void emitLogEntry(const LogEntry& e, bool again)
+{
+  JsonDocument d;
+  d["k"] = "D"; d["type"] = "LOG";
+  if (again) d["again"] = true;
+  d["t"] = e.t; d["boot"] = e.boot; d["n"] = e.n;
+  d["lvl"] = e.lvl == LOG_E ? "E" : e.lvl == LOG_W ? "W" : "I";
+  d["code"] = e.code;
+  const LogText* x = logText(e.code);
+  if (x)
+  {
+    d["msg"] = x->msg;
+    if (x->hint[0]) d["hint"] = x->hint;
+  }
+  if (e.detail[0]) d["detail"] = e.detail;
+  emitJson(d);
+}
+
+// Safe from either core. detail is short context ("try 10, 2 min", raw reply).
+void diagLog(LogLvl lvl, const char* code, const char* detail = "")
+{
+  LogEntry e;
+  memset(&e, 0, sizeof(e));
+  e.t = millis(); e.boot = (uint16_t)ctr.boots; e.lvl = lvl;
+  strncpy(e.code, code, sizeof(e.code) - 1);
+  strncpy(e.detail, detail ? detail : "", sizeof(e.detail) - 1);
+  portENTER_CRITICAL(&logMux);
+  e.n = ++logRing.total;
+  logRing.e[(e.n - 1) % LOG_KEEP] = e;
+  if (lvl != LOG_I) memcpy(lastLogCode, e.code, sizeof(lastLogCode));
+  else if (!strcmp(code, "elm_ok") && strcmp(lastLogCode, "elm_low_volt") &&
+           (!strncmp(lastLogCode, "elm_", 4) || !strncmp(lastLogCode, "ecu_", 4))) lastLogCode[0] = 0;
+  else if (!strcmp(code, "app_back") && !strncmp(lastLogCode, "app_", 4)) lastLogCode[0] = 0;
+  portEXIT_CRITICAL(&logMux);
+  emitLogEntry(e, false);
+}
+
+// Called once in setup(): keep the ring across soft restarts, start fresh on power-on.
+void diagLogInit(esp_reset_reason_t why)
+{
+  bool kept = why != ESP_RST_POWERON && why != ESP_RST_EXT && why != ESP_RST_UNKNOWN;
+  if (!kept || logRing.magic != LOG_MAGIC || logRing.total > 100000000UL)
+  {
+    memset(&logRing, 0, sizeof(logRing));
+    logRing.magic = LOG_MAGIC;
+  }
+  switch (why)
+  {
+    case ESP_RST_BROWNOUT: diagLog(LOG_E, "boot_brownout"); break;
+    case ESP_RST_PANIC: diagLog(LOG_E, "boot_panic"); break;
+    case ESP_RST_INT_WDT: case ESP_RST_TASK_WDT: case ESP_RST_WDT: diagLog(LOG_E, "boot_wdt"); break;
+    case ESP_RST_SW: diagLog(LOG_I, "boot_sw"); break;
+    default: break;
+  }
+}
+
+// Replays the kept entries, oldest first, flagged "again" (not new occurrences).
+void diagLogReplay()
+{
+  LogEntry copy[LOG_KEEP];
+  uint32_t total;
+  portENTER_CRITICAL(&logMux);
+  total = logRing.total;
+  memcpy(copy, logRing.e, sizeof(copy));
+  portEXIT_CRITICAL(&logMux);
+  uint32_t first = total > LOG_KEEP ? total - LOG_KEEP + 1 : 1;
+  for (uint32_t n = first; n <= total; n++) emitLogEntry(copy[(n - 1) % LOG_KEEP], true);
+}
+
 // Event cooldowns (ESP-side; the app has its own debounce too)
 struct Cool
 {
@@ -836,20 +978,54 @@ void emitStatus(const char* s)
   emitJson(d);
 }
 
+// Consecutive failed connects or inits, and when the streak started: a dead
+// scanner is logged at tries 1, 3 and 10, then every 20th, not every 2-15 s.
+uint32_t elmFailStreak = 0, elmFailSince = 0;
+
+void elmFailed(const char* code, const char* extra = "")
+{
+  uint32_t n = ++elmFailStreak;
+  if (n == 1) elmFailSince = millis();
+  if (n != 1 && n != 3 && n != 10 && n % 20 != 0) return;
+  char detail[48];
+  uint32_t s = (millis() - elmFailSince) / 1000;
+  if (extra[0]) snprintf(detail, sizeof(detail), "%s; try %lu, %lus", extra, (unsigned long)n, (unsigned long)s);
+  else snprintf(detail, sizeof(detail), "try %lu, %lus", (unsigned long)n, (unsigned long)s);
+  diagLog(n >= 10 ? LOG_E : LOG_W, code, detail);
+}
+
 bool elmConnect()
 {
   uint8_t mac[6];
   bool ok;
+  bool byMac = cfg.elmMac[0] && parseMac(cfg.elmMac, mac);
   emitStatus("connecting");
-  if (cfg.elmMac[0] && parseMac(cfg.elmMac, mac)) ok = SerialBT.connect(mac);
+  if (byMac) ok = SerialBT.connect(mac);
   else ok = SerialBT.connect(String(cfg.elmName));
   if (!ok)
   {
-    emitStatus("connect_failed"); return false;
+    emitStatus("connect_failed");
+    if (byMac) elmFailed("elm_connect_failed", cfg.elmMac);
+    else
+    {
+      char name[24]; snprintf(name, sizeof(name), "name %s", cfg.elmName);
+      elmFailed("elm_not_found", name);
+    }
+    return false;
   }
 
   emitStatus("connected");
   return true;
+}
+
+// The ECU didn't answer 0100: log the scanner's own words and the port voltage.
+void ecuNoReply(const String& reply)
+{
+  String v;
+  elmCmd("ATRV", v, 800);
+  char extra[40];
+  snprintf(extra, sizeof(extra), "%.18s %.8s", reply.length() ? reply.c_str() : "no reply", v.c_str());
+  elmFailed("ecu_no_reply", extra);
 }
 
 uint32_t parseBitmap(const String& r, const char* hdr)
@@ -876,7 +1052,11 @@ bool elmInit()
   String r;
   elmCmd("ATZ", r, 2500);
   const char* init[] = {"ATE0", "ATL0", "ATS0", "ATH0", "ATCAF1", "ATAT2"};
-  for (auto c : init) if (!elmCmd(c, r, 800)) return false;
+  for (auto c : init) if (!elmCmd(c, r, 800))
+  {
+    elmFailed("elm_no_at", c);
+    return false;
+  }
   elmCmd(cfg.protoKnown ? "ATSP6" : "ATSP0", r, 800);
 
   // Reconnect after a dropout: the ECU and adapter haven't changed, so reuse the
@@ -885,6 +1065,7 @@ bool elmInit()
   {
     if (elmCmd("0100", r, 6000) && elmReplyOk(r) && parseBitmap(r, "4100")) return true;
     emitStatus("ecu_no_reply");
+    ecuNoReply(r);
     return false;
   }
 
@@ -894,7 +1075,9 @@ bool elmInit()
   if (elmCmd("0100", r, 6000) && elmReplyOk(r)) pidMask[0] = parseBitmap(r, "4100");
   if (!pidMask[0])
   {
-    emitStatus("ecu_no_reply"); return false;
+    emitStatus("ecu_no_reply");
+    ecuNoReply(r);
+    return false;
   }
 
   elmCmd("ATDP", r, 800);     d["proto"] = r;
@@ -905,6 +1088,14 @@ bool elmInit()
   }
 
   elmCmd("ATRV", r, 800);     d["volt"] = r;
+  {
+    float volts = r.toFloat();      // "12.4V" -> 12.4
+    if (volts > 3 && volts < 11.5)
+    {
+      char detail[16]; snprintf(detail, sizeof(detail), "%.1f V", volts);
+      diagLog(LOG_W, "elm_low_volt", detail);
+    }
+  }
   if (pidSupported(0x20) && elmCmd("0120", r, 1500)) pidMask[1] = parseBitmap(r, "4120");
   if (pidSupported(0x40) && elmCmd("0140", r, 1500)) pidMask[2] = parseBitmap(r, "4140");
   char hex[12];
@@ -964,6 +1155,13 @@ void obdTask(void*)
 
     static bool firstSession = true;
     if (!firstSession) elmReconnects++;
+    {
+      char detail[48] = "";
+      if (elmFailStreak) snprintf(detail, sizeof(detail), "after %lu failed tries, %lus",
+                                  (unsigned long)elmFailStreak, (unsigned long)((millis() - elmFailSince) / 1000));
+      diagLog(LOG_I, "elm_ok", detail);
+      elmFailStreak = 0;
+    }
     portENTER_CRITICAL(&obdMux); obd.connected = true; portEXIT_CRITICAL(&obdMux);
     runEngineDoctor(true, firstSession);
     firstSession = false;
@@ -1056,6 +1254,11 @@ void obdTask(void*)
 
     portENTER_CRITICAL(&obdMux); obd.connected = false; portEXIT_CRITICAL(&obdMux);
     emitStatus("lost");
+    {
+      char detail[32];
+      snprintf(detail, sizeof(detail), "%lu failed requests", (unsigned long)fails);
+      diagLog(LOG_W, fails >= 8 ? "elm_lost_silent" : "elm_lost_bt", fails >= 8 ? detail : "");
+    }
     SerialBT.disconnect();
     vTaskDelay(pdMS_TO_TICKS(1000));
   }
@@ -2599,8 +2802,9 @@ void drawOled(const ObdState& o)
     display.printf("I2C err:%lu ovf:%lu rec:%lu\n", (unsigned long)i2cErrors, (unsigned long)imuOverflows, (unsigned long)i2cRecoveries);
     display.printf("rst:%s drop:%lu\n", resetName(bootReset), (unsigned long)droppedLines);
     display.printf("INA:%d DS:%d CAN:%d\n", inaOk, dsCount, canOk);
-    display.printf("phi %.2f deg\n", cfg.phiMountRad * 180 / PI);
-    display.printf("fan pk %.1fC\n", cfg.fanPeakC);
+    display.printf("phi %.1f fan %.0fC\n", cfg.phiMountRad * 180 / PI, cfg.fanPeakC);
+    if (lastLogCode[0]) display.printf("! %.19s\n", lastLogCode);
+    else display.println("no problems");
   }
 
   display.display();
@@ -2668,7 +2872,9 @@ void handleCommand(const char* line)
     emitCachedAgain(lastDiscovery);
     emitCachedAgain(lastDtc);
     dsList();
+    diagLogReplay();
   }
+  else if (!strcmp(cmd, "logs")) diagLogReplay();
   else if (!strcmp(cmd, "read_dtc")) reqReadDtc = true;
   else if (!strcmp(cmd, "clear_dtc") && (d["confirm"] | false)) reqClearDtc = true;
   else if (!strcmp(cmd, "cal_mount_start"))
@@ -2796,6 +3002,36 @@ void readCommands()
   }
 }
 
+// Logs when the head-unit app's heartbeats stop and start again. The ESP32
+// can't see the USB cable itself (the USB-UART chip hides it), so heartbeats
+// are the only sign the app is reading.
+void watchApp(uint32_t now)
+{
+  static bool wasAlive = false, everAlive = false, toldNever = false;
+  static uint32_t lostAt = 0;
+  bool alive = appAlive();
+  if (alive && !wasAlive)
+  {
+    if (everAlive)
+    {
+      char detail[32]; snprintf(detail, sizeof(detail), "after %lus", (unsigned long)((now - lostAt) / 1000));
+      diagLog(LOG_I, "app_back", detail);
+    }
+    everAlive = true;
+  }
+  else if (!alive && wasAlive)
+  {
+    lostAt = now;
+    diagLog(LOG_W, "app_lost");
+  }
+  else if (!alive && !everAlive && !toldNever && now > 60000)
+  {
+    toldNever = true;
+    diagLog(LOG_W, "app_never", "60s since start");
+  }
+  wasAlive = alive;
+}
+
 // =============================================================================
 // setup / loop (core 1)
 // =============================================================================
@@ -2844,10 +3080,11 @@ void setup()
 
   JsonDocument d;
   d["k"] = "D"; d["type"] = "BOOT"; d["t"] = millis();
-  d["fw"] = "copilot-1.0"; d["boots"] = ctr.boots;
+  d["fw"] = "copilot-1.1"; d["boots"] = ctr.boots;
   d["rst"] = (int)bootReset; d["rst_name"] = resetName(bootReset);
   d["trip_restored"] = tripRestored;
   emitJsonCached(d, lastBoot);
+  diagLogInit(bootReset);          // after BOOT: logs the restart reason if it was abnormal
   emitConfigLifetime();
   if (dsCount) dsList();
   buzzStart(&BUZZ_BOOT);                     // 60 ms chirp at boot = buzzer wired correctly
@@ -2905,6 +3142,7 @@ void loop()
       fanCheck(o); slowLogic(o);
     }
     rtcStore();   // after slowLogic: snapshot includes this second's counters
+    watchApp(now);
   }
 
   if (now - last5 >= 200)

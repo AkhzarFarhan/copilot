@@ -16,6 +16,8 @@ object Commands {
     const val DS_LIST = """{"cmd":"ds_list"}"""
     const val RESET_TRIP = """{"cmd":"reset_trip"}"""
     const val REBOOT = """{"cmd":"reboot"}"""
+    /** Replays the ESP32's kept LOG entries (firmware 1.1+). */
+    const val LOGS = """{"cmd":"logs"}"""
 
     fun set(key: String, value: Double): String = """{"cmd":"set","key":"${esc(key)}","val":${plain(value)}}"""
 

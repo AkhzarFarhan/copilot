@@ -24,7 +24,10 @@ object CarLinkViews {
     }
 
     /** The `status` reply: always from the real car, never the demo. */
-    fun status(s: Snapshot, service: Map<String, Pair<Long, Double?>>, wall: Long): JSONObject {
+    fun status(
+        s: Snapshot, service: Map<String, Pair<Long, Double?>>, wall: Long,
+        problems: List<com.copilot.amaze.core.ConsoleEntry> = emptyList()
+    ): JSONObject {
         val l = s.lifetime
         val total = l?.num("total_km")
         val severe = ServiceSchedule.severe(l?.num("eng_h"), l?.num("idle_h"), l?.num("cold_starts"), l?.num("short_trips"))
@@ -43,6 +46,13 @@ object CarLinkViews {
         return JSONObject()
             .put("wall", wall)
             .put("esp", s.espConnected).put("obd", s.obdConnected)
+            .put("usb", s.link.name.lowercase())
+            .put("problems", JSONArray().apply {
+                problems.forEach { p ->
+                    put(JSONObject().put("lvl", p.lvl.toString()).put("src", p.src).put("code", p.code).put("msg", p.msg)
+                        .put("detail", p.detail ?: JSONObject.NULL).put("wall", p.lastWallMs).put("count", p.count))
+                }
+            })
             .put("battery", r(s.batteryV, 2))
             .put("lifetime", lifetime)
             .put("severe", severe)

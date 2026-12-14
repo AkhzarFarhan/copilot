@@ -11,6 +11,8 @@ interface ParserSink {
     fun onBoot(b: BootInfo) {}
     fun onBootInfo(b: BootInfo, again: Boolean) {}
     fun onConfig() {}
+    /** A `D` `LOG` line (PROTOCOL 2.5.1); [again] for replays. */
+    fun onEspLog(o: JSONObject, again: Boolean) {}
 }
 
 /**
@@ -101,6 +103,7 @@ class Parser(private val state: CarState, private val sink: ParserSink) {
             "LIFETIME" -> state.setLifetime(o)
             "DISCOVERY" -> state.setDiscovery(o)
             "DIAG" -> state.setDiag(o, now)
+            "LOG" -> sink.onEspLog(o, again)
             "OVERSIZE" -> state.noteOversize(Oversize(o.str("what") ?: "?", o.int("len") ?: 0))
             "DS18B20" -> {
                 val arr = o.optJSONArray("probes")

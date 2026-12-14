@@ -5,6 +5,7 @@ import com.copilot.amaze.engine.Store
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -27,10 +28,55 @@ class CarLinkFixturesTest {
     @Test fun sync() = run("04-sync.ndjson")
     @Test fun statusAndLive() = run("05-status-live.ndjson")
     @Test fun errors() = run("06-errors.ndjson")
+    @Test fun diagReports() = run("07-diag.ndjson")
+
+    /** Long reports come in [CarLink.DIAG_CHUNK] pieces that join back to the same text, surrogate pairs whole. */
+    @Test fun diagChunksJoinBack() {
+        val dir = tmp.newFolder()
+        val journal = SyncJournal(dir)
+        val phones = PhoneRegistry(dir) { "tok" }
+        phones.add("Pixel", 1L)
+        val text = "x".repeat(CarLink.DIAG_CHUNK - 1) + "\uD83D\uDE97" + "line\n".repeat(4_000)
+        val backend = object : CarLinkBackend {
+            override val huId = "hu"
+            override val huName = "HU"
+            override val version = "1"
+            override fun wall() = 1L
+            override fun status() = JSONObject()
+            override fun live(): JSONObject? = null
+            override fun confirmPairing(phoneName: String) = false
+            override fun onPaired(phone: PhoneRegistry.Phone) {}
+            override fun diag(rid: String): Pair<String, String>? = if (rid == "diag:5") rid to text else null
+        }
+        val out = ArrayDeque<JSONObject>()
+        val session = CarLinkSession(backend, journal, phones, PairingGate({ 0L }) { "000000" }) { out.addLast(it) }
+        session.onLine(JSONObject().put("t", "hello").put("id", 1).put("v", 1).put("app", "ubiverse").put("ver", "1")
+            .put("phone", "Pixel").put("token", "tok").toString())
+        assertEquals("welcome", out.removeFirst().getString("t"))
+        val got = StringBuilder()
+        var off: Any? = 0
+        var n = 0
+        while (off != JSONObject.NULL) {
+            session.onLine(JSONObject().put("t", "diag").put("id", 10 + n).put("rid", "diag:5").put("off", off).toString())
+            val r = out.removeFirst()
+            assertEquals("diag", r.getString("t"))
+            assertEquals(text.length, r.getInt("total"))
+            assertEquals(got.length, r.getInt("off"))
+            val piece = r.getString("text")
+            assertTrue(piece.length <= CarLink.DIAG_CHUNK)
+            assertFalse(piece.isNotEmpty() && piece.last().isHighSurrogate())
+            got.append(piece)
+            off = r.get("next")
+            n++
+        }
+        assertEquals(text, got.toString())
+        assertEquals(CarLink.DIAG_CHUNK - 1, got.indexOf("\uD83D"))
+        assertTrue(n >= 3)
+    }
 
     @Test fun everyConversationFixtureIsReplayed() {
         val covered = setOf("01-pairing.ndjson", "02-pairing-lockout.ndjson", "03-pairing-denied.ndjson",
-            "04-sync.ndjson", "05-status-live.ndjson", "06-errors.ndjson")
+            "04-sync.ndjson", "05-status-live.ndjson", "06-errors.ndjson", "07-diag.ndjson")
         val files = fixtures().listFiles { f -> f.name.matches(Regex("\\d\\d-.*\\.ndjson")) }!!.map { it.name }.toSet()
         assertEquals(files, covered)
     }
@@ -49,7 +95,8 @@ class CarLinkFixturesTest {
             "dtc_cleared" to cleared,
             "alert" to CarLink.alert(1765680000000, "OVERHEAT", 1, "Engine is overheating, pull over"),
             "lifetime" to CarLink.lifetime("20251214", 1765690000000, JSONObject(
-                """{"total_km":40750.123,"eng_h":1210.456,"idle_h":301.2,"cold_starts":2100,"short_trips":640}"""))
+                """{"total_km":40750.123,"eng_h":1210.456,"idle_h":301.2,"cold_starts":2100,"short_trips":640}""")),
+            "diag" to CarLink.diag(1765699800000, "Head-unit console", 12, 2, 3, 2048)
         )
         assertEquals(expected.keys, built.keys)
         for ((name, e) in built) assertEquals(name, canon(expected.getValue(name)), canon(json(e)))
@@ -94,6 +141,11 @@ class CarLinkFixturesTest {
             }
             override fun onPaired(phone: PhoneRegistry.Phone) {
                 journal.putMissing((0 until backfill.length()).map { entry(backfill.getJSONObject(it)) })
+            }
+            override fun diag(rid: String): Pair<String, String>? {
+                val d = setup.optJSONObject("diag") ?: return null
+                if (rid == "live") return if (d.has("live")) "live:${setup.getLong("wall")}" to d.getString("live") else null
+                return if (d.has(rid)) rid to d.getString(rid) else null
             }
         }
         val out = ArrayDeque<JSONObject>()

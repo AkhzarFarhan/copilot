@@ -159,8 +159,47 @@ The firmware already applies the cooldown listed; the app may add its own deboun
 | `OVERSIZE` | When a serialized line exceeds 767 chars and is dropped | `what` (the dropped line's `type`, else `k`), `len` (measured length that would have been sent) |
 | `DISCOVERY` | Each ELM327 connect | `elm_ver`, `proto`, `volt`, `pids` (3 hex bitmaps for PIDs 01–20, 21–40, 41–60), `m06` (raw `0600` reply), `m06_misfire` (bool), `maf` (bool), `ms_plain5`, `ms_suffix5` (ms for 5 requests), `suffix` (bool), `multi` (bool) |
 | `DS18B20` | Boot, `ds_list`, `ds_role` | `probes`: `[{idx, rom, c, role}]` (`role` = `vent` / `outside` / `cabin` when assigned) |
+| `LOG` | When a connection problem starts, repeats or clears; replayed by `logs` and `status` | See 2.5.1 |
 
 **`CONFIG` fields:** `mass`, `ve`, `fuel_cal`, `price`, `latency_ms`, `phi_deg` (mount offset), `axis` (`[fwd,left,up]` codes), `acc_lsb_g` (8192), `gyro_lsb_dps` (65.5), `bands` (5 × `[lo,hi]` rpm per km/h), `fan_peak` (learned °C, 0 = not learned), `hb`, `can`, `elm_mac`, `elm_name`, `speed_cal`, `wheel_r`, `redline`, `buzzer`, `app_alive`, `ill` (ILL-dim enabled), `ill_on` (headlight circuit live now), `thr` (object of detector thresholds, section 4), `ina`, `ds` (probe count), `mpu`, `oled`, `imu_out` (1 = stream `I` lines). Lifetime counters (`eng_h`, `idle_h`, `cold_starts`, `short_trips`, `total_km`, `clutch_kj_life`) are in the separate `LIFETIME` line, emitted right after `CONFIG`.
+
+#### 2.5.1 `LOG` — connection problems in plain words (firmware `copilot-1.1`+)
+
+```json
+{"k":"D","type":"LOG","t":64012,"boot":212,"n":37,"lvl":"W","code":"elm_not_found","msg":"OBD scanner not found over Bluetooth.","hint":"Is it plugged into the OBD port ...","detail":"name OBDII; try 3, 14s"}
+```
+
+| Field | Notes |
+| :--- | :--- |
+| `t` | `millis()` **of the boot it happened in** (`boot`), not necessarily this one |
+| `boot` | `boots` counter of that boot |
+| `n` | Entry number; `(boot, n)` is unique, so the app drops entries it already has |
+| `lvl` | `E` error, `W` warning, `I` info (recovered) |
+| `code` | Stable id, table below. `msg` and `hint` are the firmware's wording for it |
+| `detail` | Short context: try count and duration, the scanner's raw reply and port voltage, … |
+| `again` | `true` on replays (`logs`, `status`): already sent once, maybe while nobody was listening |
+
+The last 24 entries are kept in RTC memory: they survive a crash, watchdog, brownout or `reboot`
+restart, not a power-on. A repeating failure is logged at tries 1, 3 and 10, then every 20th
+(`W`, then `E` from try 10), not on every retry.
+
+| `code` | `lvl` | When |
+| :--- | :---: | :--- |
+| `boot_brownout` / `boot_panic` / `boot_wdt` | E | At boot after that kind of restart |
+| `boot_sw` | I | At boot after `reboot` |
+| `app_never` | W | No `heartbeat` in the first 60 s after boot |
+| `app_lost` | W | Heartbeats stopped (10 s). The ESP32 can't see the USB cable itself |
+| `app_back` | I | Heartbeats again (`detail`: how long they were missing) |
+| `elm_not_found` | W/E | Bluetooth connect by name failed |
+| `elm_connect_failed` | W/E | Bluetooth connect to the saved `elm_mac` failed |
+| `elm_no_at` | W/E | Bluetooth up, but an init AT command got no reply (`detail`: the command) |
+| `ecu_no_reply` | W/E | Scanner answers, `0100` doesn't (`detail`: raw reply and `ATRV`) |
+| `elm_low_volt` | W | `ATRV` below 11.5 V at discovery |
+| `elm_lost_bt` | W | Bluetooth link dropped while reading |
+| `elm_lost_silent` | W | 8 requests in a row unanswered while reading |
+| `elm_ok` | I | Scanner connected and ECU answering (`detail`: failed tries before, if any) |
+
+The OLED diagnostics page (page 2) shows the last `W`/`E` code, or `no problems`.
 
 ### 2.6 `S` — summaries
 
@@ -204,7 +243,8 @@ One JSON object per line. Unknown commands are ignored. `set`, `status`, `cal_mo
 | Command | Fields | Effect |
 | :--- | :--- | :--- |
 | `heartbeat` | — | Marks the app alive. Send every ~3 s. While fresh (< 10 s), P1 alarms are **not** buzzed locally; the app plays them. |
-| `status` | — | Replays the cached one-time lines in this order, each only if set: cached `BOOT`, `CONFIG`, `LIFETIME`, cached `DISCOVERY`, cached `DTC`, then `DS18B20`. Replayed `BOOT`/`DISCOVERY`/`DTC` lines carry `"again":true` (inserted right after the opening brace); they refresh state only and must not be treated as new occurrences. |
+| `status` | — | Replays the cached one-time lines in this order, each only if set: cached `BOOT`, `CONFIG`, `LIFETIME`, cached `DISCOVERY`, cached `DTC`, then `DS18B20`, then the kept `LOG` entries. Replayed `BOOT`/`DISCOVERY`/`DTC` lines carry `"again":true` (inserted right after the opening brace); they refresh state only and must not be treated as new occurrences. |
+| `logs` | — | Replays the kept `LOG` entries (up to 24, oldest first, `"again":true`) |
 | `read_dtc` | — | Re-reads codes, freeze frame and misfires (`S` lines) |
 | `clear_dtc` | `"confirm":true` | Saves the freeze frame, clears codes, then re-reads. Ignored without `confirm`. |
 | `cal_mount_start` / `cal_mount_stop` | — | Mount-angle calibration over an out-and-back drive (needs ≥ 0.5 km) |

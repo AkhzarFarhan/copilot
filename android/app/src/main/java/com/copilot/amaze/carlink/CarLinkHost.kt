@@ -39,7 +39,48 @@ class CarLinkHost(private val app: Context, private val engine: Engine) : CarLin
 
     override fun wall(): Long = System.currentTimeMillis()
 
-    override fun status() = CarLinkViews.status(engine.realSnapshot(), engine.serviceCopy(), wall())
+    override fun status() = CarLinkViews.status(engine.realSnapshot(), engine.serviceCopy(), wall(),
+        engine.console.problems(wall() - 30 * 60_000L))
+
+    // ---------------------------------------------------------------- console reports
+
+    private val diagDir = File(dir, "diag")
+    private val liveDiag = LinkedHashMap<String, String>()
+
+    override fun diag(rid: String): Pair<String, String>? {
+        if (rid == "live") {
+            val r = "live:${wall()}"
+            val text = engine.consoleReport()
+            synchronized(liveDiag) {
+                liveDiag[r] = text
+                while (liveDiag.size > 3) liveDiag.remove(liveDiag.keys.first())
+            }
+            return r to text
+        }
+        if (rid.startsWith("live:")) return synchronized(liveDiag) { liveDiag[rid] }?.let { rid to it }
+        val stamp = rid.removePrefix("diag:")
+        if (!rid.startsWith("diag:") || stamp.isEmpty() || !stamp.all { it.isDigit() }) return null
+        val f = File(diagDir, "$stamp.txt")
+        return try { if (f.exists()) rid to f.readText() else null } catch (_: Exception) { null }
+    }
+
+    /**
+     * "Send to phone": saves the console as a report and journals a small `diag` record;
+     * the phone fetches the text at its next sync. False when no phone is paired.
+     */
+    fun sendDiag(): Boolean {
+        if (phones.isEmpty()) return false
+        val entries = engine.console.entries()
+        val text = engine.consoleReport(entries)
+        val w = wall()
+        diagDir.mkdirs()
+        File(diagDir, "$w.txt").writeText(text)
+        diagDir.listFiles()?.sortedByDescending { it.name }?.drop(CarLink.DIAG_KEEP)?.forEach { it.delete() }
+        val errors = entries.count { it.lvl == 'E' }
+        val warnings = entries.count { it.lvl == 'W' }
+        record(CarLink.diag(w, "Head-unit console", entries.size, errors, warnings, text.length))
+        return true
+    }
 
     override fun live() = CarLinkViews.live(engine.snapshot())
 

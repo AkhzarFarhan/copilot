@@ -18,6 +18,11 @@ interface CarLinkBackend {
     fun confirmPairing(phoneName: String): Boolean
     /** A phone just paired: put everything saved so far in the journal. */
     fun onPaired(phone: PhoneRegistry.Phone)
+    /**
+     * A console report as (rid, text): `live` makes a fresh one (with its own `live:<wall>`
+     * rid, so its chunks stay consistent); `diag:<wall>` is one the driver sent. Null if unknown.
+     */
+    fun diag(rid: String): Pair<String, String>? = null
 }
 
 /**
@@ -51,6 +56,7 @@ class CarLinkSession(
             "ack" -> authed(id) { ack(id, it, m) }
             "status" -> authed(id) { reply("status", id, backend.status()) }
             "live" -> authed(id) { live(id, m) }
+            "diag" -> authed(id) { diag(id, m) }
             "file", "cmd" -> authed(id) { err(id, "unsupported") }
             else -> err(id, "unknown")
         }
@@ -85,7 +91,7 @@ class CarLinkSession(
         reply("welcome", id, JSONObject()
             .put("v", CarLink.VERSION).put("hu", backend.huId).put("name", backend.huName)
             .put("ver", backend.version).put("wall", backend.wall()).put("seqHead", journal.head())
-            .put("paired", phone != null))
+            .put("paired", phone != null).put("caps", JSONArray(CarLink.CAPS)))
     }
 
     private fun pair(id: Any?, m: JSONObject) {
@@ -128,6 +134,17 @@ class CarLinkSession(
         liveHz = if (on) m.optInt("hz", 1).coerceIn(1, 5) else 0
         lastSnapAt = Long.MIN_VALUE / 4
         reply("ok", id)
+    }
+
+    /** One chunk of a console report; the phone asks again from `next` until it is null. */
+    private fun diag(id: Any?, m: JSONObject) {
+        val (rid, text) = backend.diag(m.optString("rid").ifEmpty { "live" }) ?: return err(id, "not_found")
+        val off = m.optInt("off", 0).coerceIn(0, text.length)
+        var end = minOf(text.length, off + CarLink.DIAG_CHUNK)
+        if (end < text.length && end > off && text[end - 1].isHighSurrogate()) end--   // never split a surrogate pair
+        reply("diag", id, JSONObject()
+            .put("rid", rid).put("off", off).put("total", text.length).put("text", text.substring(off, end))
+            .put("next", if (end < text.length) end else JSONObject.NULL))
     }
 
     // ---------------------------------------------------------------- helpers
