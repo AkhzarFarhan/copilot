@@ -32,6 +32,7 @@ class CopilotService : Service() {
     private var link: UsbLink? = null
     private var gps: GpsSource? = null
     private var pill: PillOverlay? = null
+    private var web: com.copilot.amaze.web.PhoneServer? = null
     private val main = Handler(Looper.getMainLooper())
     private var lastText = ""
     private var fgsTypes = -1
@@ -46,6 +47,8 @@ class CopilotService : Service() {
                 notifyText(text)
             }
             promoteIfNeeded()
+            val w = web ?: com.copilot.amaze.web.PhoneServer(engine).also { web = it }
+            if (engine.prefs.getLong("phone_on") == 1L) w.start() else w.stop()
             main.postDelayed(this, 2_000)
         }
     }
@@ -108,6 +111,7 @@ class CopilotService : Service() {
         running = false
         main.removeCallbacksAndMessages(null)
         try { unregisterReceiver(screenReceiver) } catch (_: Exception) { }
+        web?.stop()
         pill?.stop()
         gps?.release()
         engine.detachLink()

@@ -48,6 +48,17 @@ When the ESP32 is plugged in, Android asks whether to open Co-Pilot for it: tick
 **Use by default** so it never asks again. The app then starts by itself at every
 key-on.
 
+## Welcome sound and phone access
+
+* **Welcome sound:** Settings → Welcome sound → Choose sound. Plays once when the
+  key is turned to ACC (head unit start or wake, or the ESP32 powering up).
+* **Phone access:** Settings → Phone access → Allow. A phone on the head unit's
+  hotspot opens the address shown there (for example `http://192.168.43.1:8080`)
+  and enters the 4-digit PIN: live data, this trip, recent drives, fill-ups,
+  health and alerts, plus downloads (mechanic report, CSVs, drive logs). It is
+  read-only. The head unit's hotspot switches off with the ignition, so open the
+  page before switching off; the open tab keeps showing the last data afterwards.
+
 ## How it is built
 
 | Layer | Where | Notes |

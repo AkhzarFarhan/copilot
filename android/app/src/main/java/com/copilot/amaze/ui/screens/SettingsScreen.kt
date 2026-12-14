@@ -36,6 +36,8 @@ class SettingsScreen(host: Host, private val onThemeChanged: () -> Unit) : Scree
     private var people: Segmented? = null
     private val logUsed = Kit.caption(ctx, "")
     private val welcomeName = Kit.body(ctx, "")
+    private val phoneInfo = Kit.body(ctx, "")
+    private var phoneAt = 0L
     private var welcomeToggle: LockRow? = null
 
     init {
@@ -151,6 +153,18 @@ class SettingsScreen(host: Host, private val onThemeChanged: () -> Unit) : Scree
         welcome.addView(buttonRow(choose, play, remove), Kit.lp(topDp = 12))
         addCard(welcome)
 
+        // ---- Phone access (web page on the hotspot)
+        val phone = cardWithTitle("Phone access")
+        phone.addView(Kit.caption(ctx, "Open the address below in the browser of a phone on the head unit's hotspot to see live data, trips, fill-ups and health, and to download reports and logs. Read-only. Works while the head unit is on."), Kit.lp(topDp = 4))
+        phone.addView(toggleRow("Allow phone access", "Needs the PIN below", false, host.engine.prefs.getLong("phone_on") == 1L) { on ->
+            host.engine.prefs.putLong("phone_on", if (on) 1 else 0)
+            com.copilot.amaze.service.CopilotService.start(ctx)
+        }, Kit.lp(topDp = 8))
+        phone.addView(phoneInfo, Kit.lp(topDp = 8))
+        val newPin = button("New PIN") { com.copilot.amaze.web.PhoneServer.newPin(host.engine); phoneAt = 0; it.done() }
+        phone.addView(newPin, Kit.lp(android.view.ViewGroup.LayoutParams.WRAP_CONTENT, topDp = 12))
+        addCard(phone)
+
         // ---- App
         val app = cardWithTitle("App")
         app.addView(Kit.body(ctx, "Version ${BuildConfig.VERSION_NAME}"), Kit.lp(topDp = 8))
@@ -250,6 +264,12 @@ class SettingsScreen(host: Host, private val onThemeChanged: () -> Unit) : Scree
             row.checked = v != 0.0
         }
         Kit.setIfChanged(welcomeName, host.engine.welcome.name?.let { "Sound: $it" } ?: "No sound chosen")
+        if (SystemClock.elapsedRealtime() - phoneAt > 5_000) {
+            phoneAt = SystemClock.elapsedRealtime()
+            val addrs = com.copilot.amaze.web.PhoneServer.addresses()
+            Kit.setIfChanged(phoneInfo, "PIN: " + com.copilot.amaze.web.PhoneServer.pin(host.engine) + "\n" +
+                (if (addrs.isEmpty()) "No network yet: turn on the head unit's hotspot." else "Address: " + addrs.joinToString("  or  ")))
+        }
         val mass = s.cfgNum("mass")
         people?.selected = if (mass == null) -1 else (((mass - 975) / 75).toInt() - 1).let { if (it in 0..4) it else -1 }
         if (SystemClock.elapsedRealtime() - usedAt > 5_000) {
