@@ -174,7 +174,8 @@ object LinkChain {
                 "Check the scanner's PIN; remove it from any phone it's paired with; unplug it for 10 s.")
             i.elm == "connect_failed" || elmErr == "elm_connect_failed" || elmErr == "elm_not_found" || elmErr == "elm_scan_empty" ->
                 Stage("Bluetooth link", State.FAIL, "connect failed" + (if (tries > 0) " ($tries tries)" else "") + (elmErr?.let { ", last: $it" } ?: ""),
-                    "A phone connected to the scanner holds it: turn that phone's Bluetooth off. Unplug the scanner for 10 s.")
+                    if (!hasChainDiag) "This firmware can't say whether the scanner was even seen. Flash copilot-1.2: its trace lists every Bluetooth device the ESP32 finds and why the connect fails."
+                    else "A phone connected to the scanner holds it: turn that phone's Bluetooth off. Unplug the scanner for 10 s.")
             i.elm == "connecting" || phase == "scan" || phase == "connect" -> Stage("Bluetooth link", State.WARN, "connecting now" + if (tries > 0) " (try ${tries + 1})" else "")
             else -> Stage("Bluetooth link", State.UNKNOWN, i.elm?.let { "ESP32 says: $it" } ?: "–")
         }

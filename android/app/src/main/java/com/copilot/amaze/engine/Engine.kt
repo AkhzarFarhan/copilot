@@ -764,6 +764,7 @@ class Engine(private val app: Context) {
         for (k in listOf("BOOT", "CONFIG", "LIFETIME", "DIAG", "DISCOVERY", "elm", "DTC", "DS18B20")) lastRaw[k]?.let { sb.append(k).append(": ").append(it).append('\n') }
         for ((k, v) in lastRaw) if (k !in setOf("BOOT", "CONFIG", "LIFETIME", "DIAG", "DISCOVERY", "elm", "DTC", "DS18B20")) sb.append(k).append(": ").append(v).append('\n')
 
+        if (traceLines <= 0) return sb.toString()
         val trace = Trace.app.last(traceLines)
         sb.append("\n== Trace (newest ${trace.size} of ${Trace.app.size()}; Save full log has everything) ==\n")
         sb.append(Trace.render(trace))

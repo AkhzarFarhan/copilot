@@ -44,7 +44,7 @@ class LinkDoctor(private val console: Console, private val wall: () -> Long) {
             "esp_boot_loop" to Text("ESP32", 'E', "The ESP32 keeps restarting.",
                 "Usually power (brownout while cranking, or a weak USB port) or a firmware crash. Power it from a steady 5 V supply and send this log."),
             "esp_old_fw" to Text("ESP32", 'I', "This ESP32 firmware doesn't report scanner problems.",
-                "Flash copilot-1.1 or newer to see OBD scanner and ECU messages here."),
+                "Flash copilot-1.2 or newer to see OBD scanner and ECU messages here."),
 
             "obd_none" to Text("OBD", 'W', "No engine data from the OBD scanner for 1 minute.",
                 "The ESP32 runs, but the scanner isn't delivering. Is the ignition ON and the scanner's light on? Its own messages are above (firmware 1.1+), or on the ESP32's OLED page 2."),
