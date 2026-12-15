@@ -234,37 +234,6 @@ jobs:
             --notes "Release APK (with bundled ESP32 firmware for USB flashing in Tools) and standalone ${{ steps.firmware.outputs.name }} built from main at ${GITHUB_SHA::7}." \
             --latest
 
-      - name: Publish Public OTA Release (AkhzarFarhan/copilot-releases)
-        if: github.ref == 'refs/heads/main'
-        env:
-          RELEASES_PAT: ${{ secrets.RELEASES_PAT }}
-        run: |
-          if [ -z "$RELEASES_PAT" ]; then
-            echo "::warning::RELEASES_PAT secret is not set; skipping mirror to AkhzarFarhan/copilot-releases."
-            exit 0
-          fi
-          export GH_TOKEN="$RELEASES_PAT"
-          repo="AkhzarFarhan/copilot-releases"
-          tag="v${{ steps.apk.outputs.version }}"
-          if gh release view "$tag" --repo "$repo" >/dev/null 2>&1; then
-            gh release upload "$tag" \
-              "${{ steps.apk.outputs.path }}" \
-              "${{ steps.apk.outputs.stable_path }}" \
-              "${{ steps.firmware.outputs.path }}" \
-              "${{ steps.apk.outputs.version_json }}" \
-              --repo "$repo" --clobber
-            exit 0
-          fi
-          gh release create "$tag" \
-            "${{ steps.apk.outputs.path }}" \
-            "${{ steps.apk.outputs.stable_path }}" \
-            "${{ steps.firmware.outputs.path }}" \
-            "${{ steps.apk.outputs.version_json }}" \
-            --repo "$repo" \
-            --title "Copilot ${{ steps.apk.outputs.version }}" \
-            --notes "OTA release APK (with bundled ESP32 firmware) built from copilot main at ${GITHUB_SHA::7}." \
-            --latest
-
   checks:
     if: github.event_name == 'workflow_dispatch' && inputs.run_checks
     runs-on: ubuntu-latest

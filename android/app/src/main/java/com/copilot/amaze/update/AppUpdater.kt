@@ -18,9 +18,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 /**
  * Pure-Kotlin OTA updater for Amaze Co-Pilot (zero third-party dependencies).
  *
- * Queries the public `AkhzarFarhan/copilot-releases` GitHub Releases API, reads
- * `version.json` when attached (for accurate `versionCode` + SHA-256 + bundled
- * ESP32 firmware metadata), downloads and verifies the APK into
+ * Queries the `AkhzarFarhan/copilot` GitHub Releases API, reads `version.json`
+ * when attached (for accurate `versionCode` + SHA-256 + bundled ESP32 firmware
+ * metadata), downloads and verifies the APK into
  * `cacheDir/updates/copilot-update.apk`, and launches Android's package installer.
  */
 class AppUpdater(
@@ -342,7 +342,7 @@ class AppUpdater(
     }
 
     companion object {
-        const val DEFAULT_REPO = "AkhzarFarhan/copilot-releases"
+        const val DEFAULT_REPO = "AkhzarFarhan/copilot"
         const val DEFAULT_API_URL = "https://api.github.com/repos/$DEFAULT_REPO/releases/latest"
         const val AUTO_CHECK_INTERVAL_MS = 6L * 60L * 60L * 1000L
         const val MAX_APK_BYTES = 50L * 1024L * 1024L
