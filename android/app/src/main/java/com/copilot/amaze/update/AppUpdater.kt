@@ -58,6 +58,16 @@ class AppUpdater(
         ) : State()
         data class ReadyToInstall(val release: ReleaseInfo, val apkFile: File) : State()
         data class Error(val message: String, val release: ReleaseInfo? = null) : State()
+
+        fun summary(): String = when (this) {
+            Idle -> "idle"
+            Checking -> "checking"
+            is UpToDate -> "up to date ($currentVersion)"
+            is Available -> "available (${release.versionName})"
+            is Downloading -> "downloading ${(fraction.coerceIn(0f, 1f) * 100).toInt()}%"
+            is ReadyToInstall -> "ready (${release.versionName})"
+            is Error -> "error ($message)"
+        }
     }
 
     private class HttpException(val code: Int, message: String) : IOException(message)

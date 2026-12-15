@@ -306,6 +306,29 @@ class AppUpdaterTest {
         assertTrue("Interactive check must surface Error", updater.state is AppUpdater.State.Error)
     }
 
+    @Test
+    fun stateSummaryReturnsReadableNonObfuscatedStrings() {
+        val rel = AppUpdater.ReleaseInfo(
+            versionCode = 17,
+            versionName = "2.0.17",
+            tag = "v1.0.17",
+            downloadUrl = "https://example.com/a.apk",
+            apkName = "copilot-1.0.17.apk",
+            apkSize = 1_100_000L,
+            sha256 = null,
+            releaseNotes = "",
+            fw = null,
+            fwBuild = null
+        )
+        assertEquals("idle", AppUpdater.State.Idle.summary())
+        assertEquals("checking", AppUpdater.State.Checking.summary())
+        assertEquals("up to date (2.0.16)", AppUpdater.State.UpToDate("2.0.16", 0L).summary())
+        assertEquals("available (2.0.17)", AppUpdater.State.Available(rel).summary())
+        assertEquals("downloading 42%", AppUpdater.State.Downloading(rel, 420L, 1000L, 0.42f).summary())
+        assertEquals("ready (2.0.17)", AppUpdater.State.ReadyToInstall(rel, tempDir).summary())
+        assertEquals("error (network down)", AppUpdater.State.Error("network down").summary())
+    }
+
     private fun startServer(routesBuilder: (String) -> Map<String, () -> Response>): String {
         val ss = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
         serverSocket = ss

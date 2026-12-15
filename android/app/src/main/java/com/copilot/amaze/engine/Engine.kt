@@ -941,7 +941,7 @@ class Engine(private val app: Context) {
         } catch (_: Exception) { }
         val sn = realSnapshot()
         out += "Sound ready ${player.ready}, speech ${sn.app.ttsReady}, demo ${demo != null}, recording ${logger.fileOpen} (mode ${prefs.logMode})"
-        out += "OTA: ${updater.state::class.simpleName}"
+        out += "OTA: ${updater.state.summary()}"
         out += "Car Link: ${try { carLink.describe() } catch (e: Exception) { "?" }}"
         out += "Time zone ${java.util.TimeZone.getDefault().id}, locale ${java.util.Locale.getDefault()}"
         return out

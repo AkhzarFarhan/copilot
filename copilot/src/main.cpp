@@ -347,8 +347,8 @@ static const LogText LOG_TEXTS[] = {
   {"app_back", "The head-unit app is back over USB.", ""},
   {"elm_not_found", "OBD scanner not found over Bluetooth.",
    "Is it plugged into the OBD port under the dashboard with the ignition ON, and is its light on? A phone paired to it can hold it: turn that phone's Bluetooth off. If its name is not OBDII, set its address with elm_mac."},
-  {"elm_connect_failed", "Could not connect to the OBD scanner at the saved address.",
-   "Is it plugged in with the ignition ON? Is the address right? Clear it with elm_mac \"\" to search by name instead."},
+  {"elm_connect_failed", "Could not connect to the OBD scanner over Bluetooth.",
+   "Make sure it is plugged in with the ignition ON and not held by a phone. If a wrong address was saved, clear it with elm_mac \"\"."},
   {"elm_no_at", "Bluetooth connected, but the scanner does not answer commands.",
    "Unplug the scanner for 10 s and plug it back in. If the saved address belongs to another device, clear it with elm_mac \"\"."},
   {"ecu_no_reply", "The scanner answers, but the car's ECU does not.",
@@ -510,7 +510,7 @@ void emitTrace(const TraceEntry& e, bool again)
 // From loop(): emits new entries, a few per pass, while the output ring has room.
 void traceDrain()
 {
-  for (int i = 0; i < 16; i++)
+  for (int i = 0; i < 3; i++)
   {
     if (outRb && xRingbufferGetCurFreeSize(outRb) < 3072) return;
     TraceEntry e;
@@ -553,7 +553,7 @@ void traceReplay()
 // From loop(): drains pending LOG and TRC replays a few entries per pass while outRb has room.
 void replayDrain()
 {
-  for (int i = 0; i < 8; i++)
+  for (int i = 0; i < 2; i++)
   {
     if (outRb && xRingbufferGetCurFreeSize(outRb) < 3072) return;
     LogEntry e;
@@ -584,7 +584,7 @@ void replayDrain()
   portEXIT_CRITICAL(&logMux);
   if (logPending) return;
 
-  for (int i = 0; i < 8; i++)
+  for (int i = 0; i < 2; i++)
   {
     if (outRb && xRingbufferGetCurFreeSize(outRb) < 3072) return;
     TraceEntry e;
@@ -861,8 +861,17 @@ void elmTraceCmd(const char* cmd, const String& out, bool prompt, uint32_t ms)
 bool elmCmd(const char* cmd, String& out, uint32_t timeoutMs = 600)
 {
   while (SerialBT.available()) SerialBT.read();
-  SerialBT.print(cmd);
-  SerialBT.print('\r');
+  char tx[48];
+  int n = snprintf(tx, sizeof(tx), "%s\r", cmd);
+  if (n > 0 && n < (int)sizeof(tx))
+  {
+    SerialBT.write((const uint8_t*)tx, (size_t)n);
+  }
+  else
+  {
+    SerialBT.print(cmd);
+    SerialBT.print('\r');
+  }
   out = "";
   out.reserve(128);   // one alloc per reply instead of one per char past the SSO
   uint32_t t0 = millis();
@@ -875,6 +884,7 @@ bool elmCmd(const char* cmd, String& out, uint32_t timeoutMs = 600)
       {
         out.replace("SEARCHING...", "");
         out.trim();
+        while (SerialBT.available()) SerialBT.read();
         elmTraceCmd(cmd, out, true, millis() - t0);
         return true;
       }
@@ -1466,14 +1476,49 @@ uint32_t elmReconnects = 0;      // successful connections after the first
 bool elmInit()
 {
   String r;
-  elmCmd("ATZ", r, 2500);
-  const char* init[] = {"ATE0", "ATL0", "ATS0", "ATH0", "ATCAF1", "ATAT2"};
-  for (auto c : init) if (!elmCmd(c, r, 800))
+  vTaskDelay(pdMS_TO_TICKS(350));
+  while (SerialBT.available()) SerialBT.read();
+
+  bool zOk = elmCmd("ATZ", r, 2500);
+  vTaskDelay(pdMS_TO_TICKS(350));
+  while (SerialBT.available()) SerialBT.read();
+  if (!zOk)
   {
-    elmFailed("elm_no_at", c);
+    vTaskDelay(pdMS_TO_TICKS(150));
+    zOk = elmCmd("ATWS", r, 1500);
+    vTaskDelay(pdMS_TO_TICKS(200));
+    while (SerialBT.available()) SerialBT.read();
+  }
+
+  bool e0Ok = elmCmd("ATE0", r, 1200);
+  if (!e0Ok)
+  {
+    vTaskDelay(pdMS_TO_TICKS(150));
+    e0Ok = elmCmd("ATE0", r, 1200);
+  }
+  if (!e0Ok && !zOk && !elmCmd("ATI", r, 1200))
+  {
+    elmFailed("elm_no_at", "ATE0");
     return false;
   }
-  elmCmd(cfg.protoKnown ? "ATSP6" : "ATSP0", r, 800);
+  vTaskDelay(pdMS_TO_TICKS(40));
+
+  const char* optInit[] = {"ATL0", "ATS0", "ATH0", "ATCAF1", "ATAT2"};
+  for (auto c : optInit)
+  {
+    if (!elmCmd(c, r, 1000))
+    {
+      trace("ELM", "optional %s ignored; continuing", c);
+      vTaskDelay(pdMS_TO_TICKS(80));
+      while (SerialBT.available()) SerialBT.read();
+    }
+    else
+    {
+      vTaskDelay(pdMS_TO_TICKS(40));
+    }
+  }
+  elmCmd(cfg.protoKnown ? "ATSP6" : "ATSP0", r, 1200);
+  vTaskDelay(pdMS_TO_TICKS(40));
 
   // Reconnect after a dropout: the ECU and adapter haven't changed, so reuse the
   // discovery and speed-test results from this boot. Only confirm the ECU answers.
@@ -3496,7 +3541,10 @@ void readCommands()
     {
       if (n)
       {
-        buf[n] = 0; handleCommand(buf); n = 0;
+        buf[n] = 0;
+        const char* json = strchr(buf, '{');
+        handleCommand(json ? json : buf);
+        n = 0;
       }
     }
   else if (n < 255) buf[n++] = c;
@@ -3611,16 +3659,24 @@ void setup()
 
 void loop()
 {
-  // 1. Drain output ring buffer to USB
+  // 1. Drain output ring buffer to USB (paced so 64-byte USB-UART FIFOs don't drop chunks)
+  bool burstMore = false;
   if (outRb)
   {
+    size_t sentBytes = 0;
     size_t itemLen = 0;
     void* item = xRingbufferReceive(outRb, &itemLen, 0);
     while (item)
     {
       Serial.write((const uint8_t*)item, itemLen);
       Serial.write("\r\n", 2);
+      sentBytes += itemLen + 2;
       vRingbufferReturnItem(outRb, item);   // item is borrowed ring storage: return it before the next receive
+      if (sentBytes >= 220)
+      {
+        burstMore = true;
+        break;
+      }
       item = xRingbufferReceive(outRb, &itemLen, 0);
     }
   }
@@ -3684,6 +3740,6 @@ void loop()
   }
 
   drawOled(o);
-  delay(1);
+  delay(burstMore ? 3 : 1);
 }
 
