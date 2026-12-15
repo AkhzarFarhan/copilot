@@ -44,6 +44,8 @@ class UsbLink(
         fun onBytes(buf: ByteArray, len: Int)
         /** A step's result for the console: a [LinkDoctor][com.copilot.amaze.core.LinkDoctor] code and short context. */
         fun onLog(code: String, detail: String?) {}
+        /** Called on the usb thread after an ESP32 ROM flash finishes and 921600 serial is restored. */
+        fun onFlashFinished(success: Boolean) {}
     }
 
     private val usb = context.getSystemService(Context.USB_SERVICE) as UsbManager
@@ -57,6 +59,8 @@ class UsbLink(
     private var pendingDeviceId: Int? = null
     private var refusedDeviceId: Int? = null
     private var released = false
+    @Volatile var flashing: Boolean = false; private set
+    @Volatile private var readerPaused = false
 
     val isOpen: Boolean get() = port != null
 
@@ -109,7 +113,7 @@ class UsbLink(
     private val pollTask = object : Runnable {
         override fun run() {
             if (released) return
-            if (port == null) poll()
+            if (port == null && !flashing) poll()
             h.postDelayed(this, 3_000)
         }
     }
@@ -132,17 +136,18 @@ class UsbLink(
     /** A new attach intent arrived (from UsbAttachActivity): try now. */
     fun kick() = h.post {
         refusedDeviceId = null
-        if (port == null) poll()
+        if (port == null && !flashing) poll()
     }
 
     /** The user tapped "Allow USB": ask again even after a refusal. */
     fun askPermission() = h.post {
         refusedDeviceId = null
         pendingDeviceId = null
-        if (port == null) poll()
+        if (port == null && !flashing) poll()
     }
 
     fun send(line: String) = h.post {
+        if (flashing) return@post
         val p = port
         if (!line.contains("\"heartbeat\"")) Trace.log("TX", (if (p == null) "dropped (port closed): " else "") + line.take(200))
         if (p == null) return@post
@@ -277,17 +282,80 @@ class UsbLink(
         t.start()
     }
 
+    /** Flashes an ESP32 image at [offset] on a background thread while pausing telemetry reads. */
+    fun flash(
+        image: ByteArray,
+        offset: Int = BundledFirmware.DEFAULT_OFFSET,
+        onProgress: (Esp32Flasher.Progress) -> Unit,
+        onDone: (Result<Esp32Flasher.FlashResult>) -> Unit
+    ) {
+        h.post {
+            val p = port
+            if (released || p == null || flashing) {
+                val msg = if (flashing) "Firmware update already running" else "ESP32 USB port is not open"
+                onDone(Result.failure(Esp32Flasher.FlashException(msg)))
+                return@post
+            }
+            val prevReader = reader
+            flashing = true
+            readerPaused = true
+            val t = Thread({
+                try {
+                    prevReader?.join(1_000)
+                } catch (_: InterruptedException) {
+                }
+                val adapter = Esp32Flasher.UsbSerialAdapter(p)
+                val res = runCatching {
+                    Esp32Flasher.flash(
+                        port = adapter,
+                        image = image,
+                        offset = offset,
+                        onProgress = onProgress,
+                        log = { msg -> t("flash: $msg") }
+                    )
+                }
+                if (res.isFailure) {
+                    // Best-effort reset out of ROM download mode so normal firmware can resume.
+                    try { Esp32Flasher.hardReset(adapter) } catch (_: Exception) { }
+                }
+                h.post {
+                    flashing = false
+                    readerPaused = false
+                    if (port === p && !released) {
+                        try {
+                            p.setParameters(921_600, UsbSerialPort.DATABITS_8, UsbSerialPort.STOPBITS_1, UsbSerialPort.PARITY_NONE)
+                            adapter.purge()
+                            portSetup = "921600 8N1"
+                            val rt = Thread({ readLoop(p) }, "usb-read").apply { isDaemon = true }
+                            reader = rt
+                            rt.start()
+                            listener.onFlashFinished(res.isSuccess)
+                        } catch (e: Exception) {
+                            close("USB reset after flash", e)
+                        }
+                    } else if (!released) {
+                        poll()
+                    }
+                    onDone(res)
+                }
+            }, "esp-flash")
+            t.isDaemon = true
+            t.start()
+        }
+    }
+
     private fun readLoop(p: UsbSerialPort) {
         Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY)
         val buf = ByteArray(16 * 1024)
-        while (port === p) {
+        while (port === p && !readerPaused) {
             val n = try {
                 p.read(buf, 200)
             } catch (e: Exception) {
-                h.post { if (port === p) close("USB read failed", e) }
+                if (readerPaused || port !== p) return
+                h.post { if (port === p && !readerPaused) close("USB read failed", e) }
                 return
             }
-            if (n > 0) listener.onBytes(buf, n)
+            if (n > 0 && !readerPaused) listener.onBytes(buf, n)
         }
     }
 

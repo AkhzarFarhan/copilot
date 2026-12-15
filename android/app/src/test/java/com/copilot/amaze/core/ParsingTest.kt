@@ -115,10 +115,11 @@ class ParserTest {
     }
 
     @Test fun againLinesRefreshWithoutNewBoot() {
-        h("""{"k":"D","type":"BOOT","t":100,"fw":"copilot-1.0","boots":12,"rst":1,"rst_name":"POWERON","trip_restored":false}""")
-        h("""{"again":true,"k":"D","type":"BOOT","t":100,"fw":"copilot-1.0","boots":12,"rst":1,"rst_name":"POWERON","trip_restored":false}""")
+        h("""{"k":"D","type":"BOOT","t":100,"fw":"copilot-1.0","build":"Dec 15 2026 09:00:00","boots":12,"rst":1,"rst_name":"POWERON","trip_restored":false}""")
+        h("""{"again":true,"k":"D","type":"BOOT","t":100,"fw":"copilot-1.0","build":"Dec 15 2026 09:00:00","boots":12,"rst":1,"rst_name":"POWERON","trip_restored":false}""")
         assertEquals(1, sink.boots.size)
         assertEquals(2, sink.infos.size)
+        assertEquals("Dec 15 2026 09:00:00", sink.boots.single().build)
         assertTrue(sink.infos[1].second)
         h("""{"again":true,"k":"S","type":"DTC","t":1,"stored":["P0302"],"pending":[],"ok":true}""")
         assertEquals(listOf("P0302"), state.snapshot(1_000, AppSide()).dtc!!.stored)
@@ -169,9 +170,12 @@ class ParserTest {
         assertTrue(live.espConnected)
         assertTrue(live.obdConnected)
         assertEquals(CarState.IMU_OK, live.imuState)
-        val stale = state.snapshot(5_000, AppSide())
+        val mid = state.snapshot(5_000, AppSide())
+        assertTrue("5 s DIAG interval keeps espConnected true", mid.espConnected)
+        assertFalse(mid.obdConnected)
+        assertNull(mid.t)
+        assertEquals(CarState.IMU_UNKNOWN, mid.imuState)
+        val stale = state.snapshot(9_000, AppSide())
         assertFalse(stale.espConnected)
-        assertNull(stale.t)
-        assertEquals(CarState.IMU_UNKNOWN, stale.imuState)
     }
 }

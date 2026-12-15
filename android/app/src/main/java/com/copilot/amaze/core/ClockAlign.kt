@@ -3,10 +3,10 @@ package com.copilot.amaze.core
 /**
  * Maps Android elapsedRealtime to the ESP32's millis() (PROTOCOL 1).
  * USB delay only ever adds time, so the smallest (android - esp) offset seen
- * over the last 5 s is the best estimate. Reset on every real BOOT.
+ * over the last 10 s is the best estimate. Reset on every real BOOT.
  * Thread-safe.
  */
-class ClockAlign(private val windowMs: Long = 5_000) {
+class ClockAlign(private val windowMs: Long = 10_000) {
     private val rx = LongArray(128)
     private val off = LongArray(128)
     private var head = 0

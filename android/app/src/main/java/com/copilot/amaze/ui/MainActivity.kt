@@ -304,6 +304,7 @@ class MainActivity : Activity(), Host, DriveView.Actions {
     }
 
     private var welcomeDone: ((Boolean) -> Unit)? = null
+    private var firmwarePicked: ((String, ByteArray) -> Unit)? = null
 
     override fun pickWelcomeSound(done: (Boolean) -> Unit) {
         welcomeDone = done
@@ -320,6 +321,22 @@ class MainActivity : Activity(), Host, DriveView.Actions {
         welcomeDone = null
         toast("This head unit has no file picker")
         done(false)
+    }
+
+    override fun pickFirmwareFile(onPicked: (name: String, bytes: ByteArray) -> Unit) {
+        firmwarePicked = onPicked
+        val open = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+        val get = Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+        for (i in listOf(open, get)) {
+            try {
+                @Suppress("DEPRECATION")
+                startActivityForResult(i, REQ_FIRMWARE)
+                return
+            } catch (_: Exception) {
+            }
+        }
+        firmwarePicked = null
+        toast("This head unit has no file picker")
     }
 
     override fun exportLog() {
@@ -362,6 +379,45 @@ class MainActivity : Activity(), Host, DriveView.Actions {
                 main.post {
                     toast(if (ok) "Welcome sound saved" else "Could not read that file (max 20 MB)")
                     cb?.invoke(ok)
+                }
+            }.start()
+            return
+        }
+        if (requestCode == REQ_FIRMWARE) {
+            val cb = firmwarePicked
+            firmwarePicked = null
+            val uri = data?.data
+            if (resultCode != RESULT_OK || uri == null || cb == null) return
+            val name = try {
+                contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) c.getString(0) else null
+                }
+            } catch (_: Exception) { null } ?: "firmware.bin"
+            Thread {
+                val cap = com.copilot.amaze.link.BundledFirmware.MAX_APP_SIZE + 1
+                val bytes = try {
+                    contentResolver.openInputStream(uri)?.use { inp ->
+                        val out = java.io.ByteArrayOutputStream()
+                        val buf = ByteArray(16 * 1024)
+                        var total = 0
+                        while (total < cap) {
+                            val n = inp.read(buf)
+                            if (n <= 0) break
+                            val take = minOf(n, cap - total)
+                            out.write(buf, 0, take)
+                            total += take
+                        }
+                        out.toByteArray()
+                    }
+                } catch (_: Exception) {
+                    null
+                }
+                main.post {
+                    when {
+                        bytes == null -> toast("Could not read that file")
+                        bytes.size > com.copilot.amaze.link.BundledFirmware.MAX_APP_SIZE -> toast("File is too large for ESP32 firmware (max 3 MB)")
+                        else -> cb(name, bytes)
+                    }
                 }
             }.start()
             return
@@ -412,5 +468,6 @@ class MainActivity : Activity(), Host, DriveView.Actions {
     private companion object {
         const val REQ_EXPORT = 5001
         const val REQ_WELCOME = 5002
+        const val REQ_FIRMWARE = 5003
     }
 }

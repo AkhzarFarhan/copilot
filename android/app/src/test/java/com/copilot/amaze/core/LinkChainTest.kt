@@ -162,6 +162,16 @@ class LinkChainTest {
         assertEquals("Engine data", stops(ok().copy(teleAgeMs = 30_000)))
     }
 
+    @Test fun discoveryCountsBitsInHexPidBitmaps() {
+        val i = ok().copy(
+            boot = BootInfo("copilot-1.2", 34, "POWERON", false, now - 110_000, build = "2026-12-15 07:00 UTC"),
+            discovery = JSONObject().put("elm_ver", "ELM327 v1.5").put("proto", "ISO 15765-4")
+                .put("pids", JSONArray(listOf("BE3FA813", "80000000", "00000000")))
+        )
+        assertTrue(stage(i, "ESP32 firmware").evidence.contains("2026-12-15 07:00 UTC"))
+        assertTrue(stage(i, "Car ECU answers").evidence.contains("19 PIDs"))
+    }
+
     @Test fun renderMarksWhereItStopsWithAHint() {
         val text = LinkChain.render(LinkChain.evaluate(ok().copy(usbDevices = emptyList(), serialDevice = null, openSinceMs = null)))
         assertTrue(text, text.lines().first().contains("✗") && text.lines().first().contains("← stops here"))

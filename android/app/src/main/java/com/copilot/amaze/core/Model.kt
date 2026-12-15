@@ -100,7 +100,8 @@ data class BootInfo(
     val boots: Long?,
     val rstName: String?,
     val tripRestored: Boolean,
-    val rxMs: Long
+    val rxMs: Long,
+    val build: String? = null
 )
 
 data class MisfireCyl(val n: Int, val ewma: Double?, val cur: Double?)

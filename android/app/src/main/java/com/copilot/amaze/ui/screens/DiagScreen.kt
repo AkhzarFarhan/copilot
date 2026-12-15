@@ -127,6 +127,7 @@ class DiagScreen(host: Host) : Screen(host) {
         val b = s.boot
         val espRows = ArrayList<Triple<String, String, Boolean>>()
         espRows += Triple("firmware", b?.fw ?: Fmt.DASH, false)
+        espRows += Triple("build", b?.build ?: Fmt.DASH, false)
         espRows += Triple("boots", b?.boots?.toString() ?: Fmt.DASH, false)
         espRows += Triple("reset", b?.rstName ?: d?.optString("rst_name") ?: Fmt.DASH, (b?.rstName ?: "").let { it == "PANIC" || it.contains("WDT") || it == "BROWNOUT" })
         espRows += Triple("trip restored", (b?.tripRestored ?: false).toString(), false)

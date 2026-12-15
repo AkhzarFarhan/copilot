@@ -82,6 +82,12 @@ class LinkDoctorTest {
         assertTrue(codes().isEmpty())
     }
 
+    @Test fun noEngineDataTriggersWithFiveSecondDiagCadence() {
+        doc.onOpened(0)
+        run(0, 62_000) { t -> (t / 5_000L) * 5_000L }
+        assertEquals(listOf("obd_none"), codes())
+    }
+
     @Test fun pausedHeartbeats() {
         doc.onOpened(0)
         run(0, 9_000, obd = true, hb = true) { it }

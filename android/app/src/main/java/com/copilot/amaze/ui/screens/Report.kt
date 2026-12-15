@@ -14,7 +14,8 @@ object Report {
         appendLine("AMAZE CO-PILOT — VEHICLE REPORT")
         appendLine("Honda Amaze 1.2 i-VTEC (L12B3), petrol, manual")
         appendLine("Date: ${Store.dateTime(now)}")
-        appendLine("App ${BuildConfig.VERSION_NAME} · ESP32 ${s.boot?.fw ?: "unknown"} · boots ${s.boot?.boots ?: "?"}")
+        val build = s.boot?.build?.let { " ($it)" } ?: ""
+        appendLine("App ${BuildConfig.VERSION_NAME} · ESP32 ${s.boot?.fw ?: "unknown"}$build · boots ${s.boot?.boots ?: "?"}")
         appendLine()
 
         appendLine("ENGINE CODES")

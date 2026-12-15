@@ -1,5 +1,6 @@
 package com.copilot.amaze.core
 
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
 
@@ -114,7 +115,8 @@ object LinkChain {
             i.boot != null -> {
                 val up = diag?.long("up_s")?.let { ", up ${secs(it * 1000)}" } ?: ""
                 val heap = diag?.long("heap")?.let { ", heap ${it / 1024} KB" } ?: ""
-                val txt = "${fw ?: "?"}, boot ${i.boot.boots ?: "?"}, reset ${i.boot.rstName ?: "?"}$up$heap"
+                val build = i.boot.build?.let { " ($it)" } ?: ""
+                val txt = "${fw ?: "?"}$build, boot ${i.boot.boots ?: "?"}, reset ${i.boot.rstName ?: "?"}$up$heap"
                 when {
                     fwMinor != null && fwMinor < 102 -> Stage("ESP32 firmware", State.WARN, txt,
                         "Flash copilot-1.2 or newer: older firmware doesn't report Bluetooth and scanner details, so the stages below stay unknown.")
@@ -189,7 +191,7 @@ object LinkChain {
             else -> Stage("ELM327 answers", State.UNKNOWN, "–")
         }
         // 12. ECU answers
-        val pids = i.discovery?.optJSONArray("pids")?.length() ?: 0
+        val pids = countDiscoveredPids(i.discovery?.optJSONArray("pids"))
         out += when {
             ecuUp || (pids > 0 && btUp) -> Stage("Car ECU answers", State.OK, listOfNotNull(i.discovery?.str("proto"), if (pids > 0) "$pids PIDs" else null).joinToString(", ").ifEmpty { "yes" })
             i.elm == "ecu_no_reply" || elmErr == "ecu_no_reply" -> Stage("Car ECU answers", State.FAIL,
@@ -240,4 +242,24 @@ object LinkChain {
     }
 
     private fun kb(b: Long) = if (b < 10_240) "$b bytes" else "${b / 1024} KB"
+
+    private fun countDiscoveredPids(arr: JSONArray?): Int {
+        if (arr == null) return 0
+        var count = 0
+        for (idx in 0 until arr.length()) {
+            val v = arr.opt(idx)
+            when (v) {
+                is String -> {
+                    val hex = v.trim()
+                    if (hex.matches(HEX_PID_RE)) {
+                        count += java.lang.Long.bitCount(hex.toLong(16) and 0xFFFFFFFFL)
+                    }
+                }
+                is Number -> count++
+            }
+        }
+        return count
+    }
+
+    private val HEX_PID_RE = Regex("^[0-9a-fA-F]{1,8}$")
 }

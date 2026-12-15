@@ -154,7 +154,8 @@ class CarState {
         const val NEVER = Long.MIN_VALUE / 4
         const val DEFAULT_PRICE = 105.0
         const val T_MAX_AGE_MS = 3_000L
-        const val LINK_MAX_AGE_MS = 3_000L
+        /** ESP32 sends a DIAG line every 5 s when OBD is offline; allow one missed. */
+        const val LINK_MAX_AGE_MS = 8_000L
         const val IMU_UNKNOWN = 0
         const val IMU_OK = 1
         const val IMU_LOST = 2

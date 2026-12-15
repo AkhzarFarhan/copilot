@@ -186,7 +186,7 @@ class LinkDoctor(private val console: Console, private val wall: () -> Long) {
             windowAt = now
         }
         // Engine data
-        val espTalking = heard && now - lastLineMs!! < 3_000
+        val espTalking = heard && now - lastLineMs!! < CarState.LINK_MAX_AGE_MS
         if (espTalking && !obdConnected) {
             if (obdMissingFrom < 0) obdMissingFrom = now
             val espExplained = espProblemSince != null && wall() - espProblemSince < 5 * 60_000

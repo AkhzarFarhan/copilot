@@ -15,6 +15,7 @@ on:
     branches: [main]
     paths:
       - "android/**"
+      - "copilot/**"
       - ".github/workflows/android-release.yml"
   workflow_dispatch:
     inputs:
@@ -36,12 +37,71 @@ env:
 jobs:
   release:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     defaults:
       run:
         working-directory: android
     steps:
       - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Cache PlatformIO toolchains and packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.platformio
+            ~/.cache/pip
+          key: platformio-${{ runner.os }}-${{ hashFiles('copilot/platformio.ini') }}
+          restore-keys: |
+            platformio-${{ runner.os }}-
+
+      - name: Install PlatformIO
+        working-directory: .
+        run: pip install --quiet platformio
+
+      - name: Build ESP32 firmware and bundle into APK assets
+        id: firmware
+        working-directory: .
+        run: |
+          STAMP="$(date -u '+%Y-%m-%d %H:%M UTC') (${GITHUB_SHA::7})"
+          printf '#define COPILOT_BUILD "%s"\n' "$STAMP" > copilot/src/build_stamp.h
+          pio run -d copilot
+          bin="copilot/.pio/build/esp32dev/firmware.bin"
+          version="1.0.${GITHUB_RUN_NUMBER}"
+          fw_name="copilot-firmware-${version}.bin"
+          mkdir -p android/app/src/main/assets/firmware
+          cp "$bin" android/app/src/main/assets/firmware/copilot.bin
+          cp "$bin" "$RUNNER_TEMP/$fw_name"
+          python3 - "$bin" "$STAMP" "$GITHUB_SHA" <<'PY'
+          import hashlib, json, pathlib, re, sys
+          bin_path = pathlib.Path(sys.argv[1])
+          build_stamp = sys.argv[2]
+          commit = sys.argv[3][:7]
+          data = bin_path.read_bytes()
+          if not data or data[0] != 0xE9:
+              raise SystemExit(f"Invalid ESP32 firmware header byte: {data[0] if data else 'empty'}")
+          cpp = pathlib.Path("copilot/src/main.cpp").read_text(encoding="utf-8")
+          m = re.search(r'd\["fw"\]\s*=\s*"([^"]+)"', cpp)
+          if not m:
+              raise SystemExit('Could not extract d["fw"] from copilot/src/main.cpp')
+          manifest = {
+              "fw": m.group(1),
+              "build": build_stamp,
+              "size": len(data),
+              "sha256": hashlib.sha256(data).hexdigest(),
+              "offset": 0x10000,
+              "commit": commit,
+          }
+          pathlib.Path("android/app/src/main/assets/firmware/manifest.json").write_text(
+              json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
+          )
+          print("Bundled ESP32 firmware:", manifest)
+          PY
+          echo "path=$RUNNER_TEMP/$fw_name" >> "$GITHUB_OUTPUT"
+          echo "name=$fw_name" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-java@v5
         with:
@@ -113,8 +173,15 @@ jobs:
           compression-level: 0
           if-no-files-found: error
 
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.firmware.outputs.name }}
+          path: ${{ steps.firmware.outputs.path }}
+          compression-level: 0
+          if-no-files-found: error
+
       # Every build of main also becomes a GitHub Release (tag v1.0.<run>)
-      # with the APK attached, shown under "Releases" on the repo page.
+      # with the APK and standalone ESP32 firmware attached.
       - name: Publish GitHub Release
         if: github.ref == 'refs/heads/main'
         env:
@@ -122,15 +189,15 @@ jobs:
         run: |
           tag="v${{ steps.apk.outputs.version }}"
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            # A re-run of the same run: replace the APK on the existing release.
-            gh release upload "$tag" "${{ steps.apk.outputs.path }}" --repo "$GITHUB_REPOSITORY" --clobber
+            # A re-run of the same run: replace assets on the existing release.
+            gh release upload "$tag" "${{ steps.apk.outputs.path }}" "${{ steps.firmware.outputs.path }}" --repo "$GITHUB_REPOSITORY" --clobber
             exit 0
           fi
-          gh release create "$tag" "${{ steps.apk.outputs.path }}" \
+          gh release create "$tag" "${{ steps.apk.outputs.path }}" "${{ steps.firmware.outputs.path }}" \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --title "Copilot ${{ steps.apk.outputs.version }}" \
-            --notes "Release APK built from main at ${GITHUB_SHA::7}. Install ${{ steps.apk.outputs.name }} on the head unit." \
+            --notes "Release APK (with bundled ESP32 firmware for USB flashing in Tools) and standalone ${{ steps.firmware.outputs.name }} built from main at ${GITHUB_SHA::7}." \
             --latest
 
   checks:

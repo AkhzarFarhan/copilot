@@ -40,8 +40,16 @@ object Dialogs {
         val row = Kit.row(a).apply { gravity = Gravity.END }
         val no = ActionButton(a, cancel, ActionButton.Style.SECONDARY)
         val yes = ActionButton(a, action, if (danger) ActionButton.Style.DANGER else ActionButton.Style.PRIMARY)
-        no.onTap = { d.dismiss(); onCancel?.invoke() }
-        yes.onTap = { d.dismiss(); onOk() }
+        var handled = false
+        no.onTap = {
+            if (!handled) { handled = true; d.dismiss(); onCancel?.invoke() }
+        }
+        yes.onTap = {
+            if (!handled) { handled = true; d.dismiss(); onOk() }
+        }
+        d.setOnCancelListener {
+            if (!handled) { handled = true; onCancel?.invoke() }
+        }
         row.addView(no, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         row.addView(yes, Kit.lp(ViewGroup.LayoutParams.WRAP_CONTENT, startDp = 16))
         card.addView(row, Kit.lp(topDp = 24))

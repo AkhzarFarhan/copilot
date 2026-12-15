@@ -94,7 +94,8 @@ class ClockAlignTest {
         c.note(1_400, 11_480)
         assertEquals(10_010L, c.offset(11_500))
         assertEquals(1_490L, c.toEsp(11_500, 11_500))
-        assertNull("window expired", c.offset(20_000))
+        assertNotNull("still valid within 10 s window", c.offset(20_000))
+        assertNull("window expired", c.offset(22_000))
         c.reset()
         assertNull(c.offset(11_500))
     }

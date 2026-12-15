@@ -1,4 +1,4 @@
-// Firmware copilot-1.2 · code last changed 2026-12-15 09:23 IST (nameless-scanner fallback)
+// Firmware copilot-1.2 · code last changed 2026-12-15 12:40 IST (paced status replay & build stamp)
 /*
 * Honda Amaze (2013 1.2L i-VTEC, L12B3) Smart Co-Pilot — full ESP32 firmware
 * ===========================================================================
@@ -79,6 +79,12 @@
 #include <stddef.h>
 #include <math.h>
 #include <algorithm>
+#if __has_include("build_stamp.h")
+#include "build_stamp.h"
+#endif
+#ifndef COPILOT_BUILD
+#define COPILOT_BUILD __DATE__ " " __TIME__
+#endif
 #if !defined(CONFIG_BT_ENABLED) || !defined(CONFIG_BLUEDROID_ENABLED)
 #error "Bluetooth Classic is not enabled for this board"
 #endif
@@ -317,6 +323,7 @@ struct LogRing
 RTC_NOINIT_ATTR LogRing logRing;
 static const uint32_t LOG_MAGIC = 0x10C0B0A7;
 portMUX_TYPE logMux = portMUX_INITIALIZER_UNLOCKED;
+uint32_t logReplayNext = 0, logReplayEnd = 0;
 char lastLogCode[20] = "";   // for the OLED diagnostics page
 
 struct LogText
@@ -423,17 +430,21 @@ void diagLogInit(esp_reset_reason_t why)
   }
 }
 
-// Replays the kept entries, oldest first, flagged "again" (not new occurrences).
+// Schedules a paced replay of kept LOG entries (oldest first, flagged "again").
 void diagLogReplay()
 {
-  LogEntry copy[LOG_KEEP];
-  uint32_t total;
   portENTER_CRITICAL(&logMux);
-  total = logRing.total;
-  memcpy(copy, logRing.e, sizeof(copy));
+  uint32_t total = logRing.total;
+  if (total == 0)
+  {
+    logReplayNext = logReplayEnd = 0;
+  }
+  else
+  {
+    logReplayEnd = total;
+    logReplayNext = total > LOG_KEEP ? total - LOG_KEEP + 1 : 1;
+  }
   portEXIT_CRITICAL(&logMux);
-  uint32_t first = total > LOG_KEEP ? total - LOG_KEEP + 1 : 1;
-  for (uint32_t n = first; n <= total; n++) emitLogEntry(copy[(n - 1) % LOG_KEEP], true);
 }
 
 // =============================================================================
@@ -453,6 +464,7 @@ static const int TRC_KEEP = 96;
 TraceEntry trcRing[TRC_KEEP];
 uint32_t trcTotal = 0, trcEmitted = 0, trcLost = 0;
 portMUX_TYPE trcMux = portMUX_INITIALIZER_UNLOCKED;
+uint32_t trcReplayNext = 0, trcReplayEnd = 0;
 
 void trace(const char* c, const char* fmt, ...) __attribute__((format(printf, 2, 3)));
 void trace(const char* c, const char* fmt, ...)
@@ -521,21 +533,81 @@ void traceDrain()
   }
 }
 
-// Replays the ring, oldest first, flagged "again". One entry at a time under
-// the lock (no 10 KB copy); an entry overwritten meanwhile is skipped.
+// Schedules a paced replay of the trace ring, oldest first, flagged "again".
 void traceReplay()
 {
   portENTER_CRITICAL(&trcMux);
   uint32_t total = trcTotal;
-  portEXIT_CRITICAL(&trcMux);
-  uint32_t first = total > TRC_KEEP ? total - TRC_KEEP + 1 : 1;
-  for (uint32_t n = first; n <= total; n++)
+  if (total == 0)
   {
+    trcReplayNext = trcReplayEnd = 0;
+  }
+  else
+  {
+    trcReplayEnd = total;
+    trcReplayNext = total > TRC_KEEP ? total - TRC_KEEP + 1 : 1;
+  }
+  portEXIT_CRITICAL(&trcMux);
+}
+
+// From loop(): drains pending LOG and TRC replays a few entries per pass while outRb has room.
+void replayDrain()
+{
+  for (int i = 0; i < 8; i++)
+  {
+    if (outRb && xRingbufferGetCurFreeSize(outRb) < 3072) return;
+    LogEntry e;
+    uint32_t n = 0;
+    bool have = false;
+    bool more = false;
+    portENTER_CRITICAL(&logMux);
+    if (logReplayNext > 0 && logReplayNext <= logReplayEnd)
+    {
+      n = logReplayNext++;
+      e = logRing.e[(n - 1) % LOG_KEEP];
+      have = true;
+      if (logReplayNext > logReplayEnd) logReplayNext = logReplayEnd = 0;
+      more = logReplayNext > 0;
+    }
+    else
+    {
+      logReplayNext = logReplayEnd = 0;
+    }
+    portEXIT_CRITICAL(&logMux);
+    if (!have) break;
+    if (e.n == n) emitLogEntry(e, true);
+    if (!more) break;
+  }
+
+  portENTER_CRITICAL(&logMux);
+  bool logPending = logReplayNext > 0;
+  portEXIT_CRITICAL(&logMux);
+  if (logPending) return;
+
+  for (int i = 0; i < 8; i++)
+  {
+    if (outRb && xRingbufferGetCurFreeSize(outRb) < 3072) return;
     TraceEntry e;
+    uint32_t n = 0;
+    bool have = false;
+    bool more = false;
     portENTER_CRITICAL(&trcMux);
-    e = trcRing[(n - 1) % TRC_KEEP];
+    if (trcReplayNext > 0 && trcReplayNext <= trcReplayEnd)
+    {
+      n = trcReplayNext++;
+      e = trcRing[(n - 1) % TRC_KEEP];
+      have = true;
+      if (trcReplayNext > trcReplayEnd) trcReplayNext = trcReplayEnd = 0;
+      more = trcReplayNext > 0;
+    }
+    else
+    {
+      trcReplayNext = trcReplayEnd = 0;
+    }
     portEXIT_CRITICAL(&trcMux);
+    if (!have) return;
     if (e.n == n) emitTrace(e, true);
+    if (!more) return;
   }
 }
 
@@ -3511,7 +3583,7 @@ void setup()
 
   JsonDocument d;
   d["k"] = "D"; d["type"] = "BOOT"; d["t"] = millis();
-  d["fw"] = "copilot-1.2"; d["build"] = __DATE__ " " __TIME__; d["boots"] = ctr.boots;
+  d["fw"] = "copilot-1.2"; d["build"] = COPILOT_BUILD; d["boots"] = ctr.boots;
   d["rst"] = (int)bootReset; d["rst_name"] = resetName(bootReset);
   d["trip_restored"] = tripRestored;
   emitJsonCached(d, lastBoot);
@@ -3553,6 +3625,7 @@ void loop()
     }
   }
 
+  replayDrain();
   traceDrain();
 
   // 2. Sensors

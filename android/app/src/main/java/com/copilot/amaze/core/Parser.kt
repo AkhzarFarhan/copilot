@@ -92,7 +92,7 @@ class Parser(private val state: CarState, private val sink: ParserSink) {
             "BOOT" -> {
                 val b = BootInfo(
                     fw = o.str("fw"), boots = o.long("boots"), rstName = o.str("rst_name"),
-                    tripRestored = o.bool("trip_restored") ?: false, rxMs = now
+                    tripRestored = o.bool("trip_restored") ?: false, rxMs = now, build = o.str("build")
                 )
                 state.setBoot(b)
                 sink.onBootInfo(b, again)

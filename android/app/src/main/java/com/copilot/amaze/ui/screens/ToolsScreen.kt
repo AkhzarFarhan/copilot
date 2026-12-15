@@ -2,15 +2,18 @@ package com.copilot.amaze.ui.screens
 
 import android.annotation.SuppressLint
 import android.os.SystemClock
+import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import com.copilot.amaze.core.Commands
 import com.copilot.amaze.core.Fmt
 import com.copilot.amaze.core.Snapshot
 import com.copilot.amaze.core.num
+import com.copilot.amaze.link.BundledFirmware
 import com.copilot.amaze.ui.Theme
 import com.copilot.amaze.ui.Ui
 import com.copilot.amaze.ui.widgets.ActionButton
+import com.copilot.amaze.ui.widgets.BarView
 import com.copilot.amaze.ui.widgets.Dialogs
 import com.copilot.amaze.ui.widgets.Kit
 import com.copilot.amaze.ui.widgets.Segmented
@@ -28,8 +31,14 @@ class ToolsScreen(host: Host) : Screen(host) {
     private val calHint = Kit.body(ctx, "")
     private val probes = Kit.col(ctx)
     private val road = Kit.col(ctx)
+    private val fwInfo = Kit.body(ctx, "")
+    private val flashBar = BarView(ctx)
+    private val flashStatusText = Kit.caption(ctx, "")
     private var oledSeg: Segmented? = null
     private var useCal: ActionButton? = null
+    private var rebootBtn: ActionButton? = null
+    private var flashBundledBtn: ActionButton? = null
+    private var flashFileBtn: ActionButton? = null
 
     init {
         // OLED page
@@ -50,8 +59,66 @@ class ToolsScreen(host: Host) : Screen(host) {
                 host.command(b, Commands.REBOOT) { it.boot != null && it.boot.rxMs > sent }
             }
         }
+        rebootBtn = reboot
         restart.addView(reboot, Kit.lp(ViewGroup.LayoutParams.WRAP_CONTENT, topDp = 16))
         addCard(twoColumns(oled, restart))
+
+        // ESP32 firmware update over USB
+        val fwCard = cardWithTitle("ESP32 firmware")
+        fwCard.addView(Kit.body(ctx, "Flash the ESP32 directly over USB. Keep the ignition in ACC (engine off) and do not unplug USB. Settings and trip counters are kept."), Kit.lp(topDp = 4))
+        fwCard.addView(fwInfo, Kit.lp(topDp = 10))
+        flashBar.visibility = View.GONE
+        flashStatusText.visibility = View.GONE
+        fwCard.addView(flashBar, Kit.lp(topDp = 12))
+        fwCard.addView(flashStatusText, Kit.lp(topDp = 6))
+
+        val bundled = host.engine.bundledFirmware
+        val fwButtons = ArrayList<View>()
+        if (bundled != null) {
+            val bBtn = button("Update ESP32", ActionButton.Style.PRIMARY, lock = true) { b ->
+                val cur = host.snapshot().boot?.let { "${it.fw ?: "?"}${it.build?.let { bd -> " ($bd)" } ?: ""}" } ?: "unknown"
+                Dialogs.confirm(
+                    ctx,
+                    "Update ESP32 firmware?",
+                    "Installed: $cur\nBundled: ${bundled.fw} (${bundled.build}, ${bundled.size / 1024} KB).\n\nKeep ignition in ACC (engine off) and do not unplug USB. Takes ~20 s.",
+                    "Flash ESP32"
+                ) {
+                    val err = host.engine.flashBundled()
+                    if (err != null) {
+                        b.fail(err)
+                        host.toast(err)
+                    }
+                }
+            }
+            flashBundledBtn = bBtn
+            fwButtons += lockable(bBtn)
+        }
+        val fBtn = button("Flash .bin file", ActionButton.Style.SECONDARY, lock = true) { b ->
+            host.pickFirmwareFile { name, bytes ->
+                val bad = BundledFirmware.validateImage(bytes)
+                if (bad != null) {
+                    b.fail("Invalid .bin")
+                    host.toast(bad)
+                    return@pickFirmwareFile
+                }
+                Dialogs.confirm(
+                    ctx,
+                    "Flash $name?",
+                    "Size: ${bytes.size / 1024} KB · flashed to app0 (0x10000).\n\nKeep ignition in ACC (engine off) and do not unplug USB.",
+                    "Flash file"
+                ) {
+                    val err = host.engine.flashFirmware(name, bytes)
+                    if (err != null) {
+                        b.fail(err)
+                        host.toast(err)
+                    }
+                }
+            }
+        }
+        flashFileBtn = fBtn
+        fwButtons += lockable(fBtn)
+        fwCard.addView(buttonRow(*fwButtons.toTypedArray()), Kit.lp(topDp = 16))
+        addCard(fwCard)
 
         // Mount calibration
         val mount = cardWithTitle("Mount calibration")
@@ -169,6 +236,58 @@ class ToolsScreen(host: Host) : Screen(host) {
 
     override fun bind(s: Snapshot) {
         super.bind(s)
+        val b = s.boot
+        val bundled = host.engine.bundledFirmware
+        val installed = when {
+            b == null -> if (s.espConnected) "unknown version" else "ESP32 not connected"
+            b.build != null -> "${b.fw ?: "?"} (${b.build})"
+            else -> b.fw ?: "?"
+        }
+        val bundledLine = if (bundled == null) {
+            "Bundled: none (use Flash .bin file)"
+        } else {
+            val match = b != null && b.fw == bundled.fw && b.build == bundled.build
+            "Bundled: ${bundled.fw} (${bundled.build}, ${bundled.size / 1024} KB)" + if (match) " · Up to date" else ""
+        }
+        Kit.setIfChanged(fwInfo, "Installed: $installed\n$bundledLine")
+
+        val fs = host.engine.flashStatus
+        val showFlash = fs.active || fs.result != null || fs.error != null
+        flashBar.visibility = if (showFlash) View.VISIBLE else View.GONE
+        flashStatusText.visibility = if (showFlash) View.VISIBLE else View.GONE
+        if (showFlash) {
+            val p = Theme.p
+            val barColor = when {
+                fs.error != null -> p.critText
+                fs.result != null -> p.good
+                else -> p.accent
+            }
+            val pctText = if (fs.error != null) "ERR" else "${(fs.fraction.coerceIn(0f, 1f) * 100).toInt()}%"
+            flashBar.set(if (fs.error != null) 1f else fs.fraction, barColor, pctText)
+            val msg = when {
+                fs.active -> "${fs.stage}${if (fs.detail.isNotEmpty()) " · ${fs.detail}" else ""}"
+                fs.result != null -> fs.result
+                fs.error != null -> fs.error
+                else -> ""
+            }
+            Kit.setIfChanged(flashStatusText, msg, if (fs.error != null) p.critText else if (fs.result != null) p.good else p.ink2)
+        }
+        val parkMsg = "Available when parked"
+        val flashMsg = "Firmware update in progress"
+        if (fs.active) {
+            rebootBtn?.locked = true
+            rebootBtn?.onLockedTap = { host.toast(flashMsg) }
+            flashBundledBtn?.locked = true
+            flashBundledBtn?.onLockedTap = { host.toast(flashMsg) }
+            flashFileBtn?.locked = true
+            flashFileBtn?.onLockedTap = { host.toast(flashMsg) }
+        } else {
+            rebootBtn?.locked = false
+            rebootBtn?.onLockedTap = { host.toast(parkMsg) }
+            flashBundledBtn?.onLockedTap = { host.toast(parkMsg) }
+            flashFileBtn?.onLockedTap = { host.toast(parkMsg) }
+        }
+
         val km = s.app.calMountKm
         Kit.setIfChanged(mountInfo, when {
             s.app.calMount -> "Running · ${Fmt.two(km ?: 0.0)} km driven" + if ((km ?: 0.0) < 0.5) " (needs 0.5 km)" else " · ready to stop"

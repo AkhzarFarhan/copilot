@@ -33,6 +33,8 @@ interface Host {
     fun exportLog()
     /** Opens the file picker for the welcome sound; [done] gets true when it was saved. */
     fun pickWelcomeSound(done: (Boolean) -> Unit)
+    /** Opens the file picker for an ESP32 firmware `.bin` image. */
+    fun pickFirmwareFile(onPicked: (name: String, bytes: ByteArray) -> Unit)
     fun snapshot(): Snapshot
 }
 

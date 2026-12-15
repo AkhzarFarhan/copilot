@@ -43,6 +43,8 @@ import com.copilot.amaze.core.long
 import com.copilot.amaze.core.num
 import com.copilot.amaze.core.str
 import com.copilot.amaze.demo.DemoPlayer
+import com.copilot.amaze.link.BundledFirmware
+import com.copilot.amaze.link.Esp32Flasher
 import com.copilot.amaze.link.UsbLink
 import com.copilot.amaze.log.SessionLogger
 import org.json.JSONObject
@@ -214,6 +216,18 @@ class Engine(private val app: Context) {
 
     // ---------------------------------------------------------------- link
 
+    data class FlashStatus(
+        val active: Boolean = false,
+        val stage: String = "",
+        val detail: String = "",
+        val fraction: Float = 0f,
+        val result: String? = null,
+        val error: String? = null
+    )
+
+    val bundledFirmware: BundledFirmware.Info? by lazy { BundledFirmware.loadInfo(app.assets) }
+    @Volatile var flashStatus = FlashStatus(); private set
+
     @Volatile private var link: UsbLink? = null
     @Volatile var linkState = LinkState.NO_DEVICE; private set
     @Volatile var linkText = "ESP32 not plugged in"; private set
@@ -284,6 +298,19 @@ class Engine(private val app: Context) {
 
         override fun onLog(code: String, detail: String?) {
             h.post { doctor.onUsb(code, detail) }
+        }
+
+        override fun onFlashFinished(success: Boolean) {
+            splitter.reset()
+            lastByteMs = SystemClock.elapsedRealtime()
+            Trace.log("LINK", "USB restored to 921600 after firmware flash (success=$success)")
+            h.post {
+                doctor.onOpened(SystemClock.elapsedRealtime())
+                if (success) {
+                    configSinceOpen = false
+                    h.postDelayed({ if (linkOpen && !flashStatus.active) sendStatus() }, 1_800)
+                }
+            }
         }
     }
 
@@ -542,9 +569,10 @@ class Engine(private val app: Context) {
                 imuRate = imuCount.getAndSet(0)
                 lastRateAt = now
                 val last = real.state.lastLineMs()
-                if (logger.fileOpen && (last == null || now - last > 30_000)) logger.close()
-                doctor.tick(now, linkOpen && demo == null, last, junkLines.get(), jsonLines.get(),
-                    real.state.telemetry(now)?.bt == true, espObdProblemAt, linkOpen && demo == null && !player.ready)
+                if (logger.fileOpen && (flashStatus.active || last == null || now - last > 30_000)) logger.close()
+                val activeLink = linkOpen && demo == null && !flashStatus.active
+                doctor.tick(now, activeLink, last, junkLines.get(), jsonLines.get(),
+                    real.state.telemetry(now)?.bt == true, espObdProblemAt, activeLink && !player.ready)
                 saveConsole(force = false)
                 if (now - lastPulse >= 30_000) { lastPulse = now; pulse(now) }
             }
@@ -591,6 +619,7 @@ class Engine(private val app: Context) {
         val why = when {
             link == null || !linkOpen -> "link closed"
             demo != null -> "demo drive playing"
+            flashStatus.active -> "flashing firmware"
             !player.ready -> "sound isn't ready"
             else -> null
         }
@@ -599,7 +628,7 @@ class Engine(private val app: Context) {
             heartbeatWhy = why
         }
         val l = link ?: return
-        if (!linkOpen || demo != null || !player.ready) return
+        if (!linkOpen || demo != null || flashStatus.active || !player.ready) return
         if (now - lastHeartbeat < 3_000) return
         lastHeartbeat = now
         heartbeats.incrementAndGet()
@@ -668,6 +697,7 @@ class Engine(private val app: Context) {
 
     fun send(cmd: String): Send {
         if (demo != null) { Trace.log("TX", "not sent (demo drive): $cmd"); return Send.DEMO }
+        if (flashStatus.active) { Trace.log("TX", "not sent (flashing firmware): $cmd"); return Send.NOT_CONNECTED }
         val l = link
         if (l == null || !linkOpen) { Trace.log("TX", "not sent (ESP32 not connected): $cmd"); return Send.NOT_CONNECTED }
         l.send(cmd)
@@ -689,6 +719,63 @@ class Engine(private val app: Context) {
     @Volatile private var calGear = false
 
     fun askUsbPermission() = link?.askPermission()
+
+    /** Flashes the bundled firmware in `assets/firmware/`; returns an error string or null if started. */
+    fun flashBundled(): String? {
+        if (realSnapshot().isDriving) return "Available when parked"
+        if (demo != null) return "Stop the demo drive first"
+        if (flashStatus.active) return "Firmware update already running"
+        val l = link
+        if (l == null || !linkOpen) return "Connect the ESP32 over USB first"
+        val loaded = BundledFirmware.loadBinary(app.assets).getOrElse {
+            return it.message ?: "No bundled firmware in this APK"
+        }
+        val (info, bytes) = loaded
+        return startFlash("${info.fw} (${info.build})", bytes, info.offset, l)
+    }
+
+    /** Flashes a user-chosen `.bin` image at 0x10000; returns an error string or null if started. */
+    fun flashFirmware(label: String, bytes: ByteArray, offset: Int = BundledFirmware.DEFAULT_OFFSET): String? {
+        if (realSnapshot().isDriving) return "Available when parked"
+        if (demo != null) return "Stop the demo drive first"
+        if (flashStatus.active) return "Firmware update already running"
+        val l = link
+        if (l == null || !linkOpen) return "Connect the ESP32 over USB first"
+        BundledFirmware.validateImage(bytes)?.let { return it }
+        return startFlash(label, bytes, offset, l)
+    }
+
+    private fun startFlash(label: String, bytes: ByteArray, offset: Int, l: UsbLink): String? {
+        if (flashStatus.active) return "Firmware update already running"
+        Trace.log("FLASH", "starting firmware flash: $label (${bytes.size} B at 0x${Integer.toHexString(offset)})")
+        flashStatus = FlashStatus(active = true, stage = "Starting update", detail = label, fraction = 0f)
+        h.post { logger.close() }
+        l.flash(
+            image = bytes,
+            offset = offset,
+            onProgress = { p ->
+                flashStatus = FlashStatus(
+                    active = true,
+                    stage = p.stage,
+                    detail = p.detail,
+                    fraction = p.fraction
+                )
+            },
+            onDone = { res ->
+                res.onSuccess { r ->
+                    val secs = maxOf(1L, r.elapsedMs / 1000L)
+                    val msg = "Updated to $label in $secs s (MD5 verified)"
+                    Trace.log("FLASH", "success: $msg (baud=${r.baudUsed}, zlib=${r.compressedBytes} B, md5=${r.md5})")
+                    flashStatus = FlashStatus(active = false, stage = "Done", detail = msg, fraction = 1f, result = msg)
+                }.onFailure { e ->
+                    val msg = e.message ?: "ESP32 firmware update failed"
+                    Trace.log("FLASH", "failed: $msg")
+                    flashStatus = FlashStatus(active = false, stage = "Failed", detail = msg, fraction = 0f, error = msg)
+                }
+            }
+        )
+        return null
+    }
 
     // ---------------------------------------------------------------- console
 
@@ -744,7 +831,7 @@ class Engine(private val app: Context) {
         sb.append("== Amaze Co-Pilot diagnostic report ==\n")
         sb.append(java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss Z", java.util.Locale.US).format(java.util.Date(wall))).append('\n')
         sb.append("Head unit app ${com.copilot.amaze.BuildConfig.VERSION_NAME} · Android ${android.os.Build.VERSION.RELEASE} · ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}\n")
-        sb.append(if (b != null) "ESP32 firmware ${b.fw ?: "?"} · boot ${b.boots ?: "?"} · last reset ${b.rstName ?: "?"}\n" else "ESP32: no BOOT line since the app started\n")
+        sb.append(if (b != null) "ESP32 firmware ${b.fw ?: "?"}${b.build?.let { " ($it)" } ?: ""} · boot ${b.boots ?: "?"} · last reset ${b.rstName ?: "?"}\n" else "ESP32: no BOOT line since the app started\n")
         sb.append("Now: USB ${linkState.name.lowercase()} (${linkText}) · ESP32 ${real.state.lastLineMs()?.let { "last line ${(nowMs - it) / 1000} s ago" } ?: "no line yet"} · OBD ${s.elm ?: if (s.obdConnected) "connected" else "no data"}\n")
 
         sb.append("\n== Findings ==\n")

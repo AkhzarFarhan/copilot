@@ -6,3 +6,5 @@ local.properties
 *.jks
 keystore.properties
 .kotlin/
+app/src/main/assets/firmware/
+

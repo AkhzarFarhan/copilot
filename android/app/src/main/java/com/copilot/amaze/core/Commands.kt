@@ -18,6 +18,8 @@ object Commands {
     const val REBOOT = """{"cmd":"reboot"}"""
     /** Replays the ESP32's kept LOG entries (firmware 1.1+). */
     const val LOGS = """{"cmd":"logs"}"""
+    /** Replays the ESP32's kept TRC entries (firmware 1.2+). */
+    const val TRACE = """{"cmd":"trace"}"""
 
     fun set(key: String, value: Double): String = """{"cmd":"set","key":"${esc(key)}","val":${plain(value)}}"""
 
@@ -26,6 +28,8 @@ object Commands {
     fun dsRole(role: String, idx: Int): String = """{"cmd":"ds_role","role":"${esc(role)}","idx":$idx}"""
 
     fun elmMac(mac: String): String = """{"cmd":"elm_mac","mac":"${esc(mac)}"}"""
+
+    fun elmName(name: String): String = """{"cmd":"elm_name","name":"${esc(name)}"}"""
 
     /** Up to 6 decimals, no exponent, no trailing zeros. */
     fun plain(v: Double): String {
