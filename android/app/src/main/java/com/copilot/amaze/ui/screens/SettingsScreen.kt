@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
+import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -20,10 +21,12 @@ import com.copilot.amaze.service.CopilotService
 import com.copilot.amaze.ui.Theme
 import com.copilot.amaze.ui.Ui
 import com.copilot.amaze.ui.widgets.ActionButton
+import com.copilot.amaze.ui.widgets.BarView
 import com.copilot.amaze.ui.widgets.Chip
 import com.copilot.amaze.ui.widgets.Dialogs
 import com.copilot.amaze.ui.widgets.Kit
 import com.copilot.amaze.ui.widgets.Segmented
+import com.copilot.amaze.update.AppUpdater
 
 /** Settings (plan 9.8, spec 5.7). ESP32 rows show CONFIG values and wait for the echo. */
 @SuppressLint("ViewConstructor")
@@ -43,6 +46,15 @@ class SettingsScreen(host: Host, private val onThemeChanged: () -> Unit) : Scree
     private val linkPhones = Kit.col(ctx)
     private var linkPhonesKey: String? = null
     private var linkRequest: com.copilot.amaze.carlink.PairingGate.Request? = null
+    private val otaStatus = Kit.caption(ctx, "")
+    private val otaBar = BarView(ctx).apply { visibility = View.GONE }
+    private lateinit var otaRow: LinearLayout
+    private lateinit var otaCheckBtn: ActionButton
+    private lateinit var otaDownloadBtn: ActionButton
+    private lateinit var otaDownloadBox: LinearLayout
+    private lateinit var otaCancelBtn: ActionButton
+    private lateinit var otaInstallBtn: ActionButton
+    private lateinit var otaInstallBox: LinearLayout
 
     init {
         // ---- Car
@@ -209,7 +221,55 @@ class SettingsScreen(host: Host, private val onThemeChanged: () -> Unit) : Scree
 
         // ---- App
         val app = cardWithTitle("App")
-        app.addView(Kit.body(ctx, "Version ${BuildConfig.VERSION_NAME}"), Kit.lp(topDp = 8))
+        app.addView(Kit.body(ctx, "Version ${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})"), Kit.lp(topDp = 8))
+        app.addView(otaStatus, Kit.lp(topDp = 4))
+        app.addView(otaBar, Kit.lp(topDp = 10))
+        otaCheckBtn = button("Check for update", ActionButton.Style.SECONDARY) {
+            host.engine.checkAppUpdate(silent = false)
+        }
+        otaDownloadBtn = button("Download update", ActionButton.Style.PRIMARY, lock = true) {
+            host.engine.downloadAppUpdate()?.let { err -> host.toast(err) }
+        }
+        otaDownloadBox = lockable(otaDownloadBtn)
+        otaCancelBtn = button("Cancel", ActionButton.Style.SECONDARY) {
+            host.engine.updater.cancelDownload()
+        }
+        otaInstallBtn = button("Install update", ActionButton.Style.PRIMARY, lock = true) {
+            val st = host.engine.updater.state as? AppUpdater.State.ReadyToInstall
+            if (st == null) {
+                host.toast("Download the update first")
+                return@button
+            }
+            if (!AppUpdater.canInstallPackages(ctx)) {
+                Dialogs.confirm(
+                    ctx,
+                    "Allow app installs?",
+                    "Android requires permission for Amaze Co-Pilot to install updates. Turn on \"Allow from this source\", then come back and tap Install update.",
+                    "Open settings"
+                ) {
+                    if (!AppUpdater.openInstallPermissionSettings(ctx)) {
+                        host.toast("Could not open install permission settings")
+                    }
+                }
+            } else {
+                val r = st.release
+                val fwNote = r.fw?.let { "\n\nAfter restarting, open Tools to flash bundled ESP32 firmware $it." } ?: ""
+                Dialogs.confirm(
+                    ctx,
+                    "Install Co-Pilot ${r.versionName}?",
+                    "The app will close briefly while Android installs the update. Trip history and settings are kept.$fwNote",
+                    "Install"
+                ) {
+                    host.engine.installAppUpdate(ctx)?.let { err -> host.toast(err) }
+                }
+            }
+        }
+        otaInstallBox = lockable(otaInstallBtn)
+        otaDownloadBox.visibility = View.GONE
+        otaCancelBtn.visibility = View.GONE
+        otaInstallBox.visibility = View.GONE
+        otaRow = buttonRow(otaDownloadBox, otaInstallBox, otaCancelBtn, otaCheckBtn)
+        app.addView(otaRow, Kit.lp(topDp = 12))
         val setup = button("Run setup again") { host.reopenOnboarding() }
         val demo = button("Play demo drive", icon = com.copilot.amaze.ui.Icon.PLAY) {
             if (host.engine.isDemo) host.toast("The demo is already playing")
@@ -313,6 +373,7 @@ class SettingsScreen(host: Host, private val onThemeChanged: () -> Unit) : Scree
                 (if (addrs.isEmpty()) "No network yet: turn on the head unit's hotspot." else "Address: " + addrs.joinToString("  or  ")))
         }
         bindLink()
+        bindUpdate(s)
         val mass = s.cfgNum("mass")
         people?.selected = if (mass == null) -1 else (((mass - 975) / 75).toInt() - 1).let { if (it in 0..4) it else -1 }
         if (SystemClock.elapsedRealtime() - usedAt > 5_000) {
@@ -320,6 +381,115 @@ class SettingsScreen(host: Host, private val onThemeChanged: () -> Unit) : Scree
             val mb = host.engine.logger.totalBytes() / (1024.0 * 1024.0)
             Kit.setIfChanged(logUsed, "Using ${Fmt.one(mb)} MB of ${prefs.logCapMb} MB" +
                 if (Build.VERSION.SDK_INT >= 30) "" else " · ${host.engine.logger.dir.absolutePath}")
+        }
+    }
+
+    private fun bindUpdate(s: Snapshot) {
+        val st = host.engine.updater.state
+        val p = Theme.p
+        val isFlashing = host.engine.flashStatus.active
+        fun fmtMb(bytes: Long): String = String.format(java.util.Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+
+        var msg = "Checks public releases over the internet."
+        var color = p.ink3
+        var showBar = false
+        var barFraction = 0f
+        var barColor = p.accent
+        var barText = ""
+        var showCheck = true
+        var showDownload = false
+        var showCancel = false
+        var showInstall = false
+
+        when (st) {
+            AppUpdater.State.Idle -> {}
+            AppUpdater.State.Checking -> {
+                msg = "Checking for updates…"
+                color = p.ink2
+            }
+            is AppUpdater.State.UpToDate -> {
+                msg = "Up to date"
+                color = p.good
+            }
+            is AppUpdater.State.Available -> {
+                val r = st.release
+                val sizeStr = if (r.apkSize > 0) " · ${fmtMb(r.apkSize)}" else ""
+                val fwStr = r.fw?.let { " · includes ESP32 $it" } ?: ""
+                msg = "Update available: ${r.versionName} (${r.tag})$sizeStr$fwStr"
+                color = p.accent
+                showDownload = true
+            }
+            is AppUpdater.State.Downloading -> {
+                val pct = (st.fraction.coerceIn(0f, 1f) * 100).toInt()
+                val progress = if (st.totalBytes > 0) "${fmtMb(st.downloadedBytes)} / ${fmtMb(st.totalBytes)}" else fmtMb(st.downloadedBytes)
+                msg = "Downloading ${st.release.versionName} · $progress"
+                color = p.ink2
+                showBar = true
+                barFraction = st.fraction
+                barColor = p.accent
+                barText = "$pct%"
+                showCheck = false
+                showCancel = true
+            }
+            is AppUpdater.State.ReadyToInstall -> {
+                val r = st.release
+                val fwStr = r.fw?.let { " · includes ESP32 $it" } ?: ""
+                msg = "Ready to install ${r.versionName} (${r.tag})$fwStr"
+                color = p.good
+                showCheck = false
+                showInstall = true
+            }
+            is AppUpdater.State.Error -> {
+                msg = st.message
+                color = p.critText
+                showDownload = st.release != null
+            }
+        }
+
+        Kit.setIfChanged(otaStatus, msg, color)
+
+        val barVis = if (showBar) View.VISIBLE else View.GONE
+        if (otaBar.visibility != barVis) otaBar.visibility = barVis
+        if (showBar) otaBar.set(barFraction, barColor, barText)
+
+        fun setVis(v: View, show: Boolean) {
+            val vis = if (show) View.VISIBLE else View.GONE
+            if (v.visibility != vis) v.visibility = vis
+        }
+        setVis(otaDownloadBox, showDownload)
+        setVis(otaInstallBox, showInstall)
+        setVis(otaCancelBtn, showCancel)
+        setVis(otaCheckBtn, showCheck)
+
+        var firstVisible = true
+        for (i in 0 until otaRow.childCount) {
+            val child = otaRow.getChildAt(i)
+            if (child.visibility == View.VISIBLE) {
+                val lp = child.layoutParams as LinearLayout.LayoutParams
+                val wantLeft = if (firstVisible) 0 else Ui.dp(16)
+                if (lp.leftMargin != wantLeft) {
+                    lp.leftMargin = wantLeft
+                    child.layoutParams = lp
+                }
+                firstVisible = false
+            }
+        }
+
+        otaCheckBtn.locked = host.engine.updater.isBusy
+        otaCheckBtn.onLockedTap = { host.toast("Update check already running") }
+
+        val parkMsg = "Available when parked"
+        val flashMsg = "ESP32 firmware update in progress"
+        if (isFlashing) {
+            otaDownloadBtn.locked = true
+            otaDownloadBtn.onLockedTap = { host.toast(flashMsg) }
+            otaInstallBtn.locked = true
+            otaInstallBtn.onLockedTap = { host.toast(flashMsg) }
+        } else {
+            otaDownloadBtn.locked = s.isDriving
+            otaDownloadBtn.onLockedTap = { host.toast(parkMsg) }
+            otaInstallBtn.locked = s.isDriving
+            otaInstallBtn.onLockedTap = { host.toast(parkMsg) }
         }
     }
 

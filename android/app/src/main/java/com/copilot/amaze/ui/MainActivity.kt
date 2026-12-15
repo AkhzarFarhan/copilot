@@ -227,6 +227,7 @@ class MainActivity : Activity(), Host, DriveView.Actions {
             return
         }
         val s = engine.snapshot()
+        rail.settingsBadge = engine.updater.hasUpdate
         cluster.bind(s)
         banner.bind(s.app.banner)
         drive?.bind(s)

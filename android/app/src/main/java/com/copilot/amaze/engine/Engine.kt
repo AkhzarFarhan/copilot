@@ -228,6 +228,12 @@ class Engine(private val app: Context) {
     val bundledFirmware: BundledFirmware.Info? by lazy { BundledFirmware.loadInfo(app.assets) }
     @Volatile var flashStatus = FlashStatus(); private set
 
+    val updater = com.copilot.amaze.update.AppUpdater(
+        cacheDir = app.cacheDir,
+        currentVersionCode = com.copilot.amaze.BuildConfig.VERSION_CODE,
+        currentVersionName = com.copilot.amaze.BuildConfig.VERSION_NAME
+    )
+
     @Volatile private var link: UsbLink? = null
     @Volatile var linkState = LinkState.NO_DEVICE; private set
     @Volatile var linkText = "ESP32 not plugged in"; private set
@@ -777,6 +783,44 @@ class Engine(private val app: Context) {
         return null
     }
 
+    // ---------------------------------------------------------------- app OTA
+
+    /** Checks `AkhzarFarhan/copilot-releases` for a newer APK. Silent checks throttle to 6 hours. */
+    fun checkAppUpdate(silent: Boolean = false) {
+        if (silent) {
+            val last = prefs.getLong("ota_last_check_wall") ?: 0L
+            if (System.currentTimeMillis() - last < com.copilot.amaze.update.AppUpdater.AUTO_CHECK_INTERVAL_MS) return
+        }
+        prefs.putLong("ota_last_check_wall", System.currentTimeMillis())
+        updater.check(silent = silent)
+    }
+
+    /** Downloads the available update APK; returns an error string if blocked. */
+    fun downloadAppUpdate(): String? {
+        if (realSnapshot().isDriving) return "Available when parked"
+        if (flashStatus.active) return "Wait for the ESP32 firmware update to finish"
+        val release = when (val st = updater.state) {
+            is com.copilot.amaze.update.AppUpdater.State.Available -> st.release
+            is com.copilot.amaze.update.AppUpdater.State.Error -> st.release
+            else -> null
+        } ?: return "Check for updates first"
+        updater.download(release)
+        return null
+    }
+
+    /** Launches Android's installer for the verified update APK; returns an error string if blocked. */
+    fun installAppUpdate(ctx: Context): String? {
+        if (realSnapshot().isDriving) return "Available when parked"
+        if (flashStatus.active) return "Wait for the ESP32 firmware update to finish"
+        val ready = updater.state as? com.copilot.amaze.update.AppUpdater.State.ReadyToInstall
+            ?: return "Download the update first"
+        h.post {
+            persist(force = true)
+            saveConsole(force = true)
+        }
+        return com.copilot.amaze.update.AppUpdater.install(ctx, ready.apkFile)
+    }
+
     // ---------------------------------------------------------------- console
 
     /** The full diagnostic report (Copy, Share, Send to phone, Car Link `diag`). */
@@ -897,6 +941,7 @@ class Engine(private val app: Context) {
         } catch (_: Exception) { }
         val sn = realSnapshot()
         out += "Sound ready ${player.ready}, speech ${sn.app.ttsReady}, demo ${demo != null}, recording ${logger.fileOpen} (mode ${prefs.logMode})"
+        out += "OTA: ${updater.state::class.simpleName}"
         out += "Car Link: ${try { carLink.describe() } catch (e: Exception) { "?" }}"
         out += "Time zone ${java.util.TimeZone.getDefault().id}, locale ${java.util.Locale.getDefault()}"
         return out
@@ -1112,6 +1157,7 @@ class Engine(private val app: Context) {
             real.history = store.trips()
         }
         h.post(tick)
+        h.postDelayed({ checkAppUpdate(silent = true) }, 15_000L)
         player.start(prefs.alertChannel, prefs.boost)
     }
 

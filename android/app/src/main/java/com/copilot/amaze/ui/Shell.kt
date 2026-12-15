@@ -20,6 +20,8 @@ class RailView(ctx: Context, private val onSelect: (Int) -> Unit) : View(ctx) {
         Icon.TOOLS to "Tools", Icon.SETTINGS to "Settings", Icon.DIAG to "Diag")
     var selected = 0
         set(v) { if (field != v) { field = v; invalidate() } }
+    var settingsBadge = false
+        set(v) { if (field != v) { field = v; invalidate() } }
     private val bg = Paint(Paint.ANTI_ALIAS_FLAG)
     private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Ui.medium; textAlign = Paint.Align.CENTER }
     private val r = RectF()
@@ -48,7 +50,12 @@ class RailView(ctx: Context, private val onSelect: (Int) -> Unit) : View(ctx) {
             }
             val color = if (sel) p.accent else p.ink2
             val iconSize = minOf(Ui.dp(28f), ih * 0.36f)
-            Icons.draw(c, icon, width / 2f, y0 + ih * 0.40f, iconSize, color)
+            val cy = y0 + ih * 0.40f
+            Icons.draw(c, icon, width / 2f, cy, iconSize, color)
+            if (i == 4 && settingsBadge) {
+                bg.color = p.accent
+                c.drawCircle(width / 2f + iconSize * 0.55f, cy - iconSize * 0.40f, Ui.dp(4.5f), bg)
+            }
             text.color = color
             text.textSize = minOf(Ui.dp(13f), ih * 0.17f)
             c.drawText(label, width / 2f, y0 + ih * 0.78f, text)
