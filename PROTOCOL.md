@@ -250,7 +250,10 @@ could not take before they were overwritten are counted in `DIAG.trc_lost`.
    OBD, ELM, VLINK, V-LINK, VGATE, ICAR, KONNWEI or CAR SCANNER), its address is kept in RAM and
    used for the next tries; every 10th try searches by name again. `elm_name_mismatch` is logged
    once with the real name.
-4. PIN `1234` first; on an authentication refusal it alternates with `0000`. Two refusals →
+4. If nothing matches by name, the strongest device that gave no name in the search (old
+   Bluetooth 2.0 scanners often don't) is tried by address. If it refuses the connection or doesn't
+   answer the AT commands, it is set aside (up to 4 such) and the next search tries another.
+5. PIN `1234` first; on an authentication refusal it alternates with `0000`. Two refusals →
    `elm_auth_failed`.
 
 ### 2.6 `S` — summaries

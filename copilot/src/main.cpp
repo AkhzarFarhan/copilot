@@ -571,6 +571,20 @@ uint32_t btScanAt = 0;
 int btScanN = -1;                 // -1: no scan yet
 char elmSeen[56] = "";            // "NAME MAC rssi" of the chosen device
 char guessMac[18] = "";           // a likely scanner under another name (RAM only)
+bool guessNameless = false;        // guessMac came from a device that gave no name
+bool lastConnByScan = false;       // the current session was opened via guessMac
+char badMac[4][18];                // nameless devices that turned out not to be the scanner
+int badMacN = 0;
+bool isBadMac(const char* m) { for (int i = 0; i < badMacN; i++) if (!strcasecmp(badMac[i], m)) return true; return false; }
+void rejectGuess(const char* why)
+{
+  if (!guessNameless || !guessMac[0]) return;
+  trace("BT", "%s is not the scanner (%s): next search tries another", guessMac, why);
+  strncpy(badMac[badMacN % 4], guessMac, 17); badMac[badMacN % 4][17] = 0;
+  if (badMacN < 4) badMacN++;
+  guessMac[0] = 0;
+  guessNameless = false;
+}
 volatile int authResult = -1;     // -1 none, 0 failed, 1 ok (from the GAP callback)
 
 // Event cooldowns (ESP-side; the app has its own debounce too)
@@ -1197,7 +1211,7 @@ const char* traceScan(bool connected)
   btScanAt = millis();
   btScanN = n;
   trace("BT", "scan saw %d device(s)", n);
-  int exact = -1, guess = -1;
+  int exact = -1, guess = -1, nameless = -1, namelessRssi = -1000;
   for (int i = 0; i < n && i < 20; i++)
   {
     BTAdvertisedDevice* dev = r->getDevice(i);
@@ -1208,8 +1222,26 @@ const char* traceScan(bool connected)
           dev->haveRSSI() ? (int)dev->getRSSI() : 0, dev->haveCOD() ? (unsigned long)dev->getCOD() : 0UL);
     if (exact < 0 && sameNameCI(nm.c_str(), cfg.elmName)) exact = i;
     else if (guess < 0 && !nm.empty() && looksLikeElm(nm.c_str())) guess = i;
+    else if (nm.empty() && !isBadMac(mac.c_str()))
+    {
+      // The library matches names only from the search itself; an old
+      // Bluetooth 2.0 scanner may not send its name there. Keep the strongest
+      // nameless device as a candidate; the AT commands confirm it.
+      int rs = dev->haveRSSI() ? (int)dev->getRSSI() : -999;
+      if (rs > namelessRssi) { namelessRssi = rs; nameless = i; }
+    }
   }
   int pick = exact >= 0 ? exact : guess;
+  if (pick < 0 && nameless >= 0 && !connected)
+  {
+    String mac = r->getDevice(nameless)->getAddress().toString();
+    strncpy(guessMac, mac.c_str(), sizeof(guessMac) - 1);
+    guessMac[sizeof(guessMac) - 1] = 0;
+    guessNameless = true;
+    snprintf(elmSeen, sizeof(elmSeen), "(no name) %s %d", guessMac, namelessRssi);
+    trace("BT", "no '%s' by name; trying the strongest device without a name, %s (rssi %d), next", cfg.elmName, guessMac, namelessRssi);
+    return "elm_not_found";
+  }
   if (pick < 0)
   {
     elmSeen[0] = 0;
@@ -1225,6 +1257,7 @@ const char* traceScan(bool connected)
   // name match is case-sensitive, and a guessed scanner has another name).
   strncpy(guessMac, mac.c_str(), sizeof(guessMac) - 1);
   guessMac[sizeof(guessMac) - 1] = 0;
+  guessNameless = false;
   if (pick == guess)
   {
     trace("BT", "no '%s', but '%s' looks like a scanner: trying %s next", cfg.elmName, nm.c_str(), guessMac);
@@ -1272,6 +1305,8 @@ bool elmConnect()
   int auth = authResult;
   trace("BT", "connect %s after %lu ms%s", ok ? "ok" : "failed", (unsigned long)(millis() - t0),
         auth == 0 ? ", PIN refused" : auth == 1 ? ", PIN accepted" : "");
+  lastConnByScan = byScan;
+  if (byScan && !ok) rejectGuess("connect failed");
   const char* failCode = byMac ? "elm_connect_failed" : "elm_not_found";
   if (!byMac && !byScan) failCode = traceScan(ok);
 
@@ -1473,6 +1508,7 @@ void obdTask(void*)
     if (!elmInit())
     {
       trace("OBD", "init failed: disconnecting, retry in 3 s");
+      if (lastConnByScan) rejectGuess("no reply to AT commands");
       SerialBT.disconnect(); vTaskDelay(pdMS_TO_TICKS(3000)); continue;
     }
 
