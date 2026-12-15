@@ -114,21 +114,45 @@ jobs:
           cache-read-only: ${{ github.ref != 'refs/heads/main' }}
 
       # Keep the runner's debug key between runs so the fallback signature stays
-      # the same and new APKs install over old ones. Not used once the release
-      # keystore secrets below are set.
+      # the same and new APKs install over old ones. Not used once DEBUG_KEYSTORE_BASE64
+      # or COPILOT_KEYSTORE_BASE64 secrets are set.
       - name: Restore debug signing key
         uses: actions/cache@v4
         with:
           path: ~/.android/debug.keystore
-          key: copilot-debug-keystore-v1
+          key: copilot-debug-keystore-v2
 
-      - name: Decode release keystore (only if the secret is set)
+      - name: Configure signing keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.COPILOT_KEYSTORE_BASE64 }}
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
           if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > "$RUNNER_TEMP/release.jks"
             echo "COPILOT_KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+            echo "Signing with COPILOT_KEYSTORE_BASE64 release keystore."
+          else
+            mkdir -p "$HOME/.android"
+            ks="$HOME/.android/debug.keystore"
+            if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
+              printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > "$ks"
+              echo "Signing with persistent DEBUG_KEYSTORE_BASE64 keystore."
+            elif [ ! -f "$ks" ]; then
+              keytool -genkeypair -noprompt \
+                -keystore "$ks" \
+                -storetype PKCS12 \
+                -storepass android \
+                -keypass android \
+                -alias androiddebugkey \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -dname "CN=Amaze Co-Pilot,O=Copilot,C=IN"
+              echo "Generated fallback debug keystore at $ks (will be cached)."
+            else
+              echo "Signing with cached fallback debug keystore at $ks."
+            fi
+            echo "COPILOT_DEBUG_KEYSTORE=$ks" >> "$GITHUB_ENV"
           fi
 
       - name: Build release APK
@@ -176,19 +200,26 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n1)
           badging=$("$bt/aapt2" dump badging "$RUNNER_TEMP/$name" | grep -E "^(package|sdkVersion|targetSdkVersion|application-label|launchable-activity|native-code)" | tr '\n' ' ')
-          signer=$("$bt/apksigner" verify --print-certs "$RUNNER_TEMP/$name" | grep -m1 "certificate DN" || echo "NOT SIGNED")
+          cert_info=$("$bt/apksigner" verify --print-certs "$RUNNER_TEMP/$name" || true)
+          signer=$(printf '%s\n' "$cert_info" | grep -m1 "certificate DN" || echo "NOT SIGNED")
+          signer_sha256=$(printf '%s\n' "$cert_info" | grep -m1 "SHA-256 digest" || echo "NO SHA-256")
+          if [ "$signer" = "NOT SIGNED" ]; then
+            echo "::error::Release APK is NOT signed!"
+            exit 1
+          fi
           files=$(unzip -l "$RUNNER_TEMP/$name" | tail -n1 | awk '{print $2" files, "$1" bytes uncompressed"}')
           dex=$(unzip -l "$RUNNER_TEMP/$name" | awk '/classes.*\.dex/{print $4" "$1}' | tr '\n' ' ')
           size=$(stat -c %s "$RUNNER_TEMP/$name")
           echo "::notice title=APK::$name, $size bytes. $files. dex: $dex"
           echo "::notice title=Badging::$badging"
-          echo "::notice title=Signature::$signer"
+          echo "::notice title=Signature::$signer | $signer_sha256"
           {
             echo "### $name ($size bytes)"
             echo "- $files"
             echo "- dex: $dex"
             echo "- $badging"
             echo "- $signer"
+            echo "- $signer_sha256"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4

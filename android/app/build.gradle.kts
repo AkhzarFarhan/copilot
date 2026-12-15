@@ -22,8 +22,9 @@ android {
 
     // Release signing comes from environment variables (the GitHub workflow fills
     // them from repository secrets). Without them a local release build stays
-    // unsigned; on GitHub (CI set) it falls back to the debug key so the APK installs.
+    // unsigned; on GitHub (CI set) it falls back to COPILOT_DEBUG_KEYSTORE or the debug key.
     val releaseKeystore = System.getenv("COPILOT_KEYSTORE_FILE")
+    val ciDebugKeystore = System.getenv("COPILOT_DEBUG_KEYSTORE")
     signingConfigs {
         if (releaseKeystore != null) {
             create("release") {
@@ -33,12 +34,21 @@ android {
                 keyPassword = System.getenv("COPILOT_KEY_PASSWORD")
             }
         }
+        if (ciDebugKeystore != null) {
+            create("ciDebug") {
+                storeFile = file(ciDebugKeystore)
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
+        }
     }
 
     buildTypes {
         release {
             signingConfig = when {
                 releaseKeystore != null -> signingConfigs.getByName("release")
+                ciDebugKeystore != null -> signingConfigs.getByName("ciDebug")
                 System.getenv("CI") != null -> signingConfigs.getByName("debug")
                 else -> null
             }

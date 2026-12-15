@@ -1,5 +1,7 @@
 package com.copilot.amaze.update
 
+import android.content.ActivityNotFoundException
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -512,12 +514,28 @@ class AppUpdater(
             val intent = Intent(Intent.ACTION_VIEW)
                 .setDataAndType(uri, ApkUpdateProvider.MIME_APK)
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                .apply { clipData = ClipData.newRawUri("update", uri) }
             return try {
                 Trace.log("OTA", "launching Android package installer for ${apkFile.name}")
                 ctx.startActivity(intent)
                 null
+            } catch (e: ActivityNotFoundException) {
+                Trace.log("OTA", "ACTION_VIEW installer unavailable (${e.javaClass.simpleName}: ${e.message}); trying ACTION_INSTALL_PACKAGE")
+                try {
+                    @Suppress("DEPRECATION")
+                    val fallback = Intent(Intent.ACTION_INSTALL_PACKAGE)
+                        .setData(uri)
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                        .putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true)
+                        .apply { clipData = ClipData.newRawUri("update", uri) }
+                    ctx.startActivity(fallback)
+                    null
+                } catch (e2: Exception) {
+                    Trace.log("OTA", "failed to launch fallback package installer: ${e2.javaClass.simpleName}: ${e2.message}")
+                    "Could not launch Android package installer"
+                }
             } catch (e: Exception) {
-                Trace.log("OTA", "failed to launch package installer: ${e.message}")
+                Trace.log("OTA", "failed to launch package installer: ${e.javaClass.simpleName}: ${e.message}")
                 "Could not launch Android package installer"
             }
         }

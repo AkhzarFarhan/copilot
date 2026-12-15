@@ -149,6 +149,7 @@ struct Config
   float brakeK1 = 1.9e-4f;      // brake heat model: °C per joule into the brakes
   float brakeK2 = 0.004f;       // brake heat model: cooling rate (1/s)
   int imuOut = 1;               // 1 = stream raw IMU lines (app turns off when not logging)
+  int elmChan = 0;              // cached RFCOMM channel (1..30) to skip SDP; 0 = run SDP
 };
 Config cfg;
 Preferences prefs;
@@ -188,6 +189,8 @@ void loadConfig()
     if (cfg.brakeK2 < 0) cfg.brakeK2 = 0.004f;
     if (cfg.imuOut != 0 && cfg.imuOut != 1) cfg.imuOut = 1;
     if (cfg.elmName[0] == 0) strcpy(cfg.elmName, "OBDII");
+    cfg.elmMac[sizeof(cfg.elmMac) - 1] = 0;
+    if (cfg.elmChan < 0 || cfg.elmChan > 30) cfg.elmChan = 0;
     if (shortBlob)
     {
       prefs.end(); saveConfig(); return;
@@ -646,6 +649,11 @@ char elmSeen[56] = "";            // "NAME MAC rssi" of the chosen device
 char guessMac[18] = "";           // a likely scanner under another name (RAM only)
 bool guessNameless = false;        // guessMac came from a device that gave no name
 bool lastConnByScan = false;       // the current session was opened via guessMac
+char lastConnMac[18] = "";        // MAC string of the current BT connection attempt
+volatile int lastSdpChan = 0;     // RFCOMM channel reported by ESP_SPP_DISCOVERY_COMP_EVT
+int lastUsedChan = 0;             // channel argument passed to SerialBT.connect(mac, chan)
+int directChanFails = 0;          // consecutive direct-channel failures; >=1 falls back to SDP
+int macFailStreak = 0;            // consecutive saved-MAC failures; every 4th triggers a scan
 char badMac[4][18];                // nameless devices that turned out not to be the scanner
 int badMacN = 0;
 bool isBadMac(const char* m) { for (int i = 0; i < badMacN; i++) if (!strcasecmp(badMac[i], m)) return true; return false; }
@@ -1287,7 +1295,7 @@ bool looksLikeElm(const char* name)
 // After an inquiry (connect by name): trace every device seen, remember the
 // scanner's address, and pick a likely scanner with another name.
 // Returns the failure code to log if the connect failed.
-const char* traceScan(bool connected)
+const char* traceScan(bool connected, bool scanOnly = false)
 {
   BTScanResults* r = SerialBT.getScanResults();
   int n = r ? r->getCount() : 0;
@@ -1335,7 +1343,12 @@ const char* traceScan(bool connected)
   std::string nm = dev->getName();
   String mac = dev->getAddress().toString();
   snprintf(elmSeen, sizeof(elmSeen), "%.24s %s %d", nm.c_str(), mac.c_str(), dev->haveRSSI() ? (int)dev->getRSSI() : 0);
-  if (connected) return "";
+  if (connected)
+  {
+    strncpy(lastConnMac, mac.c_str(), sizeof(lastConnMac) - 1);
+    lastConnMac[sizeof(lastConnMac) - 1] = 0;
+    return "";
+  }
   // Seen but not connected: next time connect by its address (the library's
   // name match is case-sensitive, and a guessed scanner has another name).
   strncpy(guessMac, mac.c_str(), sizeof(guessMac) - 1);
@@ -1353,8 +1366,44 @@ const char* traceScan(bool connected)
       diagLog(LOG_W, "elm_name_mismatch", detail);
     }
   }
+  else if (scanOnly) trace("BT", "found '%s' at %s: connecting", nm.c_str(), guessMac);
   else trace("BT", "'%s' seen at %s but the connect failed: trying its address next", nm.c_str(), guessMac);
   return "elm_connect_failed";
+}
+
+portMUX_TYPE scanHitMux = portMUX_INITIALIZER_UNLOCKED;
+char scanHitMac[18] = "";
+volatile bool scanHitExact = false;
+
+bool fastScanForElm(uint32_t maxMs = 8000)
+{
+  portENTER_CRITICAL(&scanHitMux);
+  scanHitMac[0] = 0;
+  scanHitExact = false;
+  portEXIT_CRITICAL(&scanHitMux);
+  SerialBT.discoverClear();
+  if (!SerialBT.discoverAsync([](BTAdvertisedDevice* dev) {
+    if (!dev || !dev->haveName()) return;
+    std::string nm = dev->getName();
+    if (!sameNameCI(nm.c_str(), cfg.elmName)) return;
+    String mac = dev->getAddress().toString();
+    portENTER_CRITICAL(&scanHitMux);
+    if (!scanHitExact)
+    {
+      strncpy(scanHitMac, mac.c_str(), sizeof(scanHitMac) - 1);
+      scanHitMac[sizeof(scanHitMac) - 1] = 0;
+      scanHitExact = true;
+    }
+    portEXIT_CRITICAL(&scanHitMux);
+  }, (int)maxMs))
+  {
+    return false;
+  }
+  uint32_t t0 = millis();
+  while (!scanHitExact && millis() - t0 < maxMs) vTaskDelay(pdMS_TO_TICKS(50));
+  SerialBT.discoverAsyncStop();
+  vTaskDelay(pdMS_TO_TICKS(150));
+  return true;
 }
 
 const char* elmPin = "1234";
@@ -1365,33 +1414,89 @@ bool elmConnect()
   static uint32_t tries = 0;
   tries++;
   uint8_t mac[6];
-  bool ok;
-  bool byMac = cfg.elmMac[0] && parseMac(cfg.elmMac, mac);
+  bool ok = false;
+  bool forceScan = (macFailStreak >= 3 && (macFailStreak % 4) == 3);
+  bool byMac = !forceScan && cfg.elmMac[0] && parseMac(cfg.elmMac, mac);
   // A scanned address is used until every 10th try, which searches by name again.
-  bool byScan = !byMac && guessMac[0] && tries % 10 != 0 && parseMac(guessMac, mac);
+  bool byScan = !byMac && !forceScan && guessMac[0] && tries % 10 != 0 && parseMac(guessMac, mac);
+  lastSdpChan = 0;
+  lastUsedChan = 0;
+  lastConnMac[0] = 0;
   emitStatus("connecting");
   setPhase(byMac || byScan ? "connect" : "scan");
   authResult = -1;
+  const char* failCode = byMac ? "elm_connect_failed" : "elm_not_found";
+  bool scanTraced = false;
   uint32_t t0 = millis();
   if (byMac || byScan)
   {
-    trace("BT", "try %lu: connect to %s (%s), PIN %s", (unsigned long)tries, byMac ? cfg.elmMac : guessMac,
-          byMac ? "elm_mac" : "from scan", elmPin);
-    ok = SerialBT.connect(mac);
+    const char* target = byMac ? cfg.elmMac : guessMac;
+    strncpy(lastConnMac, target, sizeof(lastConnMac) - 1);
+    lastConnMac[sizeof(lastConnMac) - 1] = 0;
+    int useChan = (byMac && cfg.elmChan >= 1 && cfg.elmChan <= 30 && directChanFails == 0) ? cfg.elmChan : 0;
+    lastUsedChan = useChan;
+    if (useChan > 0)
+      trace("BT", "try %lu: connect to %s (%s ch %d), PIN %s", (unsigned long)tries, target,
+            byMac ? "elm_mac" : "from scan", useChan, elmPin);
+    else
+      trace("BT", "try %lu: connect to %s (%s), PIN %s", (unsigned long)tries, target,
+            byMac ? "elm_mac" : "from scan", elmPin);
+    ok = SerialBT.connect(mac, useChan);
+    if (!ok)
+    {
+      if (useChan > 0) directChanFails++;
+      if (byMac) macFailStreak++;
+    }
+    else
+    {
+      directChanFails = 0;
+    }
   }
   else
   {
-    trace("BT", "try %lu: search for '%s' and connect (up to 32 s), PIN %s", (unsigned long)tries, cfg.elmName, elmPin);
-    SerialBT.discoverClear();
-    ok = SerialBT.connect(String(cfg.elmName));
+    trace("BT", "try %lu: fast scan for '%s' (up to 8 s), PIN %s", (unsigned long)tries, cfg.elmName, elmPin);
+    if (fastScanForElm(8000))
+    {
+      scanTraced = true;
+      failCode = traceScan(false, true);
+      portENTER_CRITICAL(&scanHitMux);
+      bool gotExact = scanHitExact && scanHitMac[0];
+      if (gotExact)
+      {
+        strncpy(guessMac, scanHitMac, sizeof(guessMac) - 1);
+        guessMac[sizeof(guessMac) - 1] = 0;
+        guessNameless = false;
+      }
+      portEXIT_CRITICAL(&scanHitMux);
+      if (guessMac[0] && parseMac(guessMac, mac))
+      {
+        byScan = true;
+        setPhase("connect");
+        strncpy(lastConnMac, guessMac, sizeof(lastConnMac) - 1);
+        lastConnMac[sizeof(lastConnMac) - 1] = 0;
+        trace("BT", "connect to scanned %s, PIN %s", guessMac, elmPin);
+        ok = SerialBT.connect(mac, 0);
+      }
+    }
+    else
+    {
+      trace("BT", "try %lu: search for '%s' and connect (up to 32 s), PIN %s", (unsigned long)tries, cfg.elmName, elmPin);
+      SerialBT.discoverClear();
+      ok = SerialBT.connect(String(cfg.elmName));
+    }
   }
   int auth = authResult;
   trace("BT", "connect %s after %lu ms%s", ok ? "ok" : "failed", (unsigned long)(millis() - t0),
         auth == 0 ? ", PIN refused" : auth == 1 ? ", PIN accepted" : "");
   lastConnByScan = byScan;
-  if (byScan && !ok) rejectGuess("connect failed");
-  const char* failCode = byMac ? "elm_connect_failed" : "elm_not_found";
-  if (!byMac && !byScan) failCode = traceScan(ok);
+  char failedScanMac[18] = "";
+  if (byScan && !ok)
+  {
+    strncpy(failedScanMac, guessMac, sizeof(failedScanMac) - 1);
+    failedScanMac[sizeof(failedScanMac) - 1] = 0;
+    rejectGuess("connect failed");
+  }
+  if (!byMac && !byScan && !scanTraced) failCode = traceScan(ok);
 
   if (auth == 0)
   {
@@ -1407,9 +1512,10 @@ bool elmConnect()
   {
     emitStatus("connect_failed");
     char detail[40];
-    if (!strcmp(failCode, "elm_auth_failed")) snprintf(detail, sizeof(detail), "%s", byMac ? cfg.elmMac : guessMac[0] ? guessMac : cfg.elmName);
+    if (!strcmp(failCode, "elm_auth_failed"))
+      snprintf(detail, sizeof(detail), "%s", byMac ? cfg.elmMac : failedScanMac[0] ? failedScanMac : guessMac[0] ? guessMac : cfg.elmName);
     else if (byMac) snprintf(detail, sizeof(detail), "%s", cfg.elmMac);
-    else if (byScan) snprintf(detail, sizeof(detail), "scanned %s", guessMac);
+    else if (byScan) snprintf(detail, sizeof(detail), "scanned %s", failedScanMac[0] ? failedScanMac : lastConnMac);
     else snprintf(detail, sizeof(detail), "name %.15s, %d seen", cfg.elmName, btScanN);
     elmFailed(failCode, detail);
     return false;
@@ -1427,6 +1533,8 @@ void sppEvent(esp_spp_cb_event_t ev, esp_spp_cb_param_t* p)
     case ESP_SPP_INIT_EVT: trace("BT", "spp init, status %d", (int)p->init.status); break;
     case ESP_SPP_DISCOVERY_COMP_EVT:
     {
+      if (p->disc_comp.status == ESP_SPP_SUCCESS && p->disc_comp.scn_num > 0)
+        lastSdpChan = (int)p->disc_comp.scn[0];
       char ch[48] = "";
       size_t len = 0;
       for (int i = 0; i < p->disc_comp.scn_num && len < sizeof(ch) - 8; i++)
@@ -1476,11 +1584,11 @@ uint32_t elmReconnects = 0;      // successful connections after the first
 bool elmInit()
 {
   String r;
-  vTaskDelay(pdMS_TO_TICKS(350));
+  vTaskDelay(pdMS_TO_TICKS(200));
   while (SerialBT.available()) SerialBT.read();
 
-  bool zOk = elmCmd("ATZ", r, 2500);
-  vTaskDelay(pdMS_TO_TICKS(350));
+  bool zOk = elmCmd("ATZ", r, 1800);
+  vTaskDelay(pdMS_TO_TICKS(200));
   while (SerialBT.available()) SerialBT.read();
   if (!zOk)
   {
@@ -1501,24 +1609,24 @@ bool elmInit()
     elmFailed("elm_no_at", "ATE0");
     return false;
   }
-  vTaskDelay(pdMS_TO_TICKS(40));
+  vTaskDelay(pdMS_TO_TICKS(20));
 
   const char* optInit[] = {"ATL0", "ATS0", "ATH0", "ATCAF1", "ATAT2"};
   for (auto c : optInit)
   {
-    if (!elmCmd(c, r, 1000))
+    if (!elmCmd(c, r, 500))
     {
       trace("ELM", "optional %s ignored; continuing", c);
-      vTaskDelay(pdMS_TO_TICKS(80));
+      vTaskDelay(pdMS_TO_TICKS(50));
       while (SerialBT.available()) SerialBT.read();
     }
     else
     {
-      vTaskDelay(pdMS_TO_TICKS(40));
+      vTaskDelay(pdMS_TO_TICKS(20));
     }
   }
   elmCmd(cfg.protoKnown ? "ATSP6" : "ATSP0", r, 1200);
-  vTaskDelay(pdMS_TO_TICKS(40));
+  vTaskDelay(pdMS_TO_TICKS(20));
 
   // Reconnect after a dropout: the ECU and adapter haven't changed, so reuse the
   // discovery and speed-test results from this boot. Only confirm the ECU answers.
@@ -1578,16 +1686,21 @@ bool elmInit()
 
   // Speed tests: plain vs response-count suffix vs multi-PID
   uint32_t t0 = millis(); int okPlain = 0;
-  for (int i = 0; i < 5; i++) if (elmCmd("010C", r, 500) && elmReplyOk(r)) okPlain++;
+  for (int i = 0; i < 3; i++) if (elmCmd("010C", r, 500) && elmReplyOk(r)) okPlain++;
   uint32_t tPlain = millis() - t0;
   t0 = millis(); int okSfx = 0;
-  for (int i = 0; i < 5; i++) if (elmCmd("010C1", r, 500) && elmReplyOk(r) && r.indexOf("410C") >= 0) okSfx++;
+  for (int i = 0; i < 3; i++)
+  {
+    if (elmCmd("010C1", r, 500) && elmReplyOk(r) && r.indexOf("410C") >= 0) okSfx++;
+    else break;
+  }
   uint32_t tSfx = millis() - t0;
-  useCountSuffix = (okSfx == 5 && tSfx < tPlain);
+  useCountSuffix = (okSfx == 3 && tSfx < tPlain);
   float v[8]; uint8_t p[8];
   useMulti = elmCmd(useCountSuffix ? "010C0D1104" "1" : "010C0D1104", r, 800) && elmReplyOk(r) &&
   parseMode01(elmJoin(r), v, p, 8) >= 4;
-  d["ms_plain5"] = tPlain; d["ms_suffix5"] = tSfx;
+  d["ms_plain5"] = (tPlain * 5 + 1) / 3;
+  d["ms_suffix5"] = okSfx == 3 ? (tSfx * 5 + 1) / 3 : tSfx;
   d["suffix"] = useCountSuffix; d["multi"] = useMulti;
   emitJsonCached(d, lastDiscovery);
   discoveryDone = true;
@@ -1630,6 +1743,29 @@ void obdTask(void*)
       SerialBT.disconnect(); vTaskDelay(pdMS_TO_TICKS(3000)); continue;
     }
 
+    macFailStreak = 0;
+    directChanFails = 0;
+    {
+      int learnedChan = lastSdpChan > 0 ? lastSdpChan : lastUsedChan;
+      bool changed = false;
+      if (lastConnMac[0] && strcasecmp(lastConnMac, cfg.elmMac) != 0)
+      {
+        strncpy(cfg.elmMac, lastConnMac, sizeof(cfg.elmMac) - 1);
+        cfg.elmMac[sizeof(cfg.elmMac) - 1] = 0;
+        changed = true;
+      }
+      if (learnedChan >= 1 && learnedChan <= 30 && learnedChan != cfg.elmChan)
+      {
+        cfg.elmChan = learnedChan;
+        changed = true;
+      }
+      if (changed)
+      {
+        saveConfig();
+        trace("BT", "saved scanner %s ch %d for fast connect", cfg.elmMac, cfg.elmChan);
+      }
+    }
+
     static bool firstSession = true;
     if (!firstSession) elmReconnects++;
     {
@@ -1640,11 +1776,9 @@ void obdTask(void*)
       elmFailStreak = 0;
     }
     portENTER_CRITICAL(&obdMux); obd.connected = true; portEXIT_CRITICAL(&obdMux);
-    setPhase("doctor");
-    runEngineDoctor(true, firstSession);
-    firstSession = false;
     setPhase("run");
     elmVerbose = false;
+    bool needInitialDoctor = true, didFirstFast = false;
     uint32_t sumAt = millis(), sumReq = obdReq, sumFail = obdFail;
 
     // Two-lane scheduler
@@ -1687,6 +1821,17 @@ void obdTask(void*)
       {
         elmVerbose = true;
         reqReadDtc = false; runEngineDoctor(false, true);
+      }
+      if (needInitialDoctor && didFirstFast)
+      {
+        needInitialDoctor = false;
+        setPhase("doctor");
+        elmVerbose = true;
+        runEngineDoctor(true, firstSession);
+        firstSession = false;
+        setPhase("run");
+        rateT0 = millis();
+        fastCount = 0;
       }
       elmVerbose = false;
 
@@ -1743,6 +1888,7 @@ void obdTask(void*)
         if (slow[pick].pid == 0xFF) queryVoltage();
       else queryPids(&slow[pick].pid, 1, false);
       }
+      didFirstFast = true;
     }
 
     portENTER_CRITICAL(&obdMux); obd.connected = false; portEXIT_CRITICAL(&obdMux);
@@ -3352,7 +3498,7 @@ void emitConfig()
   th["road_thr"] = cfg.roadThrBase; th["road_thr_kmh"] = cfg.roadThrPerKmh; th["scrape_thr"] = cfg.scrapeThr;
   th["rb_drop"] = cfg.rbDropG; th["rb_hold_ms"] = cfg.rbHoldMs;
   th["ac_delta"] = cfg.acDelta; th["ac_vent_max"] = cfg.acVentMax; th["ac_cabin_min"] = cfg.acCabinMin;
-  th["brake_k1"] = cfg.brakeK1; th["brake_k2"] = cfg.brakeK2; d["elm_mac"] = cfg.elmMac; d["elm_name"] = cfg.elmName;
+  th["brake_k1"] = cfg.brakeK1; th["brake_k2"] = cfg.brakeK2; d["elm_mac"] = cfg.elmMac; d["elm_chan"] = cfg.elmChan; d["elm_name"] = cfg.elmName;
   d["ina"] = inaOk; d["ds"] = dsCount; d["mpu"] = mpuOk; d["oled"] = oledOk;
   d["imu_out"] = cfg.imuOut;
   emitJson(d);
@@ -3456,6 +3602,10 @@ void handleCommand(const char* line)
   else if (!strcmp(cmd, "elm_mac"))
   {
     strncpy(cfg.elmMac, d["mac"] | "", sizeof(cfg.elmMac) - 1);
+    cfg.elmMac[sizeof(cfg.elmMac) - 1] = 0;
+    cfg.elmChan = 0;
+    directChanFails = 0;
+    macFailStreak = 0;
     guessMac[0] = 0;
     saveConfig();
     trace("APP", "elm_mac set to '%s'", cfg.elmMac);
@@ -3467,6 +3617,9 @@ void handleCommand(const char* line)
     if (!nm[0]) nm = "OBDII";
     strncpy(cfg.elmName, nm, sizeof(cfg.elmName) - 1);
     cfg.elmName[sizeof(cfg.elmName) - 1] = 0;
+    cfg.elmChan = 0;
+    directChanFails = 0;
+    macFailStreak = 0;
     guessMac[0] = 0;
     saveConfig();
     trace("APP", "elm_name set to '%s'", cfg.elmName);
