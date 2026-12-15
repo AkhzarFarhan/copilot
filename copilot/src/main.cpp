@@ -1,3 +1,4 @@
+// Firmware copilot-1.2 · code last changed 2026-12-15 09:23 IST (nameless-scanner fallback)
 /*
 * Honda Amaze (2013 1.2L i-VTEC, L12B3) Smart Co-Pilot — full ESP32 firmware
 * ===========================================================================
@@ -3510,7 +3511,7 @@ void setup()
 
   JsonDocument d;
   d["k"] = "D"; d["type"] = "BOOT"; d["t"] = millis();
-  d["fw"] = "copilot-1.2"; d["boots"] = ctr.boots;
+  d["fw"] = "copilot-1.2"; d["build"] = __DATE__ " " __TIME__; d["boots"] = ctr.boots;
   d["rst"] = (int)bootReset; d["rst_name"] = resetName(bootReset);
   d["trip_restored"] = tripRestored;
   emitJsonCached(d, lastBoot);
