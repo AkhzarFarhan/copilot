@@ -20,6 +20,8 @@ class Prefs(context: Context) {
     @Volatile var pillCompact: Boolean = sp.getBoolean("pill_compact", false); private set
     @Volatile var theme: String = sp.getString("theme", "auto") ?: "auto"; private set
     @Volatile var alwaysEfficiency: Boolean = sp.getBoolean("always_eff", false); private set
+    /** Drive screen layout: cockpit, cluster, calm, eco or classic. */
+    @Volatile var dashStyle: String = sp.getString("dash_style", "cockpit") ?: "cockpit"; private set
     @Volatile var onboarded: Boolean = sp.getBoolean("onboarded", false); private set
     @Volatile var lastLat: Double? = sp.getString("last_lat", null)?.toDoubleOrNull(); private set
     @Volatile var lastLon: Double? = sp.getString("last_lon", null)?.toDoubleOrNull(); private set
@@ -41,6 +43,7 @@ class Prefs(context: Context) {
     fun setPillCompact(v: Boolean) { pillCompact = v; sp.edit().putBoolean("pill_compact", v).apply() }
     fun setTheme(v: String) { theme = v; sp.edit().putString("theme", v).apply() }
     fun setAlwaysEfficiency(v: Boolean) { alwaysEfficiency = v; sp.edit().putBoolean("always_eff", v).apply() }
+    fun setDashStyle(v: String) { dashStyle = v; sp.edit().putString("dash_style", v).apply() }
     fun setOnboarded(v: Boolean) { onboarded = v; sp.edit().putBoolean("onboarded", v).apply() }
 
     fun setLastLocation(lat: Double, lon: Double) {

@@ -115,6 +115,12 @@ class SettingsScreen(host: Host, private val onThemeChanged: () -> Unit) : Scree
         display.addView(Segmented(ctx, listOf("Auto", "Light", "Dark"), themes.indexOf(prefs.theme).coerceAtLeast(0)) { i ->
             prefs.setTheme(themes[i]); onThemeChanged()
         }, Kit.lp(topDp = 8))
+        display.addView(Kit.text(ctx, "Dashboard", 20f, Theme.p.ink), Kit.lp(topDp = 16))
+        display.addView(Kit.text(ctx, "How the Drive screen looks. Each one works in light and dark.", 16f, Theme.p.ink3), Kit.lp(topDp = 2))
+        val styles = listOf("cockpit", "cluster", "calm", "eco", "classic")
+        display.addView(Segmented(ctx, listOf("Cockpit", "Cluster", "Calm", "Eco", "Classic"), styles.indexOf(prefs.dashStyle).coerceAtLeast(0)) { i ->
+            prefs.setDashStyle(styles[i])
+        }, Kit.lp(topDp = 8))
         display.addView(Kit.text(ctx, "Centre panel", 20f, Theme.p.ink), Kit.lp(topDp = 16))
         display.addView(Segmented(ctx, listOf("Adaptive", "Always efficiency"), if (prefs.alwaysEfficiency) 1 else 0) { i ->
             prefs.setAlwaysEfficiency(i == 1)

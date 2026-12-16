@@ -203,6 +203,7 @@ class MainActivity : Activity(), Host, DriveView.Actions {
         } else if (i == 0) {
             val d = DriveView(this, this)
             d.oledPage = oledPage
+            d.style = engine.prefs.dashStyle
             drive = d
             content.addView(d, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
             titleView.text = ""

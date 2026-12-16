@@ -6,6 +6,7 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import android.graphics.Typeface
 import android.text.TextPaint
 import android.text.TextUtils
 import android.view.MotionEvent
@@ -15,8 +16,12 @@ import com.copilot.amaze.core.FocusMode
 import com.copilot.amaze.core.LinkState
 import com.copilot.amaze.core.Snapshot
 import com.copilot.amaze.ui.widgets.Chip
+import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sin
 
 /**
  * The Drive screen (ANDROID_UI_SPEC 5.1): gear card, adaptive Focus panel,
@@ -70,8 +75,11 @@ class DriveView(ctx: Context, private val actions: Actions) : View(ctx) {
     var oledPage = 0
 
     fun bind(s: Snapshot) {
+        snap = s
+        sample(s)
         val m = build(s)
-        if (m != model) {
+        // The styles show live numbers and trends beyond the model, so they redraw on every snapshot.
+        if (m != model || style != "classic") {
             model = m
             invalidate()
         }
@@ -275,6 +283,11 @@ class DriveView(ctx: Context, private val actions: Actions) : View(ctx) {
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         val d = Ui.density
         u = min(w / (880f * d), h / (496f * d)).coerceIn(0.45f, 1.5f) * d
+        layoutClassic(w, h)
+    }
+
+    /** The Classic layout's rectangles. The other styles reuse some of them, so this runs before Classic draws. */
+    private fun layoutClassic(w: Int, h: Int) {
         val g = 16 * u
         val bh = 104 * u
         val mainH = h - bh - g
@@ -297,6 +310,16 @@ class DriveView(ctx: Context, private val actions: Actions) : View(ctx) {
             drawEmpty(c, e)
             return
         }
+        val s = snap
+        if (s != null) {
+            when (style) {
+                "cockpit" -> { drawCockpit(c, m, s); return }
+                "cluster" -> { drawCluster(c, m, s); return }
+                "calm" -> { drawCalm(c, m, s); return }
+                "eco" -> { drawEco(c, m, s); return }
+            }
+        }
+        layoutClassic(width, height)
         card(c, gearR)
         card(c, focusR)
         drawGear(c, m)
@@ -596,6 +619,607 @@ class DriveView(ctx: Context, private val actions: Actions) : View(ctx) {
             }
             c.drawCircle(x(ect), cy, 8 * u, fill)
         }
+    }
+
+    // ------------------------------------------------------------------ dashboard styles
+
+    /** Drive screen layout chosen in Settings: cockpit, cluster, calm, eco or classic. */
+    var style: String = "cockpit"
+        set(v) { if (field != v) { field = v; invalidate() } }
+
+    private var snap: Snapshot? = null
+    private val light: Typeface by lazy { Typeface.create("sans-serif-light", Typeface.NORMAL) }
+    private val ra = RectF()
+    private val rb = RectF()
+    private val rc = RectF()
+
+    /** One minute of a signal, sampled twice a second, for the Cluster sparklines. */
+    private class Spark(val cap: Int) {
+        private val v = FloatArray(cap)
+        private var head = 0
+        var count = 0
+            private set
+
+        fun add(x: Double?) {
+            v[head] = x?.toFloat() ?: Float.NaN
+            head = (head + 1) % cap
+            if (count < cap) count++
+        }
+
+        /** Oldest first, i in 0 until count. */
+        operator fun get(i: Int): Float = v[(head - count + i + cap * 2) % cap]
+    }
+
+    private class Sig(val name: String, val unit: String, val lo: Float, val hi: Float, val fmt: (Double?) -> String)
+
+    private val sigs = listOf(
+        Sig("RPM", "rpm", 0f, 7000f) { Fmt.rpm(it) },
+        Sig("THROTTLE", "%", 0f, 100f) { Fmt.int(it) },
+        Sig("LOAD", "%", 0f, 100f) { Fmt.int(it) },
+        Sig("MAP", "kPa", 20f, 105f) { Fmt.int(it) },
+        Sig("ECONOMY", "km/L", 0f, 30f) { Fmt.one(it) },
+        Sig("FUEL FLOW", "L/h", 0f, 6f) { Fmt.one(it) },
+        Sig("COOLANT", "°C", 40f, 120f) { Fmt.celsius(it) },
+        Sig("INTAKE AIR", "°C", 0f, 70f) { Fmt.celsius(it) },
+        Sig("FUEL TRIM", "%", -20f, 20f) { Fmt.signedOne(it) },
+        Sig("GRADE", "", -10f, 10f) { Fmt.grade(it) },
+        Sig("BRAKE HEAT", "", 0f, 100f) { Fmt.int(it) },
+        Sig("BATTERY", "V", 11f, 15f) { Fmt.one(it) }
+    )
+    private val sparks = Array(sigs.size) { Spark(120) }
+    private var lastSample = 0L
+
+    private fun clusterValues(s: Snapshot): List<Double?> = listOf(
+        s.rpm, s.thr, s.lod, s.map, s.t?.kml, s.t?.lph, s.ect, s.iat, s.trimTotal, s.t?.grade, s.t?.brakeIdx, s.batteryV
+    )
+
+    private fun sample(s: Snapshot) {
+        if (s.now >= lastSample && s.now - lastSample < 500) return
+        lastSample = s.now
+        val vals = clusterValues(s)
+        for (i in sparks.indices) sparks[i].add(vals[i])
+    }
+
+    private fun redline(s: Snapshot): Double = s.cfgNum("redline")?.takeIf { it > 1000 } ?: 5700.0
+
+    /** 0 normal, 1 warn, 2 critical, for the Cluster tile at [i]. */
+    private fun level(i: Int, x: Double?, s: Snapshot): Int {
+        if (x == null) return 0
+        val running = (s.rpm ?: 0.0) > 400
+        return when (i) {
+            0 -> if (x >= redline(s)) 1 else 0
+            6 -> if (x >= 103) 2 else if (x >= 100) 1 else 0
+            7 -> if (x >= 60) 1 else 0
+            8 -> if (abs(x) >= 15) 1 else 0
+            10 -> if (x >= 80) 2 else if (x >= 60) 1 else 0
+            11 -> if (running && x < 12.0) 2 else if (running && x < 12.4) 1 else 0
+            else -> 0
+        }
+    }
+
+    private fun alertOn(s: Snapshot) = s.app.focus == FocusMode.COOLANT || (s.ect ?: 0.0) >= 103
+
+    private fun obdText(s: Snapshot) = "OBD ${Fmt.one(s.obdHz)} Hz"
+
+    // ---- A · Cockpit: gear and coolant | rev dial with speed | focus, grade, battery
+
+    private fun drawCockpit(c: Canvas, m: Model, s: Snapshot) {
+        val p = Theme.p
+        val g = 14 * u
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val bh = 80 * u
+        val mainH = h - bh - g
+        val leftW = (w - 2 * g) * 0.22f
+        val rightW = (w - 2 * g) * 0.32f
+        val dialW = w - 2 * g - leftW - rightW
+        val alert = alertOn(s)
+
+        gearR.set(0f, 0f, leftW, mainH * 0.56f)
+        card(c, gearR)
+        drawGear(c, m)
+        ra.set(0f, gearR.bottom + g, leftW, mainH)
+        coolantMini(c, ra, m)
+
+        rb.set(leftW + g, 0f, leftW + g + dialW, mainH)
+        revDial(c, rb, s, alert)
+
+        val tileH = max(96 * u, mainH * 0.27f)
+        focusR.set(rb.right + g, 0f, w, mainH - tileH - g)
+        card(c, focusR)
+        m.focus?.let { drawFocus(c, it.copy(speed = null, heroSize = min(it.heroSize, 56f))) }
+        val tw = (focusR.width() - g) / 2
+        rc.set(focusR.left, mainH - tileH, focusR.left + tw, mainH)
+        miniTile(c, rc, "GRADE", m.grade, "", m.gradeColor)
+        rc.set(focusR.left + tw + g, mainH - tileH, w, mainH)
+        miniTile(c, rc, "BATTERY", m.batt, "V", m.battColor)
+
+        ra.set(0f, h - bh, w, h)
+        strip(c, ra, m.trip, if (m.trip.contains("--")) p.ink3 else p.ink, obdText(s), m.oled, true)
+    }
+
+    private fun coolantMini(c: Canvas, r: RectF, m: Model) {
+        val p = Theme.p
+        card(c, r)
+        val pad = 16 * u
+        val lb = r.top + pad + 11 * u
+        label(c, "COOLANT", r.left + pad, lb)
+        txt.typeface = Ui.medium; txt.textSize = 15 * u; txt.color = m.ectStateColor; txt.textAlign = Paint.Align.RIGHT
+        c.drawText(m.ectState, r.right - pad, lb, txt)
+        txt.textAlign = Paint.Align.LEFT
+        val top = lb + 14 * u
+        val radius = min(r.width() * 0.30f, (r.bottom - pad - top) * 0.55f)
+        if (radius < 16 * u) return
+        val cx = r.centerX()
+        val cy = top + radius + 9 * u
+        val frac = m.ect?.let { ((it.coerceIn(40.0, 120.0) - 40) / 80).toFloat() }
+        arc(c, cx, cy, radius, 12 * u, 150f, 240f, frac, zoneColor(m.ect))
+        txt.textAlign = Paint.Align.CENTER
+        txt.typeface = Ui.bold
+        txt.textSize = min(34 * u, radius * 0.62f)
+        txt.color = m.ectColor
+        c.drawText(m.ectText, cx, centerBase(cy), txt)
+        txt.typeface = Ui.medium; txt.textSize = 14 * u; txt.color = p.ink3
+        c.drawText("°C", cx, cy + radius * 0.72f, txt)
+        txt.textAlign = Paint.Align.LEFT
+    }
+
+    private fun revDial(c: Canvas, r: RectF, s: Snapshot, alert: Boolean) {
+        val p = Theme.p
+        card(c, r)
+        val pad = 20 * u
+        label(c, "RPM ×1000", r.left + pad, r.top + pad + 11 * u)
+        val red = redline(s)
+        val n = max(7, ceil((red + 1000) / 1000).toInt())
+        val maxR = n * 1000.0
+        val sw = 20 * u
+        val radius = min(r.width(), r.height()) * 0.40f
+        val cx = r.centerX()
+        val cy = r.centerY() + radius * 0.06f
+        fun ang(v: Double) = 135f + (v.coerceIn(0.0, maxR) / maxR * 270).toFloat()
+        val rpm = s.rpm
+        val col = if (alert || (rpm != null && rpm >= red)) p.crit else p.accent
+        arc(c, cx, cy, radius, sw, 135f, 270f, rpm?.let { (it / maxR).toFloat() }, col)
+        // Redline band just outside the track
+        stroke.strokeCap = Paint.Cap.BUTT
+        stroke.strokeWidth = 5 * u
+        stroke.color = p.crit
+        tmp.set(cx - radius, cy - radius, cx + radius, cy + radius)
+        tmp.inset(-(sw / 2 + 7 * u), -(sw / 2 + 7 * u))
+        c.drawArc(tmp, ang(red), 405f - ang(red), false, stroke)
+        // Ticks and numbers every 1000 rpm
+        txt.typeface = Ui.medium
+        txt.textSize = 15 * u
+        txt.textAlign = Paint.Align.CENTER
+        val r1 = radius - sw / 2 - 6 * u
+        val r2 = r1 - 10 * u
+        val r3 = r2 - 14 * u
+        for (k in 0..n) {
+            val a = Math.toRadians(ang(k * 1000.0).toDouble())
+            val ca = cos(a).toFloat()
+            val sa = sin(a).toFloat()
+            val hot = k * 1000.0 >= red
+            stroke.strokeWidth = 2 * u
+            stroke.color = if (hot) p.crit else p.lineStrong
+            c.drawLine(cx + ca * r1, cy + sa * r1, cx + ca * r2, cy + sa * r2, stroke)
+            txt.color = if (hot) p.critText else p.ink3
+            c.drawText(k.toString(), cx + ca * r3, centerBase(cy + sa * r3), txt)
+        }
+        // Speed in the middle, rpm in the gap at the bottom
+        val sp = s.t?.spd
+        txt.typeface = Ui.bold
+        txt.textSize = min(96 * u, radius * 0.58f)
+        txt.color = if (sp == null) p.stale else p.ink
+        val sb = centerBase(cy) - 8 * u
+        c.drawText(Fmt.int(sp), cx, sb, txt)
+        txt.typeface = Ui.medium; txt.textSize = 18 * u; txt.color = p.ink3
+        c.drawText("km/h", cx, sb + 28 * u, txt)
+        txt.typeface = Ui.regular; txt.textSize = 18 * u
+        txt.color = if (rpm == null) p.stale else if (alert || rpm >= red) p.critText else p.ink2
+        c.drawText("${Fmt.rpm(rpm)} rpm", cx, cy + radius * 0.82f, txt)
+        txt.textAlign = Paint.Align.LEFT
+    }
+
+    // ---- B · Instrument cluster: gear and speed | 12 live tiles with one-minute trends
+
+    private fun drawCluster(c: Canvas, m: Model, s: Snapshot) {
+        val p = Theme.p
+        val g = 14 * u
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val bh = 80 * u
+        val mainH = h - bh - g
+        val leftW = (w - g) * 0.20f
+
+        gearR.set(0f, 0f, leftW, (mainH - g) / 2)
+        card(c, gearR)
+        drawGear(c, m)
+        ra.set(0f, gearR.bottom + g, leftW, mainH)
+        speedCard(c, ra, s)
+
+        val gap = 10 * u
+        val gx = leftW + g
+        val tw = (w - gx - 3 * gap) / 4
+        val th = (mainH - 2 * gap) / 3
+        val vals = clusterValues(s)
+        for (i in sigs.indices) {
+            val col = i % 4
+            val row = i / 4
+            rb.set(gx + col * (tw + gap), row * (th + gap), gx + col * (tw + gap) + tw, row * (th + gap) + th)
+            sparkTile(c, rb, sigs[i], vals[i], sparks[i], level(i, vals[i], s))
+        }
+
+        val t = s.t
+        val left = buildString {
+            append(m.trip)
+            if (t?.tripKm != null) {
+                append("  ·  avg ${m.avg}")
+                t.idleS?.let { append("  ·  idle ${Fmt.duration(it)}") }
+            }
+        }
+        ra.set(0f, h - bh, w, h)
+        strip(c, ra, left, if (m.trip.contains("--")) p.ink3 else p.ink, obdText(s), m.oled, true)
+    }
+
+    private fun speedCard(c: Canvas, r: RectF, s: Snapshot) {
+        val p = Theme.p
+        card(c, r)
+        val pad = 18 * u
+        label(c, "SPEED", r.left + pad, r.top + pad + 11 * u)
+        val sp = s.t?.spd
+        txt.textAlign = Paint.Align.CENTER
+        txt.typeface = Ui.bold
+        Ui.fit(txt, Fmt.int(sp), r.width() - 2 * pad, min(80 * u, r.height() * 0.42f))
+        txt.color = if (sp == null) p.stale else p.ink
+        val base = r.centerY() + txt.textSize * 0.36f
+        c.drawText(Fmt.int(sp), r.centerX(), base, txt)
+        txt.typeface = Ui.medium; txt.textSize = 15 * u; txt.color = p.ink3
+        c.drawText("km/h", r.centerX(), base + 22 * u, txt)
+        txt.textAlign = Paint.Align.LEFT
+    }
+
+    private fun sparkTile(c: Canvas, r: RectF, sig: Sig, x: Double?, sp: Spark, lvl: Int) {
+        val p = Theme.p
+        cardFill(c, r, 14 * u, when (lvl) { 2 -> p.critTint; 1 -> p.warnTint; else -> p.surface })
+        val pad = 12 * u
+        txt.typeface = Ui.medium; txt.textSize = 13 * u; txt.letterSpacing = 0.08f
+        txt.color = when (lvl) { 2 -> p.critText; 1 -> p.warnText; else -> p.ink3 }
+        txt.textAlign = Paint.Align.LEFT
+        c.drawText(ellip(sig.name, r.width() - 2 * pad), r.left + pad, r.top + pad + 10 * u, txt)
+        txt.letterSpacing = 0f
+        val value = sig.fmt(x)
+        txt.typeface = Ui.medium; txt.textSize = 13 * u
+        val unitW = if (sig.unit.isNotEmpty()) txt.measureText(sig.unit) + 4 * u else 0f
+        txt.typeface = Ui.bold
+        Ui.fit(txt, value, r.width() - 2 * pad - unitW, min(30 * u, r.height() * 0.26f))
+        txt.color = when {
+            value == Fmt.DASH -> p.stale
+            lvl == 2 -> p.critText
+            lvl == 1 -> p.warnText
+            else -> p.ink
+        }
+        val vb = r.top + pad + 18 * u + txt.textSize * 0.76f
+        c.drawText(value, r.left + pad, vb, txt)
+        if (sig.unit.isNotEmpty()) {
+            val vw = txt.measureText(value)
+            txt.typeface = Ui.medium; txt.textSize = 13 * u; txt.color = p.ink3
+            c.drawText(sig.unit, r.left + pad + vw + 4 * u, vb, txt)
+        }
+        val st = vb + 10 * u
+        val sb = r.bottom - pad
+        if (sb - st > 8 * u) {
+            drawSpark(c, sp, r.left + pad, st, r.right - pad, sb, sig.lo, sig.hi,
+                when (lvl) { 2 -> p.crit; 1 -> p.warn; else -> p.accent })
+        }
+    }
+
+    private fun drawSpark(c: Canvas, sp: Spark, l: Float, t: Float, r: Float, b: Float, lo0: Float, hi0: Float, color: Int) {
+        stroke.strokeCap = Paint.Cap.BUTT
+        stroke.strokeWidth = max(1f, 1 * u)
+        stroke.color = Theme.p.line
+        c.drawLine(l, b, r, b, stroke)
+        if (sp.count < 2) return
+        var lo = lo0
+        var hi = hi0
+        for (i in 0 until sp.count) {
+            val v = sp[i]
+            if (!v.isNaN()) { if (v < lo) lo = v; if (v > hi) hi = v }
+        }
+        val span = max(hi - lo, 0.001f)
+        path.reset()
+        var pen = false
+        for (i in 0 until sp.count) {
+            val v = sp[i]
+            if (v.isNaN()) { pen = false; continue }
+            val x = r - (sp.count - 1 - i).toFloat() / (sp.cap - 1) * (r - l)
+            val y = b - (v - lo) / span * (b - t)
+            if (pen) path.lineTo(x, y) else path.moveTo(x, y)
+            pen = true
+        }
+        stroke.strokeWidth = 2.5f * u
+        stroke.color = color
+        stroke.strokeCap = Paint.Cap.ROUND
+        stroke.strokeJoin = Paint.Join.ROUND
+        c.drawPath(path, stroke)
+        stroke.strokeJoin = Paint.Join.MITER
+    }
+
+    // ---- C · Calm: big speed and gear | one focus card | one quiet status line
+
+    private fun drawCalm(c: Canvas, m: Model, s: Snapshot) {
+        val p = Theme.p
+        val g = 16 * u
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val bh = 64 * u
+        val mainH = h - bh - g
+        val leftW = (w - g) * 0.40f
+
+        // Huge, light speed straight on the background
+        val boxH = 104 * u
+        val sp = s.t?.spd
+        val speedArea = mainH - boxH - g
+        txt.textAlign = Paint.Align.CENTER
+        txt.typeface = light
+        Ui.fit(txt, Fmt.int(sp), leftW - 16 * u, min(180 * u, speedArea * 0.62f))
+        txt.color = if (sp == null) p.stale else p.ink
+        val base = speedArea * 0.50f + txt.textSize * 0.36f
+        c.drawText(Fmt.int(sp), leftW / 2, base, txt)
+        txt.typeface = Ui.medium; txt.textSize = 20 * u; txt.color = p.ink3
+        c.drawText("km/h", leftW / 2, min(base + 34 * u, speedArea), txt)
+        txt.textAlign = Paint.Align.LEFT
+
+        // Gear box: gear, then the shift hint or rpm
+        ra.set(0f, mainH - boxH, leftW, mainH)
+        card(c, ra)
+        val pad = 20 * u
+        label(c, "GEAR", ra.left + pad, ra.top + pad + 11 * u)
+        txt.typeface = Ui.bold
+        txt.textSize = min(56 * u, boxH * 0.52f)
+        txt.color = m.gearColor
+        c.drawText(m.gear, ra.left + pad, ra.bottom - pad, txt)
+        val shift = m.shift
+        if (shift != null) {
+            txt.typeface = Ui.medium; txt.textSize = 17 * u
+            val cw = txt.measureText(shift.first) + 28 * u
+            chip(c, shift.first, shift.second, ra.right - pad - cw, ra.centerY(), center = false)
+        } else {
+            txt.typeface = Ui.regular; txt.textSize = 20 * u; txt.color = if (s.rpm == null) p.stale else p.ink2
+            txt.textAlign = Paint.Align.RIGHT
+            c.drawText("${Fmt.rpm(s.rpm)} rpm", ra.right - pad, centerBase(ra.centerY()), txt)
+            txt.textAlign = Paint.Align.LEFT
+        }
+
+        focusR.set(leftW + g, 0f, w, mainH)
+        card(c, focusR)
+        m.focus?.let { drawFocus(c, it.copy(speed = null)) }
+
+        // One quiet line: anything wrong first, then the basics
+        val issues = buildList {
+            val e = s.ect
+            if (e != null && e >= 103) add("Coolant critical") else if (e != null && e >= 100) add("Coolant hot")
+            if (m.battColor == p.critText || m.battColor == p.warnText) add("Battery low")
+            if (s.trimTotal?.let { abs(it) >= 15 } == true) add("Fuel trim off")
+        }
+        val head = if (issues.isEmpty()) "All normal" else issues.joinToString(" · ")
+        val line = "$head  ·  Coolant ${m.ectText} °C  ·  Battery ${m.batt} V  ·  ${m.trip}"
+        ra.set(0f, h - bh, w, h)
+        strip(c, ra, line, if (issues.isEmpty()) p.ink2 else p.warnText, null, m.oled, false)
+    }
+
+    // ---- D · Eco coach: economy dial | this trip | driving habits
+
+    private fun drawEco(c: Canvas, m: Model, s: Snapshot) {
+        val p = Theme.p
+        val g = 14 * u
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val bh = 72 * u
+        val hab = 84 * u
+        val mainH = h - bh - hab - 2 * g
+        val leftW = (w - g) * 0.46f
+        val t = s.t
+        val tr = s.app.trip
+        val f = m.focus
+
+        ra.set(0f, 0f, leftW, mainH)
+        card(c, ra)
+        val pad = 20 * u
+        // Header: gear on the left, speed on the right
+        val hb = ra.top + pad + 26 * u
+        txt.typeface = Ui.medium; txt.textSize = 15 * u; txt.letterSpacing = 0.08f; txt.color = p.ink3
+        txt.textAlign = Paint.Align.LEFT
+        c.drawText("GEAR", ra.left + pad, hb, txt)
+        val gw = txt.measureText("GEAR")
+        txt.letterSpacing = 0f
+        txt.typeface = Ui.bold; txt.textSize = 34 * u; txt.color = m.gearColor
+        c.drawText(m.gear, ra.left + pad + gw + 10 * u, hb, txt)
+        txt.typeface = Ui.medium; txt.textSize = 15 * u; txt.color = p.ink3; txt.textAlign = Paint.Align.RIGHT
+        c.drawText("km/h", ra.right - pad, hb, txt)
+        val uw = txt.measureText("km/h")
+        txt.typeface = Ui.bold; txt.textSize = 34 * u; txt.color = if (t?.spd == null) p.stale else p.ink
+        c.drawText(Fmt.int(t?.spd), ra.right - pad - uw - 6 * u, hb, txt)
+        txt.textAlign = Paint.Align.LEFT
+
+        val dial = f == null || f.mode == FocusMode.EFFICIENCY || f.mode == FocusMode.CLIMB
+        if (!dial && f != null) {
+            // Coolant, idle, road ahead and descent keep their own focus panel here
+            focusR.set(ra.left, hb + 4 * u, ra.right, ra.bottom)
+            drawFocus(c, f.copy(speed = null, heroSize = min(f.heroSize, 56f)))
+        } else {
+            ecoDial(c, ra, hb, m, s)
+        }
+
+        // This trip
+        rb.set(leftW + g, 0f, w, mainH)
+        card(c, rb)
+        var y = rb.top + pad + 11 * u
+        label(c, "THIS TRIP", rb.left + pad, y)
+        txt.typeface = Ui.bold; txt.textSize = 44 * u
+        txt.color = if (t?.tripRs == null) p.stale else p.ink
+        y += 8 * u + 44 * u * 0.76f
+        c.drawText(Fmt.money(t?.tripRs), rb.left + pad, y, txt)
+        y += 28 * u
+        txt.typeface = Ui.regular; txt.textSize = 18 * u; txt.color = p.ink2
+        val sub = "${Fmt.km(t?.tripKm)} km · ${Fmt.clock(tr.tripSeconds)} · ${Fmt.one(t?.tripL)} L"
+        c.drawText(ellip(sub, rb.width() - 2 * pad), rb.left + pad, y, txt)
+        val idleCost = if (tr.idleLitres > 0) " · ${Fmt.money(tr.idleLitres * s.price)}" else ""
+        val rows = listOf(
+            "Average" to "${m.avg} km/L",
+            "Cost per km" to Fmt.rupeesPerKm(s.price, s.tripAvgKml),
+            "On zero fuel" to "${Fmt.km(t?.cutKm)} km",
+            "Idling" to "${Fmt.duration(t?.idleS)}$idleCost",
+            "Since fill-up" to "${Fmt.km(tr.kmSinceFill)} km · ${Fmt.one(tr.fuelSinceFillL)} L"
+        )
+        y += 10 * u
+        val rowH = min(34 * u, (rb.bottom - pad - y) / rows.size)
+        if (rowH > 18 * u) {
+            for ((name, value) in rows) {
+                stroke.strokeWidth = max(1f, 1 * u); stroke.color = p.line
+                c.drawLine(rb.left + pad, y, rb.right - pad, y, stroke)
+                val cy = y + rowH / 2
+                txt.typeface = Ui.regular; txt.textSize = 17 * u; txt.color = p.ink2; txt.textAlign = Paint.Align.LEFT
+                c.drawText(name, rb.left + pad, centerBase(cy), txt)
+                val nw = txt.measureText(name)
+                txt.typeface = Ui.bold; txt.textSize = 18 * u; txt.textAlign = Paint.Align.RIGHT
+                txt.color = if (value.startsWith(Fmt.DASH) || value.startsWith("${Fmt.RUPEE}${Fmt.DASH}")) p.stale else p.ink
+                c.drawText(ellip(value, rb.width() - 2 * pad - nw - 16 * u), rb.right - pad, centerBase(cy), txt)
+                txt.textAlign = Paint.Align.LEFT
+                y += rowH
+            }
+        }
+
+        // Habits this trip
+        val hy = mainH + g
+        val n = 5
+        val tw = (w - (n - 1) * g) / n
+        val habits = listOf(
+            Triple("HARSH ACCEL", tr.harshAccel.toString(), if (tr.harshAccel > 0) p.warnText else p.ink),
+            Triple("HARSH BRAKE", tr.harshBrake.toString(), if (tr.harshBrake > 0) p.warnText else p.ink),
+            Triple("LUGGING", tr.lugging.toString(), if (tr.lugging > 0) p.warnText else p.ink),
+            Triple("CLUTCH HEAT", Fmt.int(t?.clutchKj), p.ink),
+            Triple("MAX COOLANT", Fmt.celsius(tr.maxCoolant), if ((tr.maxCoolant ?: 0.0) >= 100) p.warnText else p.ink)
+        )
+        val units = listOf("", "", "", "kJ", "°C")
+        habits.forEachIndexed { i, (name, value, color) ->
+            rc.set(i * (tw + g), hy, i * (tw + g) + tw, hy + hab)
+            miniTile(c, rc, name, value, units[i], color)
+        }
+
+        ra.set(0f, h - bh, w, h)
+        strip(c, ra, m.trip, if (m.trip.contains("--")) p.ink3 else p.ink, obdText(s), m.oled, true)
+    }
+
+    private fun ecoDial(c: Canvas, r: RectF, hb: Float, m: Model, s: Snapshot) {
+        val p = Theme.p
+        val t = s.t
+        val kml = t?.kml
+        val avg = s.tripAvgKml
+        val cut = t?.cut == true
+        val cy = r.bottom - 84 * u
+        val radius = min(r.width() * 0.38f, cy - (hb + 34 * u))
+        if (radius < 30 * u) return
+        val cx = r.centerX()
+        val good = cut || (avg != null && kml != null && kml >= avg)
+        val sw = 18 * u
+        arc(c, cx, cy, radius, sw, 180f, 180f, if (cut) 1f else kml?.let { (it / 30).toFloat() }, if (good) p.good else p.accent)
+        // Trip average tick, with its label just inside the arc
+        avg?.let { a ->
+            val ang = Math.toRadians(180.0 + a.coerceIn(0.0, 30.0) / 30 * 180)
+            val ca = cos(ang).toFloat()
+            val sa = sin(ang).toFloat()
+            stroke.strokeCap = Paint.Cap.BUTT; stroke.strokeWidth = 3 * u; stroke.color = p.ink
+            c.drawLine(cx + ca * (radius - sw / 2 - 4 * u), cy + sa * (radius - sw / 2 - 4 * u),
+                cx + ca * (radius + sw / 2 + 4 * u), cy + sa * (radius + sw / 2 + 4 * u), stroke)
+            txt.typeface = Ui.regular; txt.textSize = 14 * u; txt.color = p.ink3; txt.textAlign = Paint.Align.CENTER
+            val lr = radius - sw / 2 - 22 * u
+            c.drawText("avg ${Fmt.one(a)}", cx + ca * lr, centerBase(cy + sa * lr), txt)
+        }
+        txt.typeface = Ui.regular; txt.textSize = 15 * u; txt.color = p.ink3; txt.textAlign = Paint.Align.CENTER
+        c.drawText("0", cx - radius, cy + 22 * u, txt)
+        c.drawText("30", cx + radius, cy + 22 * u, txt)
+        // Value in the middle
+        txt.typeface = Ui.bold
+        if (cut) {
+            Ui.fit(txt, "FUEL CUT", radius * 1.3f, min(48 * u, radius * 0.34f))
+            txt.color = p.good
+            c.drawText("FUEL CUT", cx, cy - 10 * u, txt)
+        } else {
+            txt.textSize = min(64 * u, radius * 0.50f)
+            txt.color = if (kml == null) p.stale else p.ink
+            c.drawText(Fmt.one(kml), cx, cy - 10 * u, txt)
+        }
+        txt.typeface = Ui.medium; txt.textSize = 17 * u; txt.color = p.ink2
+        c.drawText(if (cut) "0.0 L/h" else "km/L · ${Fmt.rupeesPerKm(s.price, kml)} per km", cx, cy + 20 * u, txt)
+        txt.textAlign = Paint.Align.LEFT
+        // Coaching chip: the shift hint, or a word on coasting
+        val coach = m.shift ?: if (cut) "Coasting on zero fuel" to Chip.Kind.GOOD else null
+        coach?.let { chip(c, it.first, it.second, cx, r.bottom - 30 * u, center = true) }
+    }
+
+    // ---- shared pieces for the styles
+
+    private fun arc(c: Canvas, cx: Float, cy: Float, radius: Float, sw: Float, start: Float, sweep: Float, frac: Float?, color: Int) {
+        rect.set(cx - radius, cy - radius, cx + radius, cy + radius)
+        stroke.strokeCap = Paint.Cap.ROUND
+        stroke.strokeWidth = sw
+        stroke.color = Theme.p.line
+        c.drawArc(rect, start, sweep, false, stroke)
+        if (frac != null && frac > 0f) {
+            stroke.color = color
+            c.drawArc(rect, start, sweep * frac.coerceIn(0f, 1f), false, stroke)
+        }
+    }
+
+    private fun cardFill(c: Canvas, r: RectF, radius: Float, color: Int) {
+        card(c, r, radius)
+        if (color != Theme.p.surface) {
+            fill.color = color
+            c.drawRoundRect(r, radius, radius, fill)
+        }
+    }
+
+    /** Small tile: label at the top, value and unit along the bottom. */
+    private fun miniTile(c: Canvas, r: RectF, name: String, value: String, unit: String, color: Int) {
+        val p = Theme.p
+        card(c, r, 16 * u)
+        val pad = 14 * u
+        txt.typeface = Ui.medium; txt.textSize = 13 * u; txt.letterSpacing = 0.08f; txt.color = p.ink3
+        txt.textAlign = Paint.Align.LEFT
+        c.drawText(ellip(name, r.width() - 2 * pad), r.left + pad, r.top + pad + 10 * u, txt)
+        txt.letterSpacing = 0f
+        txt.typeface = Ui.medium; txt.textSize = 14 * u
+        val unitW = if (unit.isNotEmpty()) txt.measureText(unit) + 5 * u else 0f
+        txt.typeface = Ui.bold
+        Ui.fit(txt, value, r.width() - 2 * pad - unitW, min(34 * u, r.height() * 0.40f))
+        txt.color = if (value == Fmt.DASH) p.stale else color
+        val base = r.bottom - pad
+        c.drawText(value, r.left + pad, base, txt)
+        if (unit.isNotEmpty()) {
+            val vw = txt.measureText(value)
+            txt.typeface = Ui.medium; txt.textSize = 14 * u; txt.color = p.ink3
+            c.drawText(unit, r.left + pad + vw + 5 * u, base, txt)
+        }
+    }
+
+    /** Bottom strip for the styles: main text, an optional quiet note, and the OLED button. */
+    private fun strip(c: Canvas, r: RectF, left: String, leftColor: Int, right: String?, oled: String, withCard: Boolean) {
+        val p = Theme.p
+        if (withCard) card(c, r)
+        val inset = if (withCard) 12 * u else 6 * u
+        val bw = 150 * u
+        oledR.set(r.right - inset - bw, r.top + inset, r.right - inset, r.bottom - inset)
+        button(c, oledR, oled, pressed == 1, primary = false)
+        var lim = oledR.left - 20 * u
+        if (right != null) {
+            txt.typeface = Ui.regular; txt.textSize = 17 * u; txt.color = p.ink3; txt.textAlign = Paint.Align.RIGHT
+            c.drawText(right, lim, centerBase(r.centerY()), txt)
+            lim -= txt.measureText(right) + 24 * u
+            txt.textAlign = Paint.Align.LEFT
+        }
+        val x = r.left + if (withCard) 20 * u else 4 * u
+        txt.typeface = Ui.medium; txt.textSize = 20 * u; txt.color = leftColor; txt.textAlign = Paint.Align.LEFT
+        c.drawText(ellip(left, max(0f, lim - x)), x, centerBase(r.centerY()), txt)
     }
 
     // ------------------------------------------------------------------ primitives
