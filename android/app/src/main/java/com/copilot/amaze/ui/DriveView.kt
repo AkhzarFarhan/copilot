@@ -37,10 +37,21 @@ import kotlin.math.sin
 @SuppressLint("ViewConstructor")
 class DriveView(ctx: Context, private val actions: Actions) : View(ctx) {
 
+    companion object {
+        /** Dashboard styles in swipe order, as stored in Prefs.dashStyle. */
+        val STYLES = listOf("cockpit", "cluster", "calm", "eco", "classic")
+        val STYLE_LABELS = listOf("Cockpit", "Cluster", "Calm", "Eco", "Classic")
+        private const val TOAST_MS = 1400L
+        /** A swipe must be quick: slow drags (a hand resting on the screen) do nothing. */
+        private const val SWIPE_MAX_MS = 700L
+    }
+
     interface Actions {
         fun oledNext()
         fun playDemo()
         fun allowUsb()
+        /** A swipe on the Drive screen picked another dashboard style; save it like the Settings choice. */
+        fun dashStyleChanged(style: String)
     }
 
     // ------------------------------------------------------------------ model
@@ -303,6 +314,11 @@ class DriveView(ctx: Context, private val actions: Actions) : View(ctx) {
     }
 
     override fun onDraw(c: Canvas) {
+        drawContent(c)
+        drawStyleToast(c)
+    }
+
+    private fun drawContent(c: Canvas) {
         val m = model ?: return
         val p = Theme.p
         val e = m.empty
@@ -628,6 +644,38 @@ class DriveView(ctx: Context, private val actions: Actions) : View(ctx) {
         set(v) { if (field != v) { field = v; invalidate() } }
 
     private var snap: Snapshot? = null
+
+    /** When a swipe changed the style, its name shows briefly at the top until this time. */
+    private var toastUntil = 0L
+
+    private fun cycleStyle(step: Int) {
+        val i = STYLES.indexOf(style).coerceAtLeast(0)
+        val next = STYLES[(i + step + STYLES.size) % STYLES.size]
+        style = next
+        actions.dashStyleChanged(next)
+        toastUntil = android.os.SystemClock.uptimeMillis() + TOAST_MS
+        invalidate()
+        postInvalidateDelayed(TOAST_MS + 50)
+        performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+    }
+
+    private fun drawStyleToast(c: Canvas) {
+        if (android.os.SystemClock.uptimeMillis() >= toastUntil) return
+        val p = Theme.p
+        val i = STYLES.indexOf(style).coerceAtLeast(0)
+        val text = "${STYLE_LABELS[i]}  ·  ${i + 1} of ${STYLES.size}"
+        txt.typeface = Ui.medium
+        txt.textSize = 20 * u
+        val w = txt.measureText(text) + 48 * u
+        val h = 52 * u
+        rc.set(width / 2f - w / 2, 16 * u, width / 2f + w / 2, 16 * u + h)
+        fill.color = p.ink
+        c.drawRoundRect(rc, h / 2, h / 2, fill)
+        txt.color = p.bg
+        txt.textAlign = Paint.Align.CENTER
+        c.drawText(text, rc.centerX(), centerBase(rc.centerY()), txt)
+        txt.textAlign = Paint.Align.LEFT
+    }
     private val light: Typeface by lazy { Typeface.create("sans-serif-light", Typeface.NORMAL) }
     private val ra = RectF()
     private val rb = RectF()
@@ -1332,6 +1380,12 @@ class DriveView(ctx: Context, private val actions: Actions) : View(ctx) {
 
     // ------------------------------------------------------------------ touch
 
+    private var downX = 0f
+    private var downY = 0f
+    private var downAt = 0L
+    private var multi = false
+    private var dragging = false
+
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
         val m = model
@@ -1341,13 +1395,35 @@ class DriveView(ctx: Context, private val actions: Actions) : View(ctx) {
             else -> 0
         }
         when (e.actionMasked) {
-            MotionEvent.ACTION_DOWN -> { pressed = target; invalidate() }
-            MotionEvent.ACTION_CANCEL -> { pressed = 0; invalidate() }
+            MotionEvent.ACTION_DOWN -> {
+                downX = e.x; downY = e.y; downAt = e.eventTime
+                multi = false; dragging = false
+                pressed = target; invalidate()
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> { multi = true; pressed = 0; invalidate() }
+            MotionEvent.ACTION_MOVE -> {
+                if (!dragging && (abs(e.x - downX) > 24 * u || abs(e.y - downY) > 24 * u)) {
+                    // Moving the finger turns a tap into a swipe, so the button under it doesn't fire
+                    dragging = true
+                    if (pressed != 0) { pressed = 0; invalidate() }
+                }
+            }
+            MotionEvent.ACTION_CANCEL -> { pressed = 0; dragging = false; invalidate() }
             MotionEvent.ACTION_UP -> {
                 val was = pressed
                 pressed = 0
                 invalidate()
-                if (was != 0 && was == target) {
+                if (dragging) {
+                    // Only a quick, clearly sideways, one-finger swipe across a good part of the screen
+                    val dx = e.x - downX
+                    val dy = e.y - downY
+                    val quick = e.eventTime - downAt <= SWIPE_MAX_MS
+                    val far = abs(dx) >= max(140 * u, width * 0.22f)
+                    val sideways = abs(dy) <= abs(dx) * 0.5f
+                    if (!multi && quick && far && sideways && m != null && m.empty == null) {
+                        cycleStyle(if (dx < 0) 1 else -1)
+                    }
+                } else if (was != 0 && was == target) {
                     when (target) {
                         1 -> actions.oledNext()
                         2 -> if (m?.empty?.buttonAction == 2) actions.allowUsb() else actions.playDemo()

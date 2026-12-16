@@ -231,7 +231,11 @@ class MainActivity : Activity(), Host, DriveView.Actions {
         rail.settingsBadge = engine.updater.hasUpdate
         cluster.bind(s)
         banner.bind(s.app.banner)
-        drive?.bind(s)
+        drive?.let {
+            // A Settings pick shows at once, and a swipe on the dashboard is kept the same way
+            it.style = engine.prefs.dashStyle
+            it.bind(s)
+        }
         if (force || tick % 2 == 0) screen?.bind(s)
     }
 
@@ -465,6 +469,10 @@ class MainActivity : Activity(), Host, DriveView.Actions {
 
     override fun allowUsb() {
         engine.askUsbPermission()
+    }
+
+    override fun dashStyleChanged(style: String) {
+        engine.prefs.setDashStyle(style)
     }
 
     private companion object {
