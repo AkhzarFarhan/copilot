@@ -35,7 +35,7 @@ ${if (error != null) "<p class=\"chip crit\">$error</p>" else ""}</div></main></
 <body><main><h1>Amaze Co-Pilot</h1>
 <div id="status" class="neutral">Loading…</div>
 <div class="card"><h2>Now</h2><div class="grid" id="live"></div></div>
-<div class="card"><h2>This trip</h2><div class="grid" id="trip"></div><div id="tripchips" style="margin-top:10px"></div></div>
+<div class="card"><h2 id="triph">This trip</h2><div class="grid" id="trip"></div><div id="tripchips" style="margin-top:10px"></div></div>
 <div class="card"><h2>Recent drives</h2><div id="hist"></div><p><a class="btn" href="/trips.csv">Download all drives (CSV)</a></p></div>
 <div class="card"><h2>Fill-ups</h2><div id="fills"></div><p><a class="btn" href="/fills.csv">Download fill-ups (CSV)</a></p></div>
 <div class="card"><h2>Health</h2><div id="health"></div><p><a class="btn" href="/report.txt">Download mechanic report</a></p></div>
@@ -61,8 +61,9 @@ function render(d,fresh){
  document.getElementById('live').innerHTML=tile('Gear',L.gear!=null?gear(L.gear):D)+tile('Speed',f0(L.spd),'km/h')+tile('Coolant',f0(L.ect),'°C')
   +tile('Economy',L.cut?'CUT':f1(L.kml),'km/L')+tile('Battery',f1(L.batt),'V')+tile('Grade',L.grade==null?D:(L.grade>0?'+':'')+L.grade.toFixed(1),'°');
  const T=d.trip;
+ document.getElementById('triph').textContent=T.ended?'Last drive · '+dt(T.start)+' to '+new Date(T.ended).toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit',hour12:false}):'This trip';
  document.getElementById('trip').innerHTML=tile('Distance',f1(T.km),'km')+tile('Fuel',T.l==null?D:T.l.toFixed(2),'L')+tile('Cost',rs(T.rs))
-  +tile('Average',f1(T.avg),'km/L')+tile('Duration',dur(T.seconds))+tile('Idle',dur(T.idleS))+tile('Zero fuel',f1(T.cutKm),'km')
+  +tile('Average',f1(T.avg),'km/L')+tile('Duration',dur(T.seconds))+tile('Idle',dur(T.idleS))+(T.ended?tile('Fuel cut',f0(T.cutPct),'%'):tile('Zero fuel',f1(T.cutKm),'km'))
   +tile('Max coolant',f0(T.maxEct),'°C')+tile('Since fill',f1(T.fuelSinceFill),'L');
  const c=(n,l)=>'<span class="chip '+(n>0?'warn':'neutral')+'">'+l+' '+n+'</span>';
  document.getElementById('tripchips').innerHTML=c(T.lugging,'Lugging')+c(T.harshAccel,'Harsh accel')+c(T.harshBrake,'Harsh braking')

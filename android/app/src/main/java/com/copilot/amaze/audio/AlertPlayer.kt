@@ -112,6 +112,19 @@ class AlertPlayer(private val context: Context) {
         }
     }
 
+    /** Plays once nothing else is sounding (e.g. after the welcome sound), giving up after [maxWaitMs]. */
+    fun playWhenIdle(prio: Int, chime: String?, speech: String?, maxWaitMs: Long = 30_000) {
+        val until = android.os.SystemClock.elapsedRealtime() + maxWaitMs
+        val check = object : Runnable {
+            override fun run() {
+                val late = android.os.SystemClock.elapsedRealtime() > until
+                if ((!busy && ttsReady != null) || late) play(prio, chime, speech, preempt = false)
+                else h.postDelayed(this, 500)
+            }
+        }
+        h.postDelayed(check, 1_500)
+    }
+
     /** A short beep without focus or speech (REDLINE_BEEP). */
     fun beep(chime: String) = h.post { if (!playing) synth?.play(chime) }
 

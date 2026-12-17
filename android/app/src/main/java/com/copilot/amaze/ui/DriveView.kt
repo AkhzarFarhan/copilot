@@ -41,8 +41,11 @@ class DriveView(ctx: Context, private val actions: Actions) : View(ctx) {
 
     companion object {
         /** Dashboard styles in swipe order, as stored in Prefs.dashStyle. */
-        val STYLES = listOf("cockpit", "sport", "cluster", "calm", "eco", "classic")
-        val STYLE_LABELS = listOf("Cockpit", "Sport", "Cluster", "Calm", "Eco", "Classic")
+        val STYLES = listOf("telemetry", "cockpit", "sport", "cluster", "calm", "eco", "classic")
+        val STYLE_LABELS = listOf("Telemetry", "Cockpit", "Sport", "Cluster", "Calm", "Eco", "Classic")
+
+        /** Styles that draw their own status row and use the screen's full height. */
+        val FULL_HEIGHT = setOf("telemetry")
         /** G-ball: the outer edge of the circle, and how long the trail lasts. */
         private const val G_MAX = 0.8
         private const val TRAIL_MS = 3000L
@@ -59,6 +62,8 @@ class DriveView(ctx: Context, private val actions: Actions) : View(ctx) {
         fun dashStyleChanged(style: String)
         /** The trip report card was tapped away. */
         fun dismissReport()
+        /** The status lights drawn inside a full-height style were tapped (demo chip = stop the demo). */
+        fun statusTapped(demoChip: Boolean) {}
     }
 
     // ------------------------------------------------------------------ model
@@ -340,6 +345,7 @@ class DriveView(ctx: Context, private val actions: Actions) : View(ctx) {
         val s = snap
         if (s != null) {
             when (style) {
+                "telemetry" -> { drawTelemetry(c, m, s); return }
                 "cockpit" -> { drawCockpit(c, m, s); return }
                 "sport" -> { drawSport(c, m, s); return }
                 "cluster" -> { drawCluster(c, m, s); return }
@@ -655,6 +661,9 @@ class DriveView(ctx: Context, private val actions: Actions) : View(ctx) {
     var style: String = "cockpit"
         set(v) { if (field != v) { field = v; invalidate() } }
 
+    /** The dashboard fills the screen with its own status lights: the activity hides its top bar. */
+    val fullHeight: Boolean get() = style in FULL_HEIGHT && model?.empty == null
+
     private var snap: Snapshot? = null
 
     /** When a swipe changed the style, its name shows briefly at the top until this time. */
@@ -688,7 +697,8 @@ class DriveView(ctx: Context, private val actions: Actions) : View(ctx) {
         c.drawText(text, rc.centerX(), centerBase(rc.centerY()), txt)
         txt.textAlign = Paint.Align.LEFT
     }
-    private val light: Typeface by lazy { Typeface.create("sans-serif-light", Typeface.NORMAL) }
+    private val sysLight: Typeface by lazy { Typeface.create("sans-serif-light", Typeface.NORMAL) }
+    private val light: Typeface get() = if (Ui.customFont) Ui.regular else sysLight
     private val ra = RectF()
     private val rb = RectF()
     private val rc = RectF()
@@ -760,6 +770,290 @@ class DriveView(ctx: Context, private val actions: Actions) : View(ctx) {
     private fun alertOn(s: Snapshot) = s.app.focus == FocusMode.COOLANT || (s.ect ?: 0.0) >= 103
 
     private fun obdText(s: Snapshot) = "OBD ${Fmt.one(s.obdHz)} Hz"
+
+    // ---- Telemetry: gear, speed and a rev bar on top; 15 bar meters; trip strip
+
+    private val statusR = RectF()
+    private var statusDemo = false
+
+    /** One bar meter: [value] on [lo]..[hi]; [center] bars grow from zero both ways. */
+    private class Meter(
+        val name: String, val value: Double?, val text: String, val unit: String,
+        val lo: Double, val hi: Double, val center: Boolean = false,
+        val level: Int = 0, val spark: Int = -1, val marker: Double? = null, val color: Int? = null
+    )
+
+    private fun drawTelemetry(c: Canvas, m: Model, s: Snapshot) {
+        val p = Theme.p
+        val g = 10 * u
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val t = s.t
+        val headH = max(78 * u, min(108 * u, h * 0.19f))
+        val stripH = max(44 * u, min(60 * u, h * 0.10f))
+
+        // Header: gear | speed | rev bar with status lights
+        ra.set(0f, 0f, headH * 1.05f, headH)
+        card(c, ra, 16 * u)
+        txt.textAlign = Paint.Align.CENTER
+        txt.typeface = Ui.bold
+        txt.textSize = headH * (if (m.gear == Fmt.gear(null)) 0.45f else 0.74f)
+        txt.color = m.gearColor
+        c.drawText(m.gear, ra.centerX(), centerBase(ra.centerY() - (if (m.shift != null) 8 * u else 0f)), txt)
+        m.shift?.let { (text, kind) ->
+            txt.typeface = Ui.bold; txt.textSize = 15 * u
+            txt.color = Chip.colors(kind).second
+            c.drawText(text.removeSuffix(" eco"), ra.centerX(), ra.bottom - 9 * u, txt)
+        }
+        rb.set(ra.right + g, 0f, ra.right + g + headH * 1.55f, headH)
+        card(c, rb, 16 * u)
+        val sp = t?.spd
+        txt.typeface = Ui.bold
+        txt.textSize = headH * 0.56f
+        txt.color = if (sp == null) p.stale else p.ink
+        c.drawText(Fmt.int(sp), rb.centerX(), rb.top + headH * 0.62f, txt)
+        txt.typeface = Ui.medium; txt.textSize = 14 * u; txt.color = p.ink3
+        c.drawText("km/h", rb.centerX(), rb.bottom - 10 * u, txt)
+        txt.textAlign = Paint.Align.LEFT
+
+        rc.set(rb.right + g, 0f, w, headH)
+        revBar(c, rc, s)
+
+        // 15 meters in three columns
+        val top = headH + g
+        val bottom = h - stripH - g
+        val cols = 3
+        val rows = 5
+        val cw = (w - (cols - 1) * g) / cols
+        val ch = (bottom - top - (rows - 1) * g) / rows
+        val avg = s.tripAvgKml
+        val kml = t?.kml
+        val ect = s.ect
+        val fx = t?.fx
+        val meters = listOf(
+            // Engine
+            Meter("THROTTLE", s.thr, Fmt.int(s.thr), "%", 0.0, 100.0, spark = 1),
+            Meter("ENGINE LOAD", s.lod, Fmt.int(s.lod), "%", 0.0, 100.0, spark = 2, level = if ((s.lod ?: 0.0) >= 90) 1 else 0),
+            Meter("MANIFOLD", s.map, Fmt.int(s.map), "kPa", 20.0, 105.0, spark = 3),
+            Meter("INTAKE AIR", s.iat, Fmt.celsius(s.iat), "°C", 0.0, 70.0, spark = 7, level = level(7, s.iat, s)),
+            Meter("FUEL TRIM", s.trimTotal, Fmt.signedOne(s.trimTotal), "%", -20.0, 20.0, center = true, spark = 8, level = level(8, s.trimTotal, s)),
+            // Economy and motion
+            Meter("ECONOMY", if (t?.cut == true) 30.0 else kml, if (t?.cut == true) "CUT" else Fmt.one(kml), "km/L", 0.0, 30.0, spark = 4, marker = avg,
+                color = if (t?.cut == true || (kml != null && avg != null && kml >= avg)) p.good else null),
+            Meter("FUEL FLOW", t?.lph, Fmt.one(t?.lph), "L/h", 0.0, 6.0, spark = 5),
+            Meter("TRIP AVERAGE", avg, Fmt.one(avg), "km/L", 0.0, 30.0),
+            Meter("ACCELERATION", fx, if (fx == null) Fmt.DASH else String.format(java.util.Locale.US, "%+.2f", fx).replace("-", Fmt.MINUS), "g", -0.6, 0.6, center = true,
+                level = if (fx != null && abs(fx) >= 0.5) 2 else if (fx != null && abs(fx) >= 0.35) 1 else 0),
+            Meter("GRADE", t?.grade, Fmt.grade(t?.grade), "", -10.0, 10.0, center = true, spark = 9),
+            // Health
+            Meter("COOLANT", ect, Fmt.celsius(ect), "°C", 40.0, 120.0, spark = 6, level = level(6, ect, s), marker = m.fanPeak,
+                color = if (ect != null && ect < 60) p.info else null),
+            Meter("BATTERY", s.batteryV, Fmt.one(s.batteryV), "V", 11.0, 15.0, spark = 11, level = level(11, s.batteryV, s)),
+            Meter("BRAKE HEAT", t?.brakeIdx, Fmt.int(t?.brakeIdx), "", 0.0, 100.0, spark = 10, level = level(10, t?.brakeIdx, s)),
+            Meter("OUTSIDE", t?.ambC, Fmt.celsius(t?.ambC), "°C", 0.0, 50.0),
+            Meter("CABIN", t?.cabinC ?: t?.ventC, Fmt.celsius(t?.cabinC ?: t?.ventC), "°C", 0.0, 50.0)
+        )
+        for ((i, mt) in meters.withIndex()) {
+            val col = i / rows
+            val row = i % rows
+            val l = col * (cw + g)
+            val tp = top + row * (ch + g)
+            ra.set(l, tp, l + cw, tp + ch)
+            meter(c, ra, mt)
+        }
+
+        // Trip strip
+        val tr = s.app.trip
+        val left = if (t?.tripKm == null) "TRIP  --" else buildString {
+            append(Fmt.money(t.tripRs)).append("  ·  ").append(Fmt.km(t.tripKm)).append(" km  ·  ")
+            t.tripL?.let { append(String.format(java.util.Locale.US, "%.2f L", it)).append("  ·  ") }
+            append(Fmt.clock(tr.tripSeconds))
+            t.idleS?.let { append("  ·  idle ").append(Fmt.duration(it)) }
+            t.cutKm?.takeIf { it >= 0.05 }?.let { append("  ·  zero fuel ").append(Fmt.one(it)).append(" km") }
+        }
+        ra.set(0f, h - stripH, w, h)
+        strip(c, ra, left, if (left.contains("--")) p.ink3 else p.ink, null, m.oled, true)
+    }
+
+    /** Rev bar: 36 segments up to the next 1,000 above redline, amber from 80 % of redline, red past it. */
+    private fun revBar(c: Canvas, r: RectF, s: Snapshot) {
+        val p = Theme.p
+        card(c, r, 16 * u)
+        val pad = 14 * u
+        val red = redline(s)
+        val maxR = (ceil((red + 500) / 1000) * 1000).coerceAtLeast(7000.0)
+        val rpm = s.rpm
+        val alert = alertOn(s)
+        // Top line: label, status lights, value
+        val line = r.top + pad + 12 * u
+        label(c, "RPM", r.left + pad, line)
+        txt.typeface = Ui.bold
+        txt.textSize = min(30 * u, r.height() * 0.30f)
+        txt.textAlign = Paint.Align.RIGHT
+        txt.color = if (rpm == null) p.stale else if (alert || rpm >= red) p.critText else p.ink
+        val valueBase = r.top + pad + txt.textSize * 0.80f
+        c.drawText(Fmt.rpm(rpm), r.right - pad, valueBase, txt)
+        val valueW = txt.measureText(Fmt.rpm(rpm))
+        txt.textAlign = Paint.Align.LEFT
+        statusLights(c, r.left + pad + 58 * u, r.right - pad - valueW - 18 * u, line, s)
+        // Segments
+        val n = 36
+        val gap = 3 * u
+        val segTop = valueBase + 10 * u
+        val segBottom = r.bottom - pad - 16 * u
+        val segW = (r.width() - 2 * pad - (n - 1) * gap) / n
+        val lit = if (rpm == null) 0 else ceil(rpm / maxR * n).toInt().coerceIn(0, n)
+        for (k in 0 until n) {
+            val v = (k + 1) * maxR / n
+            val zone = when {
+                v > red -> p.crit
+                v > red * 0.8 -> p.warn
+                else -> if (alert) p.crit else p.accent
+            }
+            fill.color = if (k < lit) zone else p.line
+            val x = r.left + pad + k * (segW + gap)
+            tmp.set(x, segTop, x + segW, segBottom)
+            c.drawRoundRect(tmp, 2 * u, 2 * u, fill)
+        }
+        // Scale 0..max in thousands
+        txt.typeface = Ui.medium; txt.textSize = 12 * u; txt.textAlign = Paint.Align.CENTER
+        val steps = (maxR / 1000).toInt()
+        for (k in 0..steps) {
+            val x = r.left + pad + (r.width() - 2 * pad) * k / steps
+            txt.color = if (k * 1000 > red) p.critText else p.ink3
+            c.drawText(k.toString(), x.coerceIn(r.left + pad + 4 * u, r.right - pad - 4 * u), r.bottom - pad + 2 * u, txt)
+        }
+        txt.textAlign = Paint.Align.LEFT
+    }
+
+    /** ESP32 · OBD · IMU · REC lights (and DEMO) inside the header; tapping them opens Diagnostics. */
+    private fun statusLights(c: Canvas, l: Float, r: Float, base: Float, s: Snapshot) {
+        val p = Theme.p
+        val items = ArrayList<Pair<String, Int>>()
+        if (s.demo) items += "DEMO ✕" to p.info
+        items += "ESP32" to when {
+            s.espConnected -> p.good
+            s.link == LinkState.OPEN || s.espEverSeen -> p.crit
+            else -> p.stale
+        }
+        items += (if (s.obdConnected && s.obdHz != null) "OBD ${Fmt.one(s.obdHz)}" else "OBD") to when {
+            !s.espConnected -> p.stale
+            !s.obdConnected -> p.crit
+            (s.obdHz ?: 0.0) < 3.0 -> p.warn
+            else -> p.good
+        }
+        items += "IMU" to when (s.imuState) {
+            com.copilot.amaze.core.CarState.IMU_OK -> p.good
+            com.copilot.amaze.core.CarState.IMU_LOST -> p.crit
+            else -> p.stale
+        }
+        items += "REC" to if (s.recording) p.crit else p.stale
+        txt.typeface = Ui.medium; txt.textSize = 13 * u; txt.textAlign = Paint.Align.LEFT
+        var total = 0f
+        for ((name, _) in items) total += 12 * u + txt.measureText(name) + 14 * u
+        var x = max(l, r - total)
+        statusR.set(x - 8 * u, base - 22 * u, r + 8 * u, base + 10 * u)
+        statusDemo = s.demo
+        for ((name, col) in items) {
+            fill.color = col
+            c.drawCircle(x + 4 * u, base - 4.5f * u, 4 * u, fill)
+            txt.color = if (name.startsWith("DEMO")) p.info else p.ink2
+            c.drawText(name, x + 12 * u, base, txt)
+            x += 12 * u + txt.measureText(name) + 14 * u
+        }
+    }
+
+    /** One bar meter: name and value on top, a bar with its last-minute range and an optional marker. */
+    private fun meter(c: Canvas, r: RectF, mt: Meter) {
+        val p = Theme.p
+        card(c, r, 14 * u)
+        val pad = 12 * u
+        val stale = mt.value == null
+        val col = when {
+            stale -> p.stale
+            mt.level >= 2 -> p.crit
+            mt.level == 1 -> p.warn
+            else -> mt.color ?: p.accent
+        }
+        // Bar geometry first, so text fits above it
+        val barH = max(6 * u, min(11 * u, r.height() * 0.13f))
+        val barTop = r.bottom - pad - barH
+        // Name (left) and value + unit (right) on one line
+        val textBottom = barTop - max(5 * u, r.height() * 0.08f)
+        txt.typeface = Ui.medium
+        txt.textSize = min(14 * u, r.height() * 0.20f)
+        txt.letterSpacing = 0.07f
+        txt.color = p.ink3
+        txt.textAlign = Paint.Align.LEFT
+        val nameBase = min(r.top + pad + txt.textSize * 0.8f, textBottom)
+        c.drawText(mt.name, r.left + pad, nameBase, txt)
+        val nameW = txt.measureText(mt.name)
+        txt.letterSpacing = 0f
+        txt.typeface = Ui.medium
+        txt.textSize = min(14 * u, r.height() * 0.20f)
+        val unitW = if (mt.unit.isNotEmpty()) txt.measureText(mt.unit) + 4 * u else 0f
+        txt.textAlign = Paint.Align.RIGHT
+        if (mt.unit.isNotEmpty()) {
+            txt.color = p.ink3
+            c.drawText(mt.unit, r.right - pad, textBottom, txt)
+        }
+        txt.typeface = Ui.bold
+        val avail = r.width() - 2 * pad - unitW - nameW - 10 * u
+        val big = min(34 * u, (textBottom - r.top - pad) * 1.05f)
+        Ui.fit(txt, mt.text, max(avail, r.width() * 0.25f), big)
+        txt.color = if (stale) p.stale else when {
+            mt.level >= 2 -> p.critText
+            mt.level == 1 -> p.warnText
+            else -> mt.color ?: p.ink
+        }
+        c.drawText(mt.text, r.right - pad - unitW, textBottom, txt)
+        txt.textAlign = Paint.Align.LEFT
+
+        // Bar
+        val l = r.left + pad
+        val bw = r.width() - 2 * pad
+        fun x(v: Double) = l + (((v - mt.lo) / (mt.hi - mt.lo)).coerceIn(0.0, 1.0) * bw).toFloat()
+        tmp.set(l, barTop, l + bw, barTop + barH)
+        fill.color = p.line
+        c.drawRoundRect(tmp, barH / 2, barH / 2, fill)
+        // Last minute's range, as a soft band behind the value
+        if (mt.spark >= 0) {
+            val sp = sparks[mt.spark]
+            var lo = Float.NaN
+            var hi = Float.NaN
+            for (k in 0 until sp.count) {
+                val v = sp[k]
+                if (v.isNaN()) continue
+                if (lo.isNaN() || v < lo) lo = v
+                if (hi.isNaN() || v > hi) hi = v
+            }
+            if (!lo.isNaN() && hi - lo > 1e-3) {
+                fill.color = p.lineStrong
+                tmp.set(x(lo.toDouble()), barTop, max(x(hi.toDouble()), x(lo.toDouble()) + 2 * u), barTop + barH)
+                c.drawRoundRect(tmp, barH / 2, barH / 2, fill)
+            }
+        }
+        val v = mt.value
+        if (v != null) {
+            fill.color = col
+            if (mt.center) {
+                val z = x(0.0)
+                val e = x(v)
+                tmp.set(min(z, e), barTop, max(max(z, e), min(z, e) + 3 * u), barTop + barH)
+                c.drawRoundRect(tmp, barH / 2, barH / 2, fill)
+                fill.color = p.ink3
+                c.drawRect(z - 1 * u, barTop - 3 * u, z + 1 * u, barTop + barH + 3 * u, fill)
+            } else {
+                tmp.set(l, barTop, max(x(v), l + barH), barTop + barH)
+                c.drawRoundRect(tmp, barH / 2, barH / 2, fill)
+            }
+        }
+        mt.marker?.let {
+            fill.color = p.ink
+            val mx = x(it)
+            c.drawRect(mx - 1.25f * u, barTop - 4 * u, mx + 1.25f * u, barTop + barH + 4 * u, fill)
+        }
+    }
 
     // ---- A · Cockpit: gear and coolant | rev dial with speed | focus, grade, battery
 
@@ -1697,6 +1991,7 @@ class DriveView(ctx: Context, private val actions: Actions) : View(ctx) {
         val m = model
         val target = when {
             m?.report != null -> 3
+            m?.empty == null && style in FULL_HEIGHT && statusR.contains(e.x, e.y) -> 4
             m?.empty != null && emptyBtnR.contains(e.x, e.y) -> 2
             m?.empty == null && oledR.contains(e.x, e.y) -> 1
             else -> 0
@@ -1735,6 +2030,7 @@ class DriveView(ctx: Context, private val actions: Actions) : View(ctx) {
                         1 -> actions.oledNext()
                         2 -> if (m?.empty?.buttonAction == 2) actions.allowUsb() else actions.playDemo()
                         3 -> actions.dismissReport()
+                        4 -> actions.statusTapped(statusDemo)
                     }
                 }
             }

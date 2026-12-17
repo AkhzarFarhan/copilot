@@ -34,6 +34,8 @@ data class AppSide(
     val steepestClimb: Double? = null,
     val trip: TripView = TripView.EMPTY,
     val report: TripReport? = null,
+    /** The drive that ended (engine off, nothing live) but isn't closed yet; null while driving. */
+    val lastDrive: TripRow? = null,
     val banner: Banner? = null,
     val gps: GpsInfo? = null,
     val speedCal: SpeedCal.Reading? = null,

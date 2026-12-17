@@ -47,6 +47,8 @@ class MainActivity : Activity(), Host, DriveView.Actions {
     private lateinit var root: FrameLayout
     private lateinit var rail: RailView
     private lateinit var titleView: TextView
+    private lateinit var topBar: LinearLayout
+    private lateinit var body: FrameLayout
     private lateinit var cluster: StatusCluster
     private lateinit var content: FrameLayout
     private lateinit var banner: BannerView
@@ -77,6 +79,7 @@ class MainActivity : Activity(), Host, DriveView.Actions {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         engine = Hub.engine(this)
         Ui.init(this)
+        Ui.setFont(this, engine.prefs.getString("font"))
         Theme.refresh(this, engine.prefs)
         onboarding = !engine.prefs.onboarded
         current = savedInstanceState?.getInt("screen") ?: 0
@@ -152,6 +155,7 @@ class MainActivity : Activity(), Host, DriveView.Actions {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
+        topBar = top
         titleView = Kit.title(this, "")
         top.addView(titleView, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         cluster = StatusCluster(this) { demoChip ->
@@ -160,7 +164,7 @@ class MainActivity : Activity(), Host, DriveView.Actions {
         top.addView(cluster, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         right.addView(top, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(40)))
 
-        val body = FrameLayout(this)
+        body = FrameLayout(this)
         content = FrameLayout(this)
         body.addView(content, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         banner = BannerView(this) { engine.dismissBanner() }.apply { visibility = View.GONE }
@@ -236,11 +240,29 @@ class MainActivity : Activity(), Host, DriveView.Actions {
             it.style = engine.prefs.dashStyle
             it.bind(s)
         }
+        fitTopBar()
         if (force || tick % 2 == 0) screen?.bind(s)
     }
 
+    /** Full-height dashboards (Telemetry) draw their own status lights, so the empty top row goes away. */
+    private fun fitTopBar() {
+        val full = drive?.fullHeight == true
+        val vis = if (full) View.GONE else View.VISIBLE
+        if (topBar.visibility != vis) {
+            topBar.visibility = vis
+            (body.layoutParams as LinearLayout.LayoutParams).topMargin = if (full) 0 else Ui.dp(16)
+            body.requestLayout()
+        }
+    }
+
+    override fun statusTapped(demoChip: Boolean) {
+        if (demoChip) engine.stopDemo() else { onboarding = false; show(5) }
+    }
+
+    /** Theme or font changed in Settings: redraw everything in place. */
     private fun onThemeSetting() {
-        if (Theme.refresh(this, engine.prefs)) build()
+        Theme.refresh(this, engine.prefs)
+        build()
     }
 
     private fun hideSystemBars() {

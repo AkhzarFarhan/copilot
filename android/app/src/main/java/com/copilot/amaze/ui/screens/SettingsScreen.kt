@@ -118,9 +118,25 @@ class SettingsScreen(host: Host, private val onThemeChanged: () -> Unit) : Scree
         }, Kit.lp(topDp = 8))
         display.addView(Kit.text(ctx, "Dashboard", 20f, Theme.p.ink), Kit.lp(topDp = 16))
         display.addView(Kit.text(ctx, "How the Drive screen looks. Each one works in light and dark. You can also swipe left or right on the Drive screen to change it.", 16f, Theme.p.ink3), Kit.lp(topDp = 2))
+        // Seven styles don't fit one row: two rows that behave as one choice.
         val styles = DriveView.STYLES
-        display.addView(Segmented(ctx, DriveView.STYLE_LABELS, styles.indexOf(prefs.dashStyle).coerceAtLeast(0)) { i ->
-            prefs.setDashStyle(styles[i])
+        val cur = styles.indexOf(prefs.dashStyle).coerceAtLeast(0)
+        val split = 4
+        var rowB: Segmented? = null
+        val rowA = Segmented(ctx, DriveView.STYLE_LABELS.take(split), if (cur < split) cur else -1) { i ->
+            prefs.setDashStyle(styles[i]); rowB?.selected = -1
+        }
+        rowB = Segmented(ctx, DriveView.STYLE_LABELS.drop(split), if (cur >= split) cur - split else -1) { i ->
+            prefs.setDashStyle(styles[split + i]); rowA.selected = -1
+        }
+        display.addView(rowA, Kit.lp(topDp = 8))
+        display.addView(rowB, Kit.lp(topDp = 8))
+        display.addView(Kit.text(ctx, "Font", 20f, Theme.p.ink), Kit.lp(topDp = 16))
+        val fonts = listOf("barlow", "system")
+        display.addView(Segmented(ctx, listOf("Barlow (sharp, narrow)", "System"), if (prefs.getString("font") == "system") 1 else 0) { i ->
+            prefs.putString("font", fonts[i])
+            com.copilot.amaze.ui.Ui.setFont(ctx, fonts[i])
+            onThemeChanged()
         }, Kit.lp(topDp = 8))
         display.addView(Kit.text(ctx, "Centre panel", 20f, Theme.p.ink), Kit.lp(topDp = 16))
         display.addView(Segmented(ctx, listOf("Adaptive", "Always efficiency"), if (prefs.alwaysEfficiency) 1 else 0) { i ->
@@ -168,6 +184,8 @@ class SettingsScreen(host: Host, private val onThemeChanged: () -> Unit) : Scree
             if (on && !w.hasFile) { host.toast("Choose a sound first"); welcomeToggle?.checked = false } else w.enabled = on
         }
         welcome.addView(welcomeToggle, Kit.lp(topDp = 4))
+        welcome.addView(toggleRow("Say the last drive", "After the welcome sound: km, time, km/L and ₹ of the drive that ended when the head unit switched off", false,
+            host.engine.speakLastDrive) { on -> host.engine.speakLastDrive = on }, Kit.lp(topDp = 4))
         val choose = button("Choose sound", ActionButton.Style.PRIMARY) { b ->
             host.pickWelcomeSound { ok -> if (ok) { b.done(); welcomeToggle?.checked = w.enabled } else b.fail("Not saved") }
         }

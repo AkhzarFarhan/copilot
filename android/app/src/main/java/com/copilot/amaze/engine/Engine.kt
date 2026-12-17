@@ -170,7 +170,7 @@ class Engine(private val app: Context) {
             clock.note(espT, curNow)
             if (!demo && !keyOnChecked) {
                 keyOnChecked = true
-                if (espT < 90_000) welcome.onKeyOn()      // ESP32 just powered up with the head unit: key-on
+                if (espT < 90_000) onKeyOn()      // ESP32 just powered up with the head unit: key-on
             }
         }
 
@@ -495,6 +495,55 @@ class Engine(private val app: Context) {
         }
     }
 
+    /**
+     * The drive that ended when the head unit switched off with the engine: the saved trip row,
+     * while nothing is live and at least a minute after its last data (the ESP32 starts a new
+     * trip only once the engine runs again).
+     */
+    private fun endedDrive(s: Session, now: Long, wall: Long, minKm: Double = REPORT_MIN_KM): TripRow? {
+        if (s.state.telemetry(now) != null) return null
+        val row = s.book.current() ?: return null
+        if (row.km < minKm) return null
+        return row.takeIf { wall - endWall(it) >= 60_000 }
+    }
+
+    private fun endWall(r: TripRow) = r.startWallMs + (r.durationS * 1000).toLong()
+
+    /**
+     * Key at ACC: the welcome sound, then the last drive's report card and (unless turned off in
+     * Settings) a one-line spoken summary after the welcome sound. Each drive is spoken once.
+     */
+    fun onKeyOn() {
+        welcome.onKeyOn()
+        h.post {
+            val s = real
+            val wall = System.currentTimeMillis()
+            val row = endedDrive(s, SystemClock.elapsedRealtime(), wall)
+                ?: s.history.firstOrNull()?.takeIf { wall - endWall(it) in 0..LAST_DRIVE_MAX_AGE_MS }
+                ?: return@post
+            if (row.km < REPORT_MIN_KM) return@post
+            if (s.report == null) offerReport(s, row, finished = true)
+            if (!speakLastDrive || prefs.getLong(PREF_SPOKEN) == row.startWallMs) return@post
+            prefs.putLong(PREF_SPOKEN, row.startWallMs)
+            Trace.log("TRIP", "key-on: speaking the last drive (${"%.1f".format(java.util.Locale.US, row.km)} km)")
+            player.playWhenIdle(3, null, spokenSummary(row))
+        }
+    }
+
+    /** Say the last drive at key-on (default on). */
+    var speakLastDrive: Boolean
+        get() = prefs.getLong(PREF_SPEAK_LAST) != 0L
+        set(v) = prefs.putLong(PREF_SPEAK_LAST, if (v) 1 else 0)
+
+    private fun spokenSummary(r: TripRow): String = buildString {
+        append(String.format(java.util.Locale.US, "Last drive: %.1f kilometres", r.km))
+        val min = Math.round(r.durationS / 60).toInt()
+        if (min >= 1) append(" in ").append(if (min >= 60) "${min / 60} hour ${min % 60} minutes" else "$min minutes")
+        r.kml?.let { append(String.format(java.util.Locale.US, ", %.1f kilometres per litre", it)) }
+        if (r.rupees >= 1) append(", ${Math.round(r.rupees)} rupees")
+        append(".")
+    }
+
     /** The driver tapped the report card away; it stays away for this trip unless another km is driven. */
     fun dismissReport() = h.post {
         val s = shown()
@@ -655,6 +704,7 @@ class Engine(private val app: Context) {
         reportTick(s, now, t, rpm)
         val wall = System.currentTimeMillis()
         val price = s.state.price()
+        val ended = if (t == null) endedDrive(s, now, wall, minKm = 0.1) else null
         val loc = s.gps
         s.side = AppSide(
             demo = s.demo,
@@ -663,6 +713,7 @@ class Engine(private val app: Context) {
             steepestClimb = s.focus.steepestClimb,
             trip = s.book.view(now, day.key(wall), price),
             report = s.report,
+            lastDrive = ended,
             banner = s.banner.active(now),
             gps = loc?.let {
                 GpsInfo(if (it.hasSpeed()) it.speed * 3.6 else null, if (it.hasBearing()) it.bearing.toDouble() else null,
@@ -1212,6 +1263,8 @@ class Engine(private val app: Context) {
             store.read(store.tripBookFile)?.let { real.book.load(it) }
             store.read(store.roadFile)?.let { real.road.loadCsv(it) }
             real.history = store.trips()
+            // The head unit switched off with the engine: show that drive now, before the engine starts again.
+            endedDrive(real, SystemClock.elapsedRealtime(), System.currentTimeMillis())?.let { offerReport(real, it, finished = true) }
         }
         h.post(tick)
         h.postDelayed({ checkAppUpdate(silent = true) }, 15_000L)
@@ -1230,7 +1283,11 @@ class Engine(private val app: Context) {
         /** Trip report: shortest trip worth one, speed that hides it, and how long the engine must be off. */
         private const val REPORT_MIN_KM = 1.0
         private const val REPORT_HIDE_KMH = 5.0
-        private const val REPORT_OFF_MS = 15_000L
+        private const val REPORT_OFF_MS = 4_000L
+        /** A finished drive older than this isn't brought back at key-on. */
+        private const val LAST_DRIVE_MAX_AGE_MS = 12 * 3_600_000L
+        private const val PREF_SPEAK_LAST = "speak_last_drive"
+        private const val PREF_SPOKEN = "spoken_drive_start"
         private const val PREF_REPORT_START = "report_dismissed_start"
         private const val PREF_REPORT_KM = "report_dismissed_km"
     }

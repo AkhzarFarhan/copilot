@@ -21,7 +21,7 @@ class Prefs(context: Context) {
     @Volatile var theme: String = sp.getString("theme", "auto") ?: "auto"; private set
     @Volatile var alwaysEfficiency: Boolean = sp.getBoolean("always_eff", false); private set
     /** Drive screen layout: cockpit, cluster, calm, eco or classic. */
-    @Volatile var dashStyle: String = sp.getString("dash_style", "cockpit") ?: "cockpit"; private set
+    @Volatile var dashStyle: String = sp.getString("dash_style", "telemetry") ?: "telemetry"; private set
     @Volatile var onboarded: Boolean = sp.getBoolean("onboarded", false); private set
     @Volatile var lastLat: Double? = sp.getString("last_lat", null)?.toDoubleOrNull(); private set
     @Volatile var lastLon: Double? = sp.getString("last_lon", null)?.toDoubleOrNull(); private set

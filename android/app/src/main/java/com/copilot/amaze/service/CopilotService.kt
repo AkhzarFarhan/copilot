@@ -62,6 +62,7 @@ class CopilotService : Service() {
         running = true
         Ui.init(this)
         engine = Hub.engine(this)
+        Ui.setFont(this, engine.prefs.getString("font"))
         createChannel()
         startInForeground()
         val l = UsbLink(this, engine.linkListener)
@@ -89,7 +90,7 @@ class CopilotService : Service() {
                 Intent.ACTION_SCREEN_OFF -> { screenOffAt = now; com.copilot.amaze.core.Trace.log("LIFE", "screen off") }
                 Intent.ACTION_SCREEN_ON -> {
                     com.copilot.amaze.core.Trace.log("LIFE", "screen on" + if (screenOffAt != 0L) " after ${(now - screenOffAt) / 1000} s off" else "")
-                    if (screenOffAt != 0L && now - screenOffAt >= 120_000) engine.welcome.onKeyOn()
+                    if (screenOffAt != 0L && now - screenOffAt >= 120_000) engine.onKeyOn()
                 }
             }
         }
@@ -103,7 +104,7 @@ class CopilotService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_USB -> link?.kick()
-            ACTION_BOOT -> engine.welcome.onKeyOn()
+            ACTION_BOOT -> engine.onKeyOn()
             ACTION_REFRESH -> promoteIfNeeded()
         }
         return START_STICKY

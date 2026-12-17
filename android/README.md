@@ -48,10 +48,32 @@ When the ESP32 is plugged in, Android asks whether to open Co-Pilot for it: tick
 **Use by default** so it never asks again. The app then starts by itself at every
 key-on.
 
-## Welcome sound and phone access
+## Dashboard and font
+
+* **Telemetry** (default) fills the Drive screen with bar meters instead of dials:
+  gear, speed and a segmented rev bar on top (with the ESP32 / OBD / IMU / REC
+  lights; tap them for Diagnostics), then 15 meters in three columns — engine
+  (throttle, load, manifold, intake air, fuel trim), economy and motion (km/L,
+  L/h, trip average, acceleration, grade) and health (coolant, battery, brake
+  heat, outside, cabin). Each bar shows a faint band of its last 60 s range.
+  The other styles (Cockpit, Sport, Cluster, Calm, Eco, Classic) are in
+  Settings → Display or a swipe away.
+* **Font:** Barlow Semi Condensed (bundled, SIL Open Font License,
+  `app/src/main/assets/fonts/`) with tabular digits so numbers don't jump;
+  Settings → Display → Font switches back to the system font.
+
+## Welcome sound, last drive and phone access
 
 * **Welcome sound:** Settings → Welcome sound → Choose sound. Plays once when the
   key is turned to ACC (head unit start or wake, or the ESP32 powering up).
+* **Last drive:** most head units switch off with the engine, before the trip
+  report can show. So at the next key-on the report card of the drive that
+  ended comes up straight away (without waiting for the engine), the Trip screen
+  and the phone page show "Last drive" until new data arrives, and after the
+  welcome sound the app says it once ("Last drive: 12.4 kilometres in 28
+  minutes, 15.9 kilometres per litre, 82 rupees"; Settings → Welcome sound →
+  Say the last drive). Pausing a few seconds at ACC before switching off also
+  shows the card.
 * **Phone access:** Settings → Phone access → Allow. A phone on the head unit's
   hotspot opens the address shown there (for example `http://192.168.43.1:8080`)
   and enters the 4-digit PIN: live data, this trip, recent drives, fill-ups,

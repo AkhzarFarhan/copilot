@@ -193,7 +193,15 @@ class PhoneServer(private val engine: Engine) {
         o.put("live", live(s))
         val t = s.t
         val tr = s.app.trip
-        o.put("trip", JSONObject()
+        val last = s.app.lastDrive?.takeIf { t == null }
+        if (last != null) o.put("trip", JSONObject()
+            .put("ended", last.startWallMs + (last.durationS * 1000).toLong()).put("start", last.startWallMs)
+            .put("km", last.km).put("l", last.litres).put("rs", last.rupees).put("cutPct", last.cutPct)
+            .put("idleS", last.idleS).put("avg", last.kml).put("seconds", last.durationS)
+            .put("lugging", last.lugging).put("harshAccel", last.harshAccel).put("harshBrake", last.harshBrake)
+            .put("maxEct", last.maxCoolant).put("todayIdleS", tr.todayIdleSeconds).put("todayIdleRs", tr.todayIdleRupees)
+            .put("fuelSinceFill", tr.fuelSinceFillL).put("kmSinceFill", tr.kmSinceFill))
+        else o.put("trip", JSONObject()
             .put("km", t?.tripKm).put("l", t?.tripL).put("rs", t?.tripRs).put("cutKm", t?.cutKm)
             .put("idleS", t?.idleS).put("avg", s.tripAvgKml).put("seconds", tr.tripSeconds)
             .put("lugging", tr.lugging).put("harshAccel", tr.harshAccel).put("harshBrake", tr.harshBrake)

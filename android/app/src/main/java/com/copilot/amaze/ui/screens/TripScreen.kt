@@ -35,9 +35,15 @@ class TripScreen(host: Host) : Screen(host) {
     private val fillInfo = Kit.body(ctx, "")
     private val realKml = Kit.caption(ctx, "")
     private val history = Kit.col(ctx)
+    /** Shown while the engine is off: the tiles hold the drive that ended. */
+    private val lastNote = Kit.body(ctx, "").apply { visibility = android.view.View.GONE }
 
     init {
-        addCard(grid(listOf(distance, fuel, cost, average, duration, idle, cut, clutch, maxEct), 3))
+        val top = Kit.col(ctx)
+        lastNote.setPadding(0, 0, 0, com.copilot.amaze.ui.Ui.dp(12))
+        top.addView(lastNote, Kit.lp())
+        top.addView(grid(listOf(distance, fuel, cost, average, duration, idle, cut, clutch, maxEct), 3))
+        addCard(top)
         val chips = Kit.row(ctx)
         chips.addView(lug)
         chips.addView(accel, Kit.lp(ViewGroup.LayoutParams.WRAP_CONTENT, startDp = 12))
@@ -82,6 +88,15 @@ class TripScreen(host: Host) : Screen(host) {
     override fun bind(s: Snapshot) {
         super.bind(s)
         val p = Theme.p
+        val last = s.app.lastDrive?.takeIf { s.t == null }
+        lastNote.visibility = if (last != null) android.view.View.VISIBLE else android.view.View.GONE
+        if (last != null) {
+            Kit.setIfChanged(lastNote, "Last drive · ${Store.dateTime(last.startWallMs)} to " +
+                "${Store.time(last.startWallMs + (last.durationS * 1000).toLong())} · engine off")
+            bindLast(last)
+            bindFill(s)
+            return
+        }
         val t = s.t
         val tr = s.app.trip
         val km = t?.tripKm
@@ -109,7 +124,35 @@ class TripScreen(host: Host) : Screen(host) {
         lug.set("Lugging ${tr.lugging}", if (tr.lugging > 0) Chip.Kind.WARN else Chip.Kind.NEUTRAL)
         accel.set("Harsh accel ${tr.harshAccel}", if (tr.harshAccel > 0) Chip.Kind.WARN else Chip.Kind.NEUTRAL)
         brake.set("Harsh braking ${tr.harshBrake}", if (tr.harshBrake > 0) Chip.Kind.WARN else Chip.Kind.NEUTRAL)
+        bindFill(s)
+    }
 
+    /** The drive that ended (head unit restarted with the engine off). */
+    private fun bindLast(r: com.copilot.amaze.core.TripRow) {
+        val p = Theme.p
+        distance.set(Fmt.km(r.km), "km")
+        fuel.set(String.format(java.util.Locale.US, "%.2f", r.litres), "L")
+        cost.set(Fmt.RUPEE + Fmt.money(r.rupees).removePrefix(Fmt.RUPEE), "",
+            if (r.km > 0.2) "${Fmt.RUPEE}${Fmt.one(r.rupees / r.km)} per km" else "")
+        average.set(Fmt.one(r.kml), "km/L")
+        duration.set(Fmt.clock(r.durationS), "h:mm")
+        idle.set(Fmt.duration(r.idleS), "", if (r.idleLitres > 0) "${String.format(java.util.Locale.US, "%.2f", r.idleLitres)} L at idle" else "")
+        cut.set(Fmt.int(r.cutPct), "%")
+        clutch.set(Fmt.int(r.clutchKj), "kJ", if (r.km > 0.5) "${Fmt.one(r.clutchKj / r.km)} kJ/km" else "")
+        val max = r.maxCoolant
+        maxEct.set(Fmt.celsius(max), "°C", "", when {
+            max == null -> null
+            max >= 103 -> p.critText
+            max >= 100 -> p.warnText
+            else -> null
+        })
+        lug.set("Lugging ${r.lugging}", if (r.lugging > 0) Chip.Kind.WARN else Chip.Kind.NEUTRAL)
+        accel.set("Harsh accel ${r.harshAccel}", if (r.harshAccel > 0) Chip.Kind.WARN else Chip.Kind.NEUTRAL)
+        brake.set("Harsh braking ${r.harshBrake}", if (r.harshBrake > 0) Chip.Kind.WARN else Chip.Kind.NEUTRAL)
+    }
+
+    private fun bindFill(s: Snapshot) {
+        val tr = s.app.trip
         Kit.setIfChanged(fillInfo, "Since the last fill: ${String.format(java.util.Locale.US, "%.1f", tr.fuelSinceFillL)} L · ${Fmt.km(tr.kmSinceFill)} km")
         val fills = fillsCache ?: host.engine.store.fills().also { fillsCache = it }
         val real = fills.mapNotNull { it.realKml }.takeLast(3)

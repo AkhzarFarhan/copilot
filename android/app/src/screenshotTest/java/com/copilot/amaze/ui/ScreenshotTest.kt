@@ -99,13 +99,19 @@ class ScreenshotTest {
             shot("12_health", later, 2)
             shot("13_tools", later, 3)
             shot("14_settings", later, 4)
+            scrollTo(a.window.decorView, "Display"); idle(); capture(a.window.decorView, "${tag}_14b_settings_display")
             shot("15_diag", later, 5)
             a.reopenOnboarding(); idle(); capture(a.window.decorView, "${tag}_16_setup")
             engine.prefs.setTheme("dark")
             shot("17_drive_night", replay.at(31.0), 0)
             shot("18_health_night", later, 2)
             shot("19_drive_coolant_night", replay.at(299.0), 0)
+            shot("20_drive_telemetry_night_lastdrive", DemoReplay.lastDrive(), 0)
             engine.prefs.setTheme("light")
+            shot("21_trip_lastdrive", DemoReplay.lastDrive(), 1)
+            engine.prefs.setDashStyle("cockpit")
+            shot("22_drive_cockpit", replay.at(31.0), 0)
+            engine.prefs.setDashStyle("telemetry")
             pills(app, replay)
         }
         engine.testSnapshot = null
@@ -123,6 +129,20 @@ class ScreenshotTest {
     }
 
     private fun idle() = shadowOf(Looper.getMainLooper()).idle()
+
+    /** Scrolls the screen so the first text view showing [text] is at the top. */
+    private fun scrollTo(root: View, text: String) {
+        fun find(v: View): View? = when {
+            v is android.widget.TextView && v.text.toString() == text && v.isShown -> v
+            v is android.view.ViewGroup -> (0 until v.childCount).firstNotNullOfOrNull { find(v.getChildAt(it)) }
+            else -> null
+        }
+        val target = find(root) ?: return
+        var y = 0
+        var v: View = target
+        while (v.parent is View && v.parent !is android.widget.ScrollView) { y += v.top; v = v.parent as View }
+        (v.parent as? android.widget.ScrollView)?.scrollTo(0, y + v.top - 8)
+    }
 
     private fun capture(v: View, name: String) {
         val dm = v.resources.displayMetrics
@@ -220,6 +240,14 @@ class DemoReplay(ctx: Context) {
 
     companion object {
         fun empty(): Snapshot = CarState().snapshot(10_000, AppSide(link = LinkState.NO_DEVICE, linkText = "ESP32 not plugged in"))
+
+        /** Head unit back on after the engine was switched off: the last drive, no live data. */
+        fun lastDrive(): Snapshot {
+            val row = TripRow(System.currentTimeMillis() - 40 * 60_000L, 28 * 60.0, 12.4, 0.78, 81.5, 240.0, 18.0, 42.0, 96.0,
+                0, 1, 2, harshBrake = 1, idleLitres = 0.05, smooth = 82)
+            return CarState().snapshot(10_000, AppSide(link = LinkState.OPEN, linkText = "ESP32 connected",
+                lastDrive = row, report = com.copilot.amaze.core.TripGrade.report(row, true, emptyList())))
+        }
 
         @Suppress("unused")
         private fun JSONObject.t() = long("t")

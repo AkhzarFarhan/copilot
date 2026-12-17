@@ -77,9 +77,37 @@ object Ui {
     var scale = 1f
         private set
 
-    val medium: Typeface by lazy { Typeface.create("sans-serif-medium", Typeface.NORMAL) }
-    val bold: Typeface get() = Typeface.DEFAULT_BOLD
-    val regular: Typeface get() = Typeface.DEFAULT
+    private val sysMedium: Typeface by lazy { Typeface.create("sans-serif-medium", Typeface.NORMAL) }
+    @Volatile private var fRegular: Typeface? = null
+    @Volatile private var fMedium: Typeface? = null
+    @Volatile private var fBold: Typeface? = null
+
+    /** True while the bundled Barlow Semi Condensed font is in use (Settings → Display → Font). */
+    val customFont: Boolean get() = fBold != null
+
+    val medium: Typeface get() = fMedium ?: sysMedium
+    val bold: Typeface get() = fBold ?: Typeface.DEFAULT_BOLD
+    val regular: Typeface get() = fRegular ?: Typeface.DEFAULT
+
+    /**
+     * Picks the app font: "barlow" (bundled Barlow Semi Condensed, narrow and very legible,
+     * the default) or "system". Characters the font lacks (₹, ▲) fall back to the system font.
+     */
+    fun setFont(context: Context, key: String?) {
+        if (key == "system") {
+            fRegular = null; fMedium = null; fBold = null
+            return
+        }
+        if (fBold != null) return
+        try {
+            val a = context.assets
+            fRegular = Typeface.createFromAsset(a, "fonts/barlow-regular.ttf")
+            fMedium = Typeface.createFromAsset(a, "fonts/barlow-medium.ttf")
+            fBold = Typeface.createFromAsset(a, "fonts/barlow-bold.ttf")
+        } catch (_: Exception) {
+            fRegular = null; fMedium = null; fBold = null
+        }
+    }
 
     /** Call from the activity / service with a context whose configuration matches the screen. */
     fun init(context: Context) {
