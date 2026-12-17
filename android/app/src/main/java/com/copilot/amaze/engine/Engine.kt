@@ -37,6 +37,8 @@ import com.copilot.amaze.core.Snapshot
 import com.copilot.amaze.core.SpeedCal
 import com.copilot.amaze.core.Telemetry
 import com.copilot.amaze.core.TripBook
+import com.copilot.amaze.core.TripGrade
+import com.copilot.amaze.core.TripReport
 import com.copilot.amaze.core.TripRow
 import com.copilot.amaze.core.bool
 import com.copilot.amaze.core.long
@@ -157,6 +159,12 @@ class Engine(private val app: Context) {
         var countsAt = 0L
         @Volatile var lastNearest: List<RoadNear> = emptyList()
         @Volatile var side = AppSide(demo = demo)
+        /** Trip report on screen, or null. */
+        var report: TripReport? = null
+        /** When the engine was first seen off at standstill (0 = running or moving). */
+        var offSince = 0L
+        /** Moved faster than walking pace since the last report. */
+        var drove = false
 
         override fun onEspTime(espT: Long) {
             clock.note(espT, curNow)
@@ -450,6 +458,53 @@ class Engine(private val app: Context) {
             s.history = store.trips()
             carLink.onTrip(r, demo = false)
         }
+        offerReport(s, row, finished = true)
+    }
+
+    // ---------------------------------------------------------------- trip report
+
+    /** Shows the report card unless the trip is too short, the car is moving, or it was already tapped away. */
+    private fun offerReport(s: Session, row: TripRow, finished: Boolean) {
+        if (row.km < REPORT_MIN_KM) return
+        if ((s.state.telemetry(s.curNow)?.spd ?: 0.0) > REPORT_HIDE_KMH) return
+        if (wasDismissed(row)) return
+        s.report = TripGrade.report(row, finished, s.history)
+        s.drove = false
+    }
+
+    private fun wasDismissed(row: TripRow): Boolean {
+        val start = prefs.getLong(PREF_REPORT_START) ?: return false
+        val km = prefs.getDouble(PREF_REPORT_KM) ?: return false
+        return start == row.startWallMs && row.km < km + REPORT_MIN_KM
+    }
+
+    /** Engine off for a while after a drive: show the trip so far. Moving again hides it. */
+    private fun reportTick(s: Session, now: Long, t: Telemetry?, rpm: Double?) {
+        val spd = t?.spd
+        if (spd != null && spd > REPORT_HIDE_KMH) {
+            s.drove = true
+            s.offSince = 0
+            s.report = null
+            return
+        }
+        val off = t == null || rpm == null || rpm < 300
+        if (!off) { s.offSince = 0; return }
+        if (s.offSince == 0L) s.offSince = now
+        if (s.drove && s.report == null && now - s.offSince >= REPORT_OFF_MS) {
+            s.book.current()?.let { offerReport(s, it, finished = false) }
+        }
+    }
+
+    /** The driver tapped the report card away; it stays away for this trip unless another km is driven. */
+    fun dismissReport() = h.post {
+        val s = shown()
+        val r = s.report ?: return@post
+        s.report = null
+        if (!s.demo) {
+            prefs.putLong(PREF_REPORT_START, r.row.startWallMs)
+            prefs.putDouble(PREF_REPORT_KM, r.row.km)
+        }
+        s.side = s.side.copy(report = null)
     }
 
     // ---------------------------------------------------------------- GPS
@@ -597,6 +652,7 @@ class Engine(private val app: Context) {
         val ect = s.state.obd(Obd.ECT, now)
         val rpm = s.state.obd(Obd.RPM, now)
         val mode = s.focus.update(now, ect, t?.grade, t?.brakeIdx, t?.spd, rpm, prefs.alwaysEfficiency)
+        reportTick(s, now, t, rpm)
         val wall = System.currentTimeMillis()
         val price = s.state.price()
         val loc = s.gps
@@ -606,6 +662,7 @@ class Engine(private val app: Context) {
             roadAhead = s.roadWarn?.let { p -> RoadAhead(s.roadWarnDist ?: 0.0, p.type, p.scrape) },
             steepestClimb = s.focus.steepestClimb,
             trip = s.book.view(now, day.key(wall), price),
+            report = s.report,
             banner = s.banner.active(now),
             gps = loc?.let {
                 GpsInfo(if (it.hasSpeed()) it.speed * 3.6 else null, if (it.hasBearing()) it.bearing.toDouble() else null,
@@ -1169,6 +1226,13 @@ class Engine(private val app: Context) {
 
         /** Written by [com.copilot.amaze.App]'s crash handler, read at the next start. */
         const val CRASH_FILE = "console_crash.txt"
+
+        /** Trip report: shortest trip worth one, speed that hides it, and how long the engine must be off. */
+        private const val REPORT_MIN_KM = 1.0
+        private const val REPORT_HIDE_KMH = 5.0
+        private const val REPORT_OFF_MS = 15_000L
+        private const val PREF_REPORT_START = "report_dismissed_start"
+        private const val PREF_REPORT_KM = "report_dismissed_km"
     }
 
     /** Local date key (yyyyMMdd), recomputed only when the day changes. */

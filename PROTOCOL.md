@@ -88,6 +88,7 @@ Only the fields that arrived in that reply are present. Values are rounded to 0.
 | `spd` | km/h | **Corrected** speed = raw × `speed_cal` |
 | `grade` | ° | Road grade, OBD-corrected and mount-compensated; + = uphill. **Absent while the IMU is stale** (no sample for 250 ms) |
 | `fx` | g | Forward specific force, low-passed and delayed to match OBD timing. Absent while the IMU is stale |
+| `fy` | g | Sideways specific force, + = left, ~0.5 s low-pass (not delayed). Absent while the IMU is stale. Includes any mount roll or road camber; the app removes a slow baseline |
 | `vdot` | m/s² | Acceleration from corrected speed (2 s least-squares slope) |
 | `lph` | L/h | Instant fuel flow (0 during fuel cut) |
 | `kml` | km/L | Instant economy; absent when stopped or at very low flow |

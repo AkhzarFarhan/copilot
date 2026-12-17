@@ -75,7 +75,9 @@ data class Telemetry(
     val hbFault: Boolean?,
     val obdHz: Double?,
     val bt: Boolean?,
-    val espT: Long?
+    val espT: Long?,
+    /** Sideways specific force, g, + = left. Null from firmware before it was added, or while the IMU is stale. */
+    val fy: Double? = null
 ) {
     companion object {
         fun from(o: JSONObject) = Telemetry(
@@ -86,7 +88,7 @@ data class Telemetry(
             cutKm = o.num("cut_km"), idleS = o.num("idle_s"), clutchKj = o.num("clutch_kj"),
             ventC = o.num("vent_c"), ambC = o.num("amb_c"), cabinC = o.num("cabin_c"),
             vbat = o.num("vbat"), hb = o.bool("hb"), hbFault = o.bool("hb_fault"),
-            obdHz = o.num("obd_hz"), bt = o.bool("bt"), espT = o.long("t")
+            obdHz = o.num("obd_hz"), bt = o.bool("bt"), espT = o.long("t"), fy = o.num("fy")
         )
     }
 }
@@ -125,6 +127,17 @@ enum class FocusMode(val label: String) {
 }
 
 /** A remembered road feature the car is approaching. */
+/** A trip summary shown over the Drive screen: when the engine stops, or for the last trip at the next start. */
+data class TripReport(
+    val row: TripRow,
+    /** True once the trip is closed (shown at the next start); false right after the engine stopped. */
+    val finished: Boolean,
+    /** km/L over recent earlier trips, to compare against. */
+    val usualKml: Double?,
+    val score: Int,
+    val grade: String
+)
+
 data class RoadAhead(val distanceM: Double, val type: String, val scrape: Boolean)
 
 /** App-side numbers about the current stop, today and this trip. */
@@ -145,7 +158,15 @@ data class TripView(
     val maxCoolant: Double?,
     val idleLitres: Double,
     val fuelSinceFillL: Double,
-    val kmSinceFill: Double
+    val kmSinceFill: Double,
+    /** Live g-meter, g: forward (+ = speeding up, − = braking) and sideways (+ = toward the left, as `fy`). */
+    val gLong: Double? = null,
+    val gLat: Double? = null,
+    /** Smoothness 0–100 this trip, once there is enough moving time. */
+    val smooth: Int? = null,
+    val peakBrakeG: Double? = null,
+    val peakAccelG: Double? = null,
+    val peakCornerG: Double? = null
 ) {
     companion object {
         val EMPTY = TripView(false, 0.0, 0.0, 0.0, null, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, null, 0.0, 0.0, 0.0)
@@ -167,7 +188,15 @@ data class TripRow(
     val p2: Int,
     val p3: Int,
     /** ESP32 lifetime km counter when the trip ended (Car Link); null in rows saved before it existed. */
-    val totalKm: Double? = null
+    val totalKm: Double? = null,
+    val harshAccel: Int = 0,
+    val harshBrake: Int = 0,
+    val lugging: Int = 0,
+    val idleLitres: Double = 0.0,
+    /** Smoothness 0–100; null without the motion sensor or on short trips. */
+    val smooth: Int? = null,
+    val peakBrakeG: Double? = null,
+    val peakCornerG: Double? = null
 ) {
     val kml: Double? get() = if (litres >= 0.05) km / litres else null
 }

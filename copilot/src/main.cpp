@@ -2449,6 +2449,7 @@ struct Derived
   float fxLp = 0;          // forward specific force (g), ~0.5 s low-pass
   float fxFast = 0;        // ~0.1 s low-pass (rollback)
   float fxDelayed = 0;     // fxLp delayed by OBD latency
+  float fyLp = 0;          // sideways specific force (g, + = left), ~0.5 s low-pass
   float vdot = 0;          // m/s² from OBD speed (least squares, 2 s)
   float gradeDeg = 0;
   int gear = 0;            // 1..5, -1 = neutral/clutch, 0 = unknown/slow
@@ -2643,6 +2644,7 @@ void onImu(const Imu& s)
   if (!lastImuSampleMs || millis() - lastImuSampleMs > 250)
   {
     dv.fxLp = dv.fxFast = dv.fxDelayed = s.fwd;
+    dv.fyLp = s.left;
     for (int i = 0; i < 64; i++) fxHist[i] = s.fwd;
     road.upLp = road.prevUp = s.up;
     road.hfEnergy = 0;
@@ -2652,6 +2654,7 @@ void onImu(const Imu& s)
   lastImuSampleMs = millis();
   dv.fxLp += (s.fwd - dv.fxLp) * 0.01f;                // τ ≈ 0.5 s
   dv.fxFast += (s.fwd - dv.fxFast) * 0.05f;            // τ ≈ 0.1 s
+  dv.fyLp += (s.left - dv.fyLp) * 0.01f;               // τ ≈ 0.5 s
   static int dec = 0;
   if (++dec >= 4)
   { // 50 Hz delay line
@@ -3187,6 +3190,7 @@ void emitTelemetry(const ObdState& o)
   if (dv.shift[0]) d["shift"] = dv.shift;
   if (!isnan(dv.gradeDeg)) d["grade"] = roundf(dv.gradeDeg * 10) / 10;   // absent while IMU stale
   if (imuFresh()) d["fx"] = roundf(dv.fxDelayed * 1000) / 1000;
+  if (imuFresh()) d["fy"] = roundf(dv.fyLp * 1000) / 1000;
   d["vdot"] = roundf(dv.vdot * 100) / 100;
   d["lph"] = roundf(dv.fuelLph * 100) / 100;
   if (!isnan(dv.kml)) d["kml"] = roundf(dv.kml * 10) / 10;

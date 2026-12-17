@@ -33,6 +33,7 @@ data class AppSide(
     val roadAhead: RoadAhead? = null,
     val steepestClimb: Double? = null,
     val trip: TripView = TripView.EMPTY,
+    val report: TripReport? = null,
     val banner: Banner? = null,
     val gps: GpsInfo? = null,
     val speedCal: SpeedCal.Reading? = null,

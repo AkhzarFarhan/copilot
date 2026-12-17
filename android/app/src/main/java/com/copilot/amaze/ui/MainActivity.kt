@@ -475,6 +475,10 @@ class MainActivity : Activity(), Host, DriveView.Actions {
         engine.prefs.setDashStyle(style)
     }
 
+    override fun dismissReport() {
+        engine.dismissReport()
+    }
+
     private companion object {
         const val REQ_EXPORT = 5001
         const val REQ_WELCOME = 5002

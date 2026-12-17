@@ -216,7 +216,15 @@ class StoreCsvTest {
         assertEquals(t, Store.parseTrip(Store.tripLine(t)))
         val f = Store.Fill(1765650000000, 30.12, 103.45, 512.3, true, 17.01, 1.0213, 40722.9)
         assertEquals(f, Store.parseFill(Store.fillLine(f)))
-        assertTrue(Store.tripLine(t.copy(totalKm = null)).endsWith(",5,"))
+        assertTrue(Store.tripLine(t.copy(totalKm = null)).contains(",5,,0,0,0,"))
+    }
+
+    @Test fun tripReportFieldsRoundTrip() {
+        val t = TripRow(1765600000000, 1520.0, 18.23, 1.235, 129.0, 210.0, 12.3, 36.0, 94.0, 0, 2, 5, 40210.6,
+            harshAccel = 2, harshBrake = 1, lugging = 3, idleLitres = 0.125, smooth = 87, peakBrakeG = 0.41, peakCornerG = 0.33)
+        assertEquals(t, Store.parseTrip(Store.tripLine(t)))
+        val noSensor = t.copy(smooth = null, peakBrakeG = null, peakCornerG = null)
+        assertEquals(noSensor, Store.parseTrip(Store.tripLine(noSensor)))
     }
 
     @Test fun tripsAreNewestFirst() {

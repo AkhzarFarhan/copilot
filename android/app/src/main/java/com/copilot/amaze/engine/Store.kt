@@ -62,11 +62,13 @@ class Store(context: Context) {
     companion object {
         private fun f(fmt: String, v: Double) = fmt.format(Locale.US, v)
 
-        /** One trips.csv line. Column 13 (totalKm) was added for Car Link; older rows have 12. */
+        /** One trips.csv line. Column 13 (totalKm) was added for Car Link; columns 14–20 (habits, smoothness, peak g) for the trip report. Older rows have fewer. */
         fun tripLine(r: TripRow): String = listOf(
             r.startWallMs, f("%.0f", r.durationS), f("%.2f", r.km), f("%.3f", r.litres), f("%.0f", r.rupees),
             f("%.0f", r.idleS), f("%.1f", r.cutPct), f("%.0f", r.clutchKj), r.maxCoolant?.let { f("%.0f", it) } ?: "",
-            r.p1, r.p2, r.p3, r.totalKm?.let { f("%.1f", it) } ?: ""
+            r.p1, r.p2, r.p3, r.totalKm?.let { f("%.1f", it) } ?: "",
+            r.harshAccel, r.harshBrake, r.lugging, f("%.3f", r.idleLitres), r.smooth ?: "",
+            r.peakBrakeG?.let { f("%.2f", it) } ?: "", r.peakCornerG?.let { f("%.2f", it) } ?: ""
         ).joinToString(",")
 
         fun parseTrip(line: String): TripRow? {
@@ -79,7 +81,14 @@ class Store(context: Context) {
                 idleS = c[5].toDoubleOrNull() ?: 0.0, cutPct = c[6].toDoubleOrNull() ?: 0.0,
                 clutchKj = c[7].toDoubleOrNull() ?: 0.0, maxCoolant = c[8].toDoubleOrNull(),
                 p1 = c[9].toIntOrNull() ?: 0, p2 = c[10].toIntOrNull() ?: 0, p3 = c[11].toIntOrNull() ?: 0,
-                totalKm = c.getOrNull(12)?.toDoubleOrNull()
+                totalKm = c.getOrNull(12)?.toDoubleOrNull(),
+                harshAccel = c.getOrNull(13)?.toIntOrNull() ?: 0,
+                harshBrake = c.getOrNull(14)?.toIntOrNull() ?: 0,
+                lugging = c.getOrNull(15)?.toIntOrNull() ?: 0,
+                idleLitres = c.getOrNull(16)?.toDoubleOrNull() ?: 0.0,
+                smooth = c.getOrNull(17)?.toIntOrNull(),
+                peakBrakeG = c.getOrNull(18)?.toDoubleOrNull(),
+                peakCornerG = c.getOrNull(19)?.toDoubleOrNull()
             )
         }
 

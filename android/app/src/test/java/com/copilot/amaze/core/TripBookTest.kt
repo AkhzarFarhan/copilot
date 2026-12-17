@@ -6,12 +6,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TripBookTest {
-    private fun t(km: Double, l: Double, idle: Double = 0.0, spd: Double = 40.0, lph: Double = 2.0, cut: Boolean = false, vdot: Double = 0.0, rs: Double = l * 105) =
+    private fun t(km: Double, l: Double, idle: Double = 0.0, spd: Double = 40.0, lph: Double = 2.0, cut: Boolean = false, vdot: Double = 0.0, rs: Double = l * 105,
+                  fx: Double? = 0.0, fy: Double? = null) =
         Telemetry(
-            gear = 3, recGear = null, shift = null, spd = spd, grade = 0.0, fx = 0.0, vdot = vdot, lph = lph,
+            gear = 3, recGear = null, shift = null, spd = spd, grade = 0.0, fx = fx, vdot = vdot, lph = lph,
             kml = null, cut = cut, brakeIdx = 0.0, tripKm = km, tripL = l, tripRs = rs, cutKm = 0.0,
             idleS = idle, clutchKj = 0.0, ventC = null, ambC = null, cabinC = null, vbat = null, hb = null,
-            hbFault = null, obdHz = 7.0, bt = true, espT = null
+            hbFault = null, obdHz = 7.0, bt = true, espT = null, fy = fy
         )
 
     private val finished = ArrayList<TripRow>()
@@ -112,6 +113,31 @@ class TripBookTest {
         assertEquals(0.8 / 2.8 * 100, row.cutPct, 0.1)
     }
 
+    @Test fun smoothnessAndPeakG() {
+        var now = 0L
+        repeat(160) { now += 200; book.onTelemetry(t(1.0 + now / 1e7, 0.1, fx = 0.05, fy = 0.0), now, now, "d", 105.0, null, 2000.0) }
+        repeat(40) { now += 200; book.onTelemetry(t(1.0 + now / 1e7, 0.1, fx = -0.4, fy = 0.0), now, now, "d", 105.0, null, 2000.0) }
+        now += 200; book.onTelemetry(t(1.1, 0.1, fx = 0.0, fy = 0.35), now, now, "d", 105.0, null, 2000.0)
+        val v = book.view(now, "d", 105.0)
+        assertEquals(80, v.smooth)
+        assertEquals(0.4, v.peakBrakeG!!, 1e-9)
+        assertEquals(0.35, v.peakCornerG!!, 0.01)
+        assertEquals(0.0, v.gLong!!, 1e-9)
+        val row = book.current()!!
+        assertEquals(80, row.smooth)
+        // Survives an app restart
+        val again = TripBook()
+        again.load(book.toJson())
+        assertEquals(80, again.current()!!.smooth)
+    }
+
+    @Test fun noSmoothnessWithoutEnoughMovingTime() {
+        var now = 0L
+        repeat(20) { now += 200; book.onTelemetry(t(1.0, 0.1, fx = 0.05), now, now, "d", 105.0, null, 2000.0) }
+        assertNull(book.view(now, "d", 105.0).smooth)
+        assertNull(book.current()!!.smooth)
+    }
+
     @Test fun fillResetsTheLedger() {
         book.onTelemetry(t(30.0, 2.0), 0, 0, "d", 105.0, null, null)
         book.onFill()
@@ -134,5 +160,30 @@ class FuelLedgerTest {
     @Test fun clampsToFifteenPercent() {
         assertEquals(1.15, FuelLedger.compute(1.0, 40.0, 20.0, 300.0, true, true).newCal!!, 1e-9)
         assertEquals(0.85, FuelLedger.compute(1.0, 10.0, 20.0, 300.0, true, true).newCal!!, 1e-9)
+    }
+}
+
+class TripGradeTest {
+    private fun row(km: Double, smooth: Int?, ha: Int = 0, hb: Int = 0, lug: Int = 0, l: Double = 1.0, start: Long = 0) =
+        TripRow(start, 1200.0, km, l, 100.0, 60.0, 5.0, 10.0, 90.0, 0, 0, 0,
+            harshAccel = ha, harshBrake = hb, lugging = lug, smooth = smooth)
+
+    @Test fun scoreAndLetter() {
+        assertEquals(94, TripGrade.score(row(5.0, 94)))
+        assertEquals("A", TripGrade.letter(94))
+        // 2 harsh + 1 lugging on a 5 km trip: 15 points off
+        assertEquals(79, TripGrade.score(row(5.0, 94, ha = 1, hb = 1, lug = 1)))
+        assertEquals("C", TripGrade.letter(79))
+        // Same events over 40 km count a quarter as much
+        assertEquals(90, TripGrade.score(row(40.0, 94, ha = 1, hb = 1, lug = 1)))
+        // No motion sensor: start from 100
+        assertEquals(100, TripGrade.score(row(5.0, null)))
+        assertEquals("E", TripGrade.letter(10))
+    }
+
+    @Test fun usualKmlSkipsTheReportedTrip() {
+        val h = listOf(row(10.0, 90, l = 1.0, start = 3), row(12.0, 90, l = 1.0, start = 2), row(14.0, 90, l = 1.0, start = 1))
+        assertEquals(13.0, TripGrade.usualKml(h, exceptStart = 3)!!, 1e-9)
+        assertNull(TripGrade.usualKml(h.take(1), exceptStart = 0))
     }
 }

@@ -1,6 +1,10 @@
 package com.copilot.amaze.core
 
 import org.json.JSONObject
+import kotlin.math.abs
+import kotlin.math.roundToInt
+import kotlin.math.sin
+import kotlin.math.sqrt
 
 /**
  * App-side trip accounting, robust to app restarts and ESP32 restarts.
@@ -37,13 +41,24 @@ class TripBook(private val onTripFinished: (TripRow) -> Unit = {}) {
         var lugging = 0
         var harshAccel = 0
         var harshBrake = 0
+        var gN = 0              // moving g samples
+        var gSmooth = 0         // of those, gentle ones
+        var peakBrake = 0.0
+        var peakAccel = 0.0
+        var peakCorner = 0.0
+
+        fun smooth(): Int? = if (gN >= MIN_G_SAMPLES) (gSmooth * 100.0 / gN).roundToInt() else null
 
         fun toRow() = TripRow(
             startWallMs = startWall,
             durationS = ((lastWall - startWall) / 1000.0).coerceAtLeast(0.0),
             km = km, litres = litres, rupees = rupees, idleS = idleS,
             cutPct = if (movingS > 1) (cutMovingS / movingS * 100).coerceIn(0.0, 100.0) else 0.0,
-            clutchKj = clutch, maxCoolant = maxEct, p1 = p1, p2 = p2, p3 = p3
+            clutchKj = clutch, maxCoolant = maxEct, p1 = p1, p2 = p2, p3 = p3,
+            harshAccel = harshAccel, harshBrake = harshBrake, lugging = lugging, idleLitres = idleLitres,
+            smooth = smooth(),
+            peakBrakeG = peakBrake.takeIf { gN > 0 },
+            peakCornerG = peakCorner.takeIf { gN > 0 && it > 0 }
         )
     }
 
@@ -77,6 +92,10 @@ class TripBook(private val onTripFinished: (TripRow) -> Unit = {}) {
     private var accelCounted = false
     private var brakeSince: Long? = null
     private var brakeCounted = false
+    private var gLong: Double? = null
+    private var gLat: Double? = null
+    private var fyBias = 0.0
+    private var fyBiasSet = false
 
     /** True when something worth saving changed since the last [toJson]. */
     var dirty = false
@@ -152,6 +171,7 @@ class TripBook(private val onTripFinished: (TripRow) -> Unit = {}) {
         }
 
         harsh(t.vdot, now, r)
+        gForce(t, r)
         dirty = true
     }
 
@@ -161,6 +181,8 @@ class TripBook(private val onTripFinished: (TripRow) -> Unit = {}) {
         lastTeleMs = -1L
         accelSince = null
         brakeSince = null
+        gLong = null
+        gLat = null
     }
 
     fun onEvent(e: AlertEvent) {
@@ -204,7 +226,13 @@ class TripBook(private val onTripFinished: (TripRow) -> Unit = {}) {
             maxCoolant = r?.maxEct,
             idleLitres = (r?.idleLitres ?: 0.0) + if (stopActive) stopLitres else 0.0,
             fuelSinceFillL = fuelSinceFillL,
-            kmSinceFill = kmSinceFill
+            kmSinceFill = kmSinceFill,
+            gLong = gLong,
+            gLat = gLat,
+            smooth = r?.smooth(),
+            peakBrakeG = r?.let { x -> x.peakBrake.takeIf { x.gN > 0 } },
+            peakAccelG = r?.let { x -> x.peakAccel.takeIf { x.gN > 0 } },
+            peakCornerG = r?.let { x -> x.peakCorner.takeIf { x.gN > 0 && it > 0 } }
         )
     }
 
@@ -248,6 +276,33 @@ class TripBook(private val onTripFinished: (TripRow) -> Unit = {}) {
         }
     }
 
+    /**
+     * g-meter. Forward g is the IMU's forward force minus the slope's share of
+     * gravity (or, without the IMU, the speed slope). Sideways g is `fy` less a
+     * slow baseline, which removes mount roll and road camber. While moving,
+     * each sample counts toward the trip's smoothness and peaks.
+     */
+    private fun gForce(t: Telemetry, r: Row) {
+        val fx = t.fx
+        val long = if (fx != null) fx - sin(Math.toRadians(t.grade ?: 0.0)) else t.vdot?.let { it / 9.81 }
+        val fy = t.fy
+        val lat = if (fy != null) {
+            if (!fyBiasSet) { fyBias = fy; fyBiasSet = true } else fyBias += (fy - fyBias) / FY_BIAS_SAMPLES
+            fy - fyBias
+        } else null
+        gLong = long
+        gLat = lat
+        val spd = t.spd ?: return
+        if (spd < 8.0 || long == null) return
+        val l = long.coerceIn(-G_CLAMP, G_CLAMP)
+        val s = (lat ?: 0.0).coerceIn(-G_CLAMP, G_CLAMP)
+        r.gN++
+        if (sqrt(l * l + s * s) < SMOOTH_G) r.gSmooth++
+        if (-l > r.peakBrake) r.peakBrake = -l
+        if (l > r.peakAccel) r.peakAccel = l
+        if (abs(s) > r.peakCorner) r.peakCorner = abs(s)
+    }
+
     private fun rollDay(day: String) {
         if (day == dayKey) return
         if (dayKey.isNotEmpty()) {
@@ -280,7 +335,8 @@ class TripBook(private val onTripFinished: (TripRow) -> Unit = {}) {
                 .put("clutch", it.clutch).put("moving", it.movingS).put("cutMoving", it.cutMovingS)
                 .put("idleL", it.idleLitres).put("maxEct", it.maxEct ?: JSONObject.NULL)
                 .put("p1", it.p1).put("p2", it.p2).put("p3", it.p3).put("lug", it.lugging)
-                .put("ha", it.harshAccel).put("hb", it.harshBrake))
+                .put("ha", it.harshAccel).put("hb", it.harshBrake)
+                .put("gN", it.gN).put("gS", it.gSmooth).put("pb", it.peakBrake).put("pa", it.peakAccel).put("pc", it.peakCorner))
         }
         return o.toString()
     }
@@ -317,13 +373,26 @@ class TripBook(private val onTripFinished: (TripRow) -> Unit = {}) {
                 lugging = it.int("lug") ?: 0
                 harshAccel = it.int("ha") ?: 0
                 harshBrake = it.int("hb") ?: 0
+                gN = it.int("gN") ?: 0
+                gSmooth = it.int("gS") ?: 0
+                peakBrake = it.num("pb") ?: 0.0
+                peakAccel = it.num("pa") ?: 0.0
+                peakCorner = it.num("pc") ?: 0.0
             }
         }
         if (row == null) last = null
         dirty = false
     }
 
-    private companion object {
-        val ZERO = Totals(0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    companion object {
+        private val ZERO = Totals(0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+        /** Combined g below this counts as smooth driving. */
+        const val SMOOTH_G = 0.18
+        /** 30 s of moving samples at 5 Hz before a smoothness score is given. */
+        const val MIN_G_SAMPLES = 150
+        /** Sideways baseline time constant in samples (about 30 s at 5 Hz). */
+        private const val FY_BIAS_SAMPLES = 150.0
+        /** Ignore readings beyond this (bumps, a knocked sensor). */
+        private const val G_CLAMP = 1.2
     }
 }

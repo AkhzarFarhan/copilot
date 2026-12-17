@@ -15,6 +15,7 @@ import com.copilot.amaze.core.Fmt
 import com.copilot.amaze.core.FocusMode
 import com.copilot.amaze.core.LinkState
 import com.copilot.amaze.core.Snapshot
+import com.copilot.amaze.core.TripReport
 import com.copilot.amaze.ui.widgets.Chip
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -22,6 +23,7 @@ import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 /**
  * The Drive screen (ANDROID_UI_SPEC 5.1): gear card, adaptive Focus panel,
@@ -39,8 +41,11 @@ class DriveView(ctx: Context, private val actions: Actions) : View(ctx) {
 
     companion object {
         /** Dashboard styles in swipe order, as stored in Prefs.dashStyle. */
-        val STYLES = listOf("cockpit", "cluster", "calm", "eco", "classic")
-        val STYLE_LABELS = listOf("Cockpit", "Cluster", "Calm", "Eco", "Classic")
+        val STYLES = listOf("cockpit", "sport", "cluster", "calm", "eco", "classic")
+        val STYLE_LABELS = listOf("Cockpit", "Sport", "Cluster", "Calm", "Eco", "Classic")
+        /** G-ball: the outer edge of the circle, and how long the trail lasts. */
+        private const val G_MAX = 0.8
+        private const val TRAIL_MS = 3000L
         private const val TOAST_MS = 1400L
         /** A swipe must be quick: slow drags (a hand resting on the screen) do nothing. */
         private const val SWIPE_MAX_MS = 700L
@@ -52,6 +57,8 @@ class DriveView(ctx: Context, private val actions: Actions) : View(ctx) {
         fun allowUsb()
         /** A swipe on the Drive screen picked another dashboard style; save it like the Settings choice. */
         fun dashStyleChanged(style: String)
+        /** The trip report card was tapped away. */
+        fun dismissReport()
     }
 
     // ------------------------------------------------------------------ model
@@ -79,7 +86,8 @@ class DriveView(ctx: Context, private val actions: Actions) : View(ctx) {
         val focus: FocusM?,
         val ect: Double?, val ectText: String, val ectColor: Int, val ectState: String, val ectStateColor: Int, val fanPeak: Double?,
         val avg: String, val avgColor: Int, val grade: String, val gradeColor: Int, val batt: String, val battColor: Int,
-        val trip: String, val brake: Double?, val oled: String
+        val trip: String, val brake: Double?, val oled: String,
+        val report: TripReport? = null
     )
 
     private var model: Model? = null
@@ -88,6 +96,7 @@ class DriveView(ctx: Context, private val actions: Actions) : View(ctx) {
     fun bind(s: Snapshot) {
         snap = s
         sample(s)
+        trail(s)
         val m = build(s)
         // The styles show live numbers and trends beyond the model, so they redraw on every snapshot.
         if (m != model || style != "classic") {
@@ -159,7 +168,8 @@ class DriveView(ctx: Context, private val actions: Actions) : View(ctx) {
             trip = if (t?.tripKm == null) "TRIP  --" else
                 "${Fmt.money(t.tripRs)} · ${Fmt.km(t.tripKm)} km · ${Fmt.clock(s.app.trip.tripSeconds)}",
             brake = brake,
-            oled = oled
+            oled = oled,
+            report = s.app.report
         )
     }
 
@@ -316,6 +326,7 @@ class DriveView(ctx: Context, private val actions: Actions) : View(ctx) {
     override fun onDraw(c: Canvas) {
         drawContent(c)
         drawStyleToast(c)
+        model?.report?.let { drawReport(c, it) }
     }
 
     private fun drawContent(c: Canvas) {
@@ -330,6 +341,7 @@ class DriveView(ctx: Context, private val actions: Actions) : View(ctx) {
         if (s != null) {
             when (style) {
                 "cockpit" -> { drawCockpit(c, m, s); return }
+                "sport" -> { drawSport(c, m, s); return }
                 "cluster" -> { drawCluster(c, m, s); return }
                 "calm" -> { drawCalm(c, m, s); return }
                 "eco" -> { drawEco(c, m, s); return }
@@ -639,7 +651,7 @@ class DriveView(ctx: Context, private val actions: Actions) : View(ctx) {
 
     // ------------------------------------------------------------------ dashboard styles
 
-    /** Drive screen layout chosen in Settings: cockpit, cluster, calm, eco or classic. */
+    /** Drive screen layout chosen in Settings: one of [STYLES]. */
     var style: String = "cockpit"
         set(v) { if (field != v) { field = v; invalidate() } }
 
@@ -909,6 +921,299 @@ class DriveView(ctx: Context, private val actions: Actions) : View(ctx) {
         strip(c, ra, left, if (m.trip.contains("--")) p.ink3 else p.ink, obdText(s), m.oled, true)
     }
 
+    // ---- B · Sport: gear and speed | G-ball with a short trail | smoothness and peak g
+
+    /** The last few seconds of the G-ball dot, for its fading trail. */
+    private val trailX = FloatArray(40)
+    private val trailY = FloatArray(40)
+    private val trailT = LongArray(40)
+    private var trailHead = 0
+    private var trailCount = 0
+
+    private fun trail(s: Snapshot) {
+        val gl = s.app.trip.gLong ?: return
+        val last = (trailHead - 1 + trailX.size) % trailX.size
+        if (trailCount > 0 && s.now - trailT[last] < 90) return
+        trailX[trailHead] = (s.app.trip.gLat ?: 0.0).toFloat()
+        trailY[trailHead] = gl.toFloat()
+        trailT[trailHead] = s.now
+        trailHead = (trailHead + 1) % trailX.size
+        if (trailCount < trailX.size) trailCount++
+    }
+
+    private fun gColor(g: Double): Int {
+        val p = Theme.p
+        return when {
+            g < 0.25 -> p.good
+            g < 0.45 -> p.warn
+            else -> p.crit
+        }
+    }
+
+    private fun smoothColor(v: Int?): Int {
+        val p = Theme.p
+        return when {
+            v == null -> p.stale
+            v >= 80 -> p.good
+            v >= 60 -> p.warnText
+            else -> p.critText
+        }
+    }
+
+    private fun drawSport(c: Canvas, m: Model, s: Snapshot) {
+        val p = Theme.p
+        val g = 14 * u
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val bh = 80 * u
+        val mainH = h - bh - g
+        val leftW = (w - 2 * g) * 0.22f
+        val rightW = (w - 2 * g) * 0.30f
+        val tr = s.app.trip
+
+        gearR.set(0f, 0f, leftW, (mainH - g) / 2)
+        card(c, gearR)
+        drawGear(c, m)
+        ra.set(0f, gearR.bottom + g, leftW, mainH)
+        speedCard(c, ra, s)
+
+        rb.set(leftW + g, 0f, w - rightW - g, mainH)
+        gBall(c, rb, s)
+
+        // Smoothness this trip
+        val rx = w - rightW
+        val gap = 10 * u
+        val tileH = min(84 * u, (mainH - 2 * gap) * 0.2f)
+        rc.set(rx, 0f, w, mainH - 3 * (tileH + gap))
+        card(c, rc)
+        val pad = 18 * u
+        label(c, "SMOOTHNESS", rc.left + pad, rc.top + pad + 11 * u)
+        val sm = tr.smooth
+        val big = sm?.toString() ?: Fmt.DASH
+        txt.typeface = Ui.bold
+        txt.textAlign = Paint.Align.LEFT
+        Ui.fit(txt, big, rc.width() - 2 * pad, min(84 * u, rc.height() * 0.42f))
+        txt.color = smoothColor(sm)
+        val base = rc.centerY() + txt.textSize * 0.40f
+        c.drawText(big, rc.left + pad, base, txt)
+        val bw = txt.measureText(big)
+        txt.typeface = Ui.medium; txt.textSize = 17 * u; txt.color = p.ink3
+        if (sm != null) c.drawText("of 100", rc.left + pad + bw + 10 * u, base, txt)
+        val hint = when {
+            tr.gLong == null && s.t != null -> "Motion sensor not reporting"
+            sm == null -> "Shows after a few minutes of driving"
+            else -> "This trip, gentle driving scores high"
+        }
+        txt.typeface = Ui.regular; txt.textSize = 15 * u; txt.color = p.ink3
+        c.drawText(ellip(hint, rc.width() - 2 * pad), rc.left + pad, rc.bottom - pad, txt)
+
+        val tiles = listOf(
+            "PEAK BRAKING" to tr.peakBrakeG,
+            "PEAK CORNERING" to tr.peakCornerG,
+            "PEAK ACCEL" to tr.peakAccelG
+        )
+        tiles.forEachIndexed { i, (name, v) ->
+            val top = rc.bottom + gap + i * (tileH + gap)
+            ra.set(rx, top, w, top + tileH)
+            miniTile(c, ra, name, Fmt.two(v), "g", if (v == null) p.stale else gColor(v))
+        }
+
+        ra.set(0f, h - bh, w, h)
+        strip(c, ra, m.trip, if (m.trip.contains("--")) p.ink3 else p.ink, obdText(s), m.oled, true)
+    }
+
+    /** Rings at 0.25, 0.5 and 0.75 g; braking moves the dot up, a right turn moves it left. */
+    private fun gBall(c: Canvas, r: RectF, s: Snapshot) {
+        val p = Theme.p
+        card(c, r)
+        val pad = 18 * u
+        val tr = s.app.trip
+        val gl = tr.gLong
+        val gs = tr.gLat
+        label(c, "G-FORCE", r.left + pad, r.top + pad + 11 * u)
+        val total = gl?.let { sqrt(it * it + (gs ?: 0.0) * (gs ?: 0.0)) }
+        txt.typeface = Ui.bold; txt.textSize = 26 * u; txt.textAlign = Paint.Align.RIGHT
+        txt.color = if (total == null) p.stale else p.ink
+        c.drawText(if (total == null) Fmt.DASH else "${Fmt.two(total)} g", r.right - pad, r.top + pad + 20 * u, txt)
+        txt.textAlign = Paint.Align.LEFT
+
+        val note = when {
+            gl == null -> if (s.t != null) "Motion sensor not reporting" else null
+            gs == null -> "Sideways g needs the new ESP32 firmware"
+            else -> null
+        }
+        val top = r.top + pad + 34 * u
+        val bottom = r.bottom - pad - if (note != null) 26 * u else 4 * u
+        val cx = r.centerX()
+        val cy = (top + bottom) / 2
+        val rad = max(20 * u, min(r.width() / 2 - pad, (bottom - top) / 2))
+        val scale = (rad / G_MAX).toFloat()
+
+        // Rings and crosshair
+        stroke.strokeCap = Paint.Cap.BUTT
+        stroke.strokeWidth = max(1f, 1.2f * u)
+        stroke.color = p.line
+        c.drawLine(cx - rad, cy, cx + rad, cy, stroke)
+        c.drawLine(cx, cy - rad, cx, cy + rad, stroke)
+        for (ring in listOf(0.25, 0.5, 0.75)) {
+            stroke.color = if (ring == 0.5) p.lineStrong else p.line
+            c.drawCircle(cx, cy, (ring * scale).toFloat(), stroke)
+        }
+        txt.typeface = Ui.medium; txt.textSize = 12 * u; txt.color = p.ink3; txt.textAlign = Paint.Align.LEFT
+        c.drawText("0.5", cx + (0.5 * scale).toFloat() + 4 * u, cy - 4 * u, txt)
+        txt.textAlign = Paint.Align.CENTER
+        c.drawText("BRAKE", cx, cy - rad - 6 * u, txt)
+        c.drawText("ACCEL", cx, cy + rad + 16 * u, txt)
+        txt.textAlign = Paint.Align.LEFT
+
+        fun px(lat: Float) = cx + lat.coerceIn(-1.2f, 1.2f) * scale
+        fun py(long: Float) = cy + long.coerceIn(-1.2f, 1.2f) * scale
+        val lim = rad + 6 * u
+
+        // Fading trail, oldest first
+        val now = s.now
+        for (i in 0 until trailCount) {
+            val k = (trailHead - trailCount + i + trailX.size * 2) % trailX.size
+            val age = now - trailT[k]
+            if (age > TRAIL_MS || age < 0) continue
+            val a = 1f - age.toFloat() / TRAIL_MS
+            val x = px(trailX[k]).coerceIn(cx - lim, cx + lim)
+            val y = py(trailY[k]).coerceIn(cy - lim, cy + lim)
+            fill.color = p.accent
+            fill.alpha = (a * 90).toInt()
+            c.drawCircle(x, y, (4 + 4 * a) * u, fill)
+        }
+        fill.alpha = 255
+
+        // The dot
+        if (gl != null) {
+            val x = px((gs ?: 0.0).toFloat()).coerceIn(cx - lim, cx + lim)
+            val y = py(gl.toFloat()).coerceIn(cy - lim, cy + lim)
+            fill.color = gColor(total ?: 0.0)
+            c.drawCircle(x, y, 14 * u, fill)
+            stroke.color = p.surface; stroke.strokeWidth = 3 * u
+            c.drawCircle(x, y, 14 * u, stroke)
+        }
+
+        if (note != null) {
+            txt.typeface = Ui.regular; txt.textSize = 15 * u; txt.color = p.ink3; txt.textAlign = Paint.Align.CENTER
+            c.drawText(ellip(note, r.width() - 2 * pad), cx, r.bottom - pad, txt)
+            txt.textAlign = Paint.Align.LEFT
+        }
+    }
+
+    // ------------------------------------------------------------------ trip report
+
+    private val reportR = RectF()
+
+    private fun reportWhen(ms: Long): String {
+        val pattern = if (android.text.format.DateFormat.is24HourFormat(context)) "EEE d MMM, HH:mm" else "EEE d MMM, h:mm a"
+        return java.text.SimpleDateFormat(pattern, java.util.Locale.getDefault()).format(java.util.Date(ms))
+    }
+
+    /** The trip report card over the whole Drive screen; any tap closes it. */
+    private fun drawReport(c: Canvas, rep: TripReport) {
+        val p = Theme.p
+        val row = rep.row
+        val w = width.toFloat()
+        val h = height.toFloat()
+        fill.color = p.scrim
+        c.drawRect(0f, 0f, w, h, fill)
+        val cw = min(w - 32 * u, 680 * u)
+        val ch = min(h - 32 * u, 420 * u)
+        reportR.set(w / 2 - cw / 2, h / 2 - ch / 2, w / 2 + cw / 2, h / 2 + ch / 2)
+        card(c, reportR, 24 * u)
+        val pad = 24 * u
+        val l = reportR.left + pad
+        val r = reportR.right - pad
+
+        // Header: grade badge, title, date
+        val badge = 30 * u
+        val bcx = l + badge
+        val bcy = reportR.top + pad + badge
+        fill.color = when (rep.grade) {
+            "A", "B" -> p.good
+            "C", "D" -> p.warn
+            else -> p.crit
+        }
+        c.drawCircle(bcx, bcy, badge, fill)
+        txt.typeface = Ui.bold; txt.textSize = 32 * u; txt.color = p.onAccent; txt.textAlign = Paint.Align.CENTER
+        c.drawText(rep.grade, bcx, centerBase(bcy), txt)
+        txt.textAlign = Paint.Align.LEFT
+        val tx = bcx + badge + 16 * u
+        txt.typeface = Ui.bold; txt.textSize = 26 * u; txt.color = p.ink
+        c.drawText(if (rep.finished) "Last trip" else "Trip report", tx, bcy - 4 * u, txt)
+        txt.typeface = Ui.regular; txt.textSize = 16 * u; txt.color = p.ink3
+        c.drawText(ellip("${reportWhen(row.startWallMs)}  ·  score ${rep.score}", r - tx - 140 * u), tx, bcy + 20 * u, txt)
+        txt.textAlign = Paint.Align.RIGHT
+        c.drawText("Tap to close", r, bcy - 4 * u, txt)
+        txt.textAlign = Paint.Align.LEFT
+
+        // Big numbers: cost, distance, time
+        var y = bcy + badge + 22 * u
+        val colW = (r - l) / 3
+        val bigs = listOf(
+            "COST" to Fmt.money(row.rupees),
+            "DISTANCE" to "${Fmt.km(row.km)} km",
+            "TIME" to Fmt.duration(row.durationS)
+        )
+        bigs.forEachIndexed { i, (name, value) ->
+            val x = l + i * colW
+            label(c, name, x, y + 11 * u)
+            txt.typeface = Ui.bold; txt.textAlign = Paint.Align.LEFT
+            Ui.fit(txt, value, colW - 12 * u, 36 * u)
+            txt.color = p.ink
+            c.drawText(value, x, y + 22 * u + txt.textSize * 0.76f, txt)
+        }
+        y += 22 * u + 36 * u + 18 * u
+
+        // Details in two columns
+        val kml = row.kml
+        val usual = rep.usualKml
+        val vsUsual = if (kml != null && usual != null && usual > 0.5) {
+            val d = ((kml / usual - 1) * 100).roundToIntSafe()
+            when {
+                d >= 2 -> "  ($d% better than usual)"
+                d <= -2 -> "  (${-d}% below usual)"
+                else -> "  (about usual)"
+            }
+        } else ""
+        val idleCost = if (row.idleLitres > 0 && row.km > 0 && row.litres > 0) " · ${Fmt.moneySmall(row.idleLitres * row.rupees / row.litres)}" else ""
+        val items = listOf(
+            Triple("Mileage", "${Fmt.one(kml)} km/L$vsUsual", if (vsUsual.contains("below")) p.warnText else p.ink),
+            Triple("Smoothness", row.smooth?.let { "$it of 100" } ?: Fmt.DASH, smoothColor(row.smooth)),
+            Triple("Idling", "${Fmt.duration(row.idleS)}$idleCost", p.ink),
+            Triple("Harsh starts / stops", "${row.harshAccel} / ${row.harshBrake}",
+                if (row.harshAccel + row.harshBrake > 0) p.warnText else p.ink),
+            Triple("On zero fuel", "${Fmt.int(row.cutPct)}%", p.ink),
+            Triple("Lugging", row.lugging.toString(), if (row.lugging > 0) p.warnText else p.ink),
+            Triple("Peak braking", row.peakBrakeG?.let { "${Fmt.two(it)} g" } ?: Fmt.DASH, row.peakBrakeG?.let { gColor(it) } ?: p.stale),
+            Triple("Peak cornering", row.peakCornerG?.let { "${Fmt.two(it)} g" } ?: Fmt.DASH, row.peakCornerG?.let { gColor(it) } ?: p.stale)
+        )
+        val gapX = 28 * u
+        val half = (r - l - gapX) / 2
+        val rows = (items.size + 1) / 2
+        val rowH = min(40 * u, (reportR.bottom - pad - y) / rows)
+        if (rowH < 18 * u) return
+        items.forEachIndexed { i, (name, value, color) ->
+            val x0 = l + (i % 2) * (half + gapX)
+            val yy = y + (i / 2) * rowH
+            stroke.strokeWidth = max(1f, 1 * u); stroke.color = p.line
+            c.drawLine(x0, yy, x0 + half, yy, stroke)
+            val cy = yy + rowH / 2
+            txt.typeface = Ui.regular; txt.textSize = 16 * u; txt.color = p.ink2; txt.textAlign = Paint.Align.LEFT
+            val nameText = ellip(name, half * 0.55f)
+            c.drawText(nameText, x0, centerBase(cy), txt)
+            val nw = txt.measureText(nameText)
+            txt.typeface = Ui.bold; txt.textSize = 17 * u; txt.textAlign = Paint.Align.RIGHT
+            txt.color = if (value.startsWith(Fmt.DASH)) p.stale else color
+            c.drawText(ellip(value, half - nw - 12 * u), x0 + half, centerBase(cy), txt)
+            txt.textAlign = Paint.Align.LEFT
+        }
+    }
+
+    private fun Double.roundToIntSafe(): Int = if (isNaN() || isInfinite()) 0 else Math.round(this).toInt()
+
     private fun speedCard(c: Canvas, r: RectF, s: Snapshot) {
         val p = Theme.p
         card(c, r)
@@ -1139,16 +1444,17 @@ class DriveView(ctx: Context, private val actions: Actions) : View(ctx) {
 
         // Habits this trip
         val hy = mainH + g
-        val n = 5
+        val n = 6
         val tw = (w - (n - 1) * g) / n
         val habits = listOf(
             Triple("HARSH ACCEL", tr.harshAccel.toString(), if (tr.harshAccel > 0) p.warnText else p.ink),
             Triple("HARSH BRAKE", tr.harshBrake.toString(), if (tr.harshBrake > 0) p.warnText else p.ink),
             Triple("LUGGING", tr.lugging.toString(), if (tr.lugging > 0) p.warnText else p.ink),
             Triple("CLUTCH HEAT", Fmt.int(t?.clutchKj), p.ink),
-            Triple("MAX COOLANT", Fmt.celsius(tr.maxCoolant), if ((tr.maxCoolant ?: 0.0) >= 100) p.warnText else p.ink)
+            Triple("MAX COOLANT", Fmt.celsius(tr.maxCoolant), if ((tr.maxCoolant ?: 0.0) >= 100) p.warnText else p.ink),
+            Triple("SMOOTH", tr.smooth?.toString() ?: Fmt.DASH, smoothColor(tr.smooth))
         )
-        val units = listOf("", "", "", "kJ", "°C")
+        val units = listOf("", "", "", "kJ", "°C", if (tr.smooth != null) "/100" else "")
         habits.forEachIndexed { i, (name, value, color) ->
             rc.set(i * (tw + g), hy, i * (tw + g) + tw, hy + hab)
             miniTile(c, rc, name, value, units[i], color)
@@ -1390,6 +1696,7 @@ class DriveView(ctx: Context, private val actions: Actions) : View(ctx) {
     override fun onTouchEvent(e: MotionEvent): Boolean {
         val m = model
         val target = when {
+            m?.report != null -> 3
             m?.empty != null && emptyBtnR.contains(e.x, e.y) -> 2
             m?.empty == null && oledR.contains(e.x, e.y) -> 1
             else -> 0
@@ -1420,13 +1727,14 @@ class DriveView(ctx: Context, private val actions: Actions) : View(ctx) {
                     val quick = e.eventTime - downAt <= SWIPE_MAX_MS
                     val far = abs(dx) >= max(140 * u, width * 0.22f)
                     val sideways = abs(dy) <= abs(dx) * 0.5f
-                    if (!multi && quick && far && sideways && m != null && m.empty == null) {
+                    if (!multi && quick && far && sideways && m != null && m.empty == null && m.report == null) {
                         cycleStyle(if (dx < 0) 1 else -1)
                     }
                 } else if (was != 0 && was == target) {
                     when (target) {
                         1 -> actions.oledNext()
                         2 -> if (m?.empty?.buttonAction == 2) actions.allowUsb() else actions.playDemo()
+                        3 -> actions.dismissReport()
                     }
                 }
             }
