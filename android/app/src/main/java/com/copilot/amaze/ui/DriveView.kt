@@ -295,6 +295,8 @@ class DriveView(ctx: Context, private val actions: Actions) : View(ctx) {
     private val txt = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { fontFeatureSettings = "tnum" }
     private val rect = RectF()
     private val tmp = RectF()
+    private val tmp2 = RectF()
+    private val battR = RectF()
     private val path = Path()
 
     private var u = 1f
@@ -792,8 +794,11 @@ class DriveView(ctx: Context, private val actions: Actions) : View(ctx) {
         val headH = max(78 * u, min(108 * u, h * 0.19f))
         val stripH = max(44 * u, min(60 * u, h * 0.10f))
 
-        // Header: gear | speed | rev bar with status lights
-        ra.set(0f, 0f, headH * 1.05f, headH)
+        // Header: rev bar | gear | speed | status + battery — gear and speed in the middle
+        val gearW = headH * 1.05f
+        val speedW = headH * 1.55f
+        val side = (w - gearW - speedW - 3 * g) / 2
+        ra.set(side + g, 0f, side + g + gearW, headH)
         card(c, ra, 16 * u)
         txt.textAlign = Paint.Align.CENTER
         txt.typeface = Ui.bold
@@ -805,7 +810,7 @@ class DriveView(ctx: Context, private val actions: Actions) : View(ctx) {
             txt.color = Chip.colors(kind).second
             c.drawText(text.removeSuffix(" eco"), ra.centerX(), ra.bottom - 9 * u, txt)
         }
-        rb.set(ra.right + g, 0f, ra.right + g + headH * 1.55f, headH)
+        rb.set(ra.right + g, 0f, ra.right + g + speedW, headH)
         card(c, rb, 16 * u)
         val sp = t?.spd
         txt.typeface = Ui.bold
@@ -816,8 +821,15 @@ class DriveView(ctx: Context, private val actions: Actions) : View(ctx) {
         c.drawText("km/h", rb.centerX(), rb.bottom - 10 * u, txt)
         txt.textAlign = Paint.Align.LEFT
 
-        rc.set(rb.right + g, 0f, w, headH)
+        rc.set(0f, 0f, side, headH)
         revBar(c, rc, s)
+
+        // Right: status lights over the battery meter
+        tmp2.set(rb.right + g, 0f, w, headH)
+        card(c, tmp2, 16 * u)
+        statusLights(c, tmp2.left + 14 * u, tmp2.right - 14 * u, tmp2.top + 26 * u, s)
+        battR.set(tmp2.left, tmp2.top + 34 * u, tmp2.right, tmp2.bottom)
+        meter(c, battR, Meter("BATTERY", s.batteryV, Fmt.one(s.batteryV), "V", 11.0, 15.0, spark = 11, level = level(11, s.batteryV, s)), bare = true)
 
         // 15 meters in three columns
         val top = headH + g
@@ -845,11 +857,11 @@ class DriveView(ctx: Context, private val actions: Actions) : View(ctx) {
             Meter("ACCELERATION", fx, if (fx == null) Fmt.DASH else String.format(java.util.Locale.US, "%+.2f", fx).replace("-", Fmt.MINUS), "g", -0.6, 0.6, center = true,
                 level = if (fx != null && abs(fx) >= 0.5) 2 else if (fx != null && abs(fx) >= 0.35) 1 else 0),
             Meter("GRADE", t?.grade, Fmt.grade(t?.grade), "", -10.0, 10.0, center = true, spark = 9),
-            // Health
+            // Heat
             Meter("COOLANT", ect, Fmt.celsius(ect), "°C", 40.0, 120.0, spark = 6, level = level(6, ect, s), marker = m.fanPeak,
                 color = if (ect != null && ect < 60) p.info else null),
-            Meter("BATTERY", s.batteryV, Fmt.one(s.batteryV), "V", 11.0, 15.0, spark = 11, level = level(11, s.batteryV, s)),
             Meter("BRAKE HEAT", t?.brakeIdx, Fmt.int(t?.brakeIdx), "", 0.0, 100.0, spark = 10, level = level(10, t?.brakeIdx, s)),
+            Meter("CLUTCH HEAT", t?.clutchKj, Fmt.int(t?.clutchKj), "kJ", 0.0, 200.0),
             Meter("OUTSIDE", t?.ambC, Fmt.celsius(t?.ambC), "°C", 0.0, 50.0),
             Meter("CABIN", t?.cabinC ?: t?.ventC, Fmt.celsius(t?.cabinC ?: t?.ventC), "°C", 0.0, 50.0)
         )
@@ -893,11 +905,9 @@ class DriveView(ctx: Context, private val actions: Actions) : View(ctx) {
         txt.color = if (rpm == null) p.stale else if (alert || rpm >= red) p.critText else p.ink
         val valueBase = r.top + pad + txt.textSize * 0.80f
         c.drawText(Fmt.rpm(rpm), r.right - pad, valueBase, txt)
-        val valueW = txt.measureText(Fmt.rpm(rpm))
         txt.textAlign = Paint.Align.LEFT
-        statusLights(c, r.left + pad + 58 * u, r.right - pad - valueW - 18 * u, line, s)
         // Segments
-        val n = 36
+        val n = 24
         val gap = 3 * u
         val segTop = valueBase + 10 * u
         val segBottom = r.bottom - pad - 16 * u
@@ -964,9 +974,9 @@ class DriveView(ctx: Context, private val actions: Actions) : View(ctx) {
     }
 
     /** One bar meter: name and value on top, a bar with its last-minute range and an optional marker. */
-    private fun meter(c: Canvas, r: RectF, mt: Meter) {
+    private fun meter(c: Canvas, r: RectF, mt: Meter, bare: Boolean = false) {
         val p = Theme.p
-        card(c, r, 14 * u)
+        if (!bare) card(c, r, 14 * u)
         val pad = 12 * u
         val stale = mt.value == null
         val col = when {
