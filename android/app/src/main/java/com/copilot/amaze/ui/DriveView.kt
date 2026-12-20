@@ -862,15 +862,20 @@ class DriveView(ctx: Context, private val actions: Actions) : View(ctx) {
                 color = if (ect != null && ect < 60) p.info else null),
             Meter("BRAKE HEAT", t?.brakeIdx, Fmt.int(t?.brakeIdx), "", 0.0, 100.0, spark = 10, level = level(10, t?.brakeIdx, s)),
             Meter("CLUTCH HEAT", t?.clutchKj, Fmt.int(t?.clutchKj), "kJ", 0.0, 200.0),
+            acVentMeter(s),
+            // last row of the heat column: two half-width meters
             Meter("OUTSIDE", t?.ambC, Fmt.celsius(t?.ambC), "°C", 0.0, 50.0),
-            Meter("CABIN", t?.cabinC ?: t?.ventC, Fmt.celsius(t?.cabinC ?: t?.ventC), "°C", 0.0, 50.0)
+            Meter("CABIN", t?.cabinC, Fmt.celsius(t?.cabinC), "°C", 0.0, 50.0)
         )
         for ((i, mt) in meters.withIndex()) {
-            val col = i / rows
-            val row = i % rows
-            val l = col * (cw + g)
+            val half = i >= cols * rows - 1
+            val col = if (half) cols - 1 else i / rows
+            val row = if (half) rows - 1 else i % rows
+            var l = col * (cw + g)
             val tp = top + row * (ch + g)
-            ra.set(l, tp, l + cw, tp + ch)
+            val wd = if (half) (cw - g) / 2 else cw
+            if (half && i == meters.size - 1) l += wd + g
+            ra.set(l, tp, l + wd, tp + ch)
             meter(c, ra, mt)
         }
 
@@ -885,6 +890,20 @@ class DriveView(ctx: Context, private val actions: Actions) : View(ctx) {
         }
         ra.set(0f, h - stripH, w, h)
         strip(c, ra, left, if (left.contains("--")) p.ink3 else p.ink, null, m.oled, true)
+    }
+
+    /**
+     * Air from the AC vent: blue when properly cold, amber when the AC is cooling (vent clearly
+     * below cabin) but the air stays warmer than the "AC weak" limit.
+     */
+    private fun acVentMeter(s: Snapshot): Meter {
+        val p = Theme.p
+        val v = s.t?.ventC
+        val cabin = s.t?.cabinC
+        val ventMax = s.cfgThr("ac_vent_max") ?: 14.0
+        val weak = v != null && cabin != null && v < cabin - 2 && v > ventMax
+        return Meter("AC VENT", v, Fmt.celsius(v), "°C", 0.0, 40.0, level = if (weak) 1 else 0,
+            color = if (v != null && v <= ventMax) p.info else null)
     }
 
     /** Rev bar: 36 segments up to the next 1,000 above redline, amber from 80 % of redline, red past it. */
