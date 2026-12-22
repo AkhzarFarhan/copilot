@@ -196,7 +196,9 @@ data class TripRow(
     /** Smoothness 0–100; null without the motion sensor or on short trips. */
     val smooth: Int? = null,
     val peakBrakeG: Double? = null,
-    val peakCornerG: Double? = null
+    val peakCornerG: Double? = null,
+    /** False for rows saved before the driving-habit columns existed: their zeros mean "not counted". */
+    val habitsKnown: Boolean = true
 ) {
     val kml: Double? get() = if (litres >= 0.05) km / litres else null
 }

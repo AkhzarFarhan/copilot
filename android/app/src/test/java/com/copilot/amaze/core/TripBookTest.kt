@@ -84,6 +84,8 @@ class TripBookTest {
         assertEquals(10.0, v.stopSeconds, 0.01)
         assertEquals(0.0025, v.stopLitres, 1e-6)
         assertEquals(0.25, v.stopRupees, 1e-6)
+        // The trip so far already counts the fuel of this stop.
+        assertEquals(0.0025, book.current()!!.idleLitres, 1e-6)
         assertEquals(0.9 * 100 / 60, v.idleRupeesPerMin!!, 1e-9)
         assertEquals(10.0, v.todayIdleSeconds, 1e-9)
         // Moving ends the stop and banks its cost for today.

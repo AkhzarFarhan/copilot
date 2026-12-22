@@ -61,11 +61,11 @@ later impostor. The code is not a defence against an active attacker during the 
 | P→H | `pair` | `code`, `phoneName` | `paired` or `err` (`bad_code`, `locked` + `retryInS`, `pairing_closed`, `denied`, `hello_first`) |
 | H→P | `paired` | `token`, `phone` (id), `seqHead` | The phone is signed in on this connection from now on |
 | P→H | `pull` | `after`, `max` (1–200) | `batch` |
-| H→P | `batch` | `items[]`, `last`, `more` | Items have `seq` > `after`, in order. `last` = the last item's `seq` (or `seqHead` when empty): pull again after it. `more` = there are more now |
+| H→P | `batch` | `items[]`, `last`, `more` | Items have `seq` > `after`, in order. `last` = the last item's `seq` (or `seqHead` when empty): pull again after it. `more` = there are more now. A batch may hold fewer than `max` items: it stops at about 48 KB so the line stays under 64 KB |
 | P→H | `ack` | `upTo` | `ok`. The phone has stored everything up to `upTo`. `upTo` above `seqHead` gets `err bad_ack` + `seqHead` |
 | P→H | `status` | — | `status`: `wall`, `usb`, `esp`, `obd`, `battery`, `lifetime`, `severe`, `service[]`, `dtc`, `problems[]`. Always the real car, never the demo. `usb` = head unit ↔ ESP32 link: `no_device`, `permission_needed`, `permission_pending`, `open`, `error`. `problems` = the console's warnings and errors of the last 30 minutes, newest first, at most 5: `{lvl, src, code, msg, detail, wall, count}` (see 3.1) |
 | P→H | `live` | `on`, `hz` (1–5) | `ok`, then `snap` pushes at `hz` while on |
-| H→P | `snap` | `gear`, `spd`, `rpm`, `ect`, `kml`, `lph`, `grade`, `batt`, `cut`, `brake`, `focus`, `tripKm`, `tripL`, `esp`, `obd`, `demo` | No `id`. `demo:true` while the demo drive plays |
+| H→P | `snap` | `gear`, `spd`, `rpm`, `ect`, `kml`, `lph`, `grade`, `batt`, `cut`, `brake`, `focus`, `tripKm`, `tripL`, `esp`, `obd`, `demo`; since 22 Dec 2026 also `thr`, `avgKml`, `tripRs`, `tripS`, `idleS`, `clutchKj`, `maxEct`, `cutKm`, `ventC`, `cabinC`, `ambC`, `ambIsIat`, `tripStartWall`, `seqHead`, `trip` | No `id`. `demo:true` while the demo drive plays. `trip` = the whole summary of the trip so far, the same object as the journal's `trip` data (section 4), or `null` before the first one. It stays there when the engine is off and `spd`, `rpm`… are `null` |
 | P→H | `diag` | `rid` (default `"live"`), `off` (default 0) | `diag`: `rid`, `off`, `total`, `text`, `next`. One piece (at most 12 000 chars) of a console report. Ask again with `off = next` until `next` is `null`. `rid:"live"` makes a fresh report now: the reply's `rid` is `live:<wall>`, use it for the later pieces. Unknown or deleted report: `err not_found` |
 | P→H | `ping` | — | `pong` |
 | P→H | `file` | `name` | Phase 5 (drive logs, report). Now `err unsupported` |
@@ -114,13 +114,21 @@ Item: `{"seq":7,"kind":"trip","rid":"trip:1765600000000","wall":1765601520400,"d
 
 | `kind` | `rid` | `data` |
 | :--- | :--- | :--- |
-| `trip` | `trip:<startWall>` | `startWall`, `endWall`, `durationS`, `km`, `litres`, `rupees`, `idleS`, `cutPct`, `clutchKj`, `maxCoolant`, `p1`, `p2`, `p3` (alert counts by priority), `totalKmEnd` (ESP32 lifetime km at the end; `null` for trips saved before this version), `demo`? |
+| `trip` | `trip:<startWall>` | `startWall`, `endWall`, `durationS`, `km`, `litres`, `rupees`, `idleS`, `cutPct`, `clutchKj`, `maxCoolant`, `p1`, `p2`, `p3` (alert counts by priority), `totalKmEnd` (ESP32 lifetime km at the end; `null` for trips saved before this version), `idleLitres`, `lugging`, `harshAccel`, `harshBrake`, `smooth` (0–100), `peakBrakeG`, `peakCornerG`, `score` (0–100), `grade` (`A`–`E`), `demo`? See "Trip summary" below |
 | `fill` | `fill:<wall>` | `litres`, `price` (₹/L), `kmSinceFill`, `full`, `realKml`, `newCal`, `totalKm` |
 | `service` | `svc:<key>:<wall>` | `key` (`oil`, `air`, `brake`, `coolant`, `battery`), `title`, `km` |
 | `dtc` | `dtc:<code>:<firstSeen>` | `code`, `text`, `state` (`pending` / `stored` / `cleared`), `firstSeen` |
 | `alert` | `alert:<wall>:<id>` | `id`, `prio` (1 or 2 only), `msg`. At most one per `id` every 10 minutes |
 | `diag` | `diag:<wall>` | `title`, `lines` (entries), `errors`, `warnings`, `chars` (report length). A console report sent from the head unit; fetch the text with `diag` (`rid` = this `rid`). The head unit keeps the last 10 |
 | `lifetime` | `life:<yyyyMMdd>` | `total_km`, `eng_h`, `idle_h`, `cold_starts`, `short_trips` (the ESP32's LIFETIME counters; the latest of the day wins) |
+
+**Trip summary.** A `trip` record holds everything the head unit's Trip Summary shows. While driving it is
+journaled again every 15 s, at each stop, and when the engine data ends, always under the same `rid`, so the
+phone's copy grows with the trip and is complete when the hotspot goes off. `litres` and `rupees` are the
+fuel burnt and its cost at the price set on the head unit. Average (`km / litres`, from 0.05 L), ₹ per km and
+clutch heat per km are left to the phone. `lugging`, `harshAccel`, `harshBrake`, `idleLitres`, `score` and
+`grade` are `null` for trips saved before they were counted; `smooth` and the peak g values are `null` without
+the motion sensor. When a head-unit update adds trip fields, it journals the saved trips once more.
 
 **`total_km` is the ESP32's counter, not the dashboard odometer.** The phone keeps its own offset
 (dashboard − `total_km`) to turn it into odometer readings.

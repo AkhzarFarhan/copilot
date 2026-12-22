@@ -1,6 +1,7 @@
 package com.copilot.amaze.carlink
 
 import com.copilot.amaze.core.ServiceSchedule
+import com.copilot.amaze.core.TripGrade
 import com.copilot.amaze.core.TripRow
 import com.copilot.amaze.engine.Store
 import org.json.JSONObject
@@ -16,6 +17,10 @@ object CarLink {
     const val SERVICE_TYPE = "_ubicar._tcp"
     const val MAX_LINE_BYTES = 64 * 1024
     const val MAX_PULL = 200
+    /** A `batch` reply stops here (and says `more`), so it stays well under [MAX_LINE_BYTES] whatever the records hold. */
+    const val MAX_BATCH_BYTES = 48 * 1024
+    /** Goes up when trip records gain fields: trips the phone already has are then journaled once more. */
+    const val TRIP_FIELDS = 2L
     const val SILENT_DROP_MS = 45_000
     const val JOURNAL_CAP = 2000
     /** What this head unit offers beyond version 1's base (`welcome.caps`). */
@@ -36,7 +41,13 @@ object CarLink {
         return if (places == 0) x.toLong() else x
     }
 
+    /**
+     * The whole trip summary, as the Trip screen shows it. The same shape is journaled and pushed
+     * live (`snap.trip`). Counts and score are null for trips saved before they were counted.
+     */
     fun trip(row: TripRow, demo: Boolean = false): Entry {
+        fun habit(v: Any): Any = if (row.habitsKnown) v else JSONObject.NULL
+        val score = TripGrade.score(row)
         val end = row.startWallMs + Math.round(row.durationS * 1000)
         val d = JSONObject()
             .put("startWall", row.startWallMs).put("endWall", end)
@@ -46,6 +57,11 @@ object CarLink {
             .put("clutchKj", r(row.clutchKj, 0)).put("maxCoolant", r(row.maxCoolant, 0))
             .put("p1", row.p1).put("p2", row.p2).put("p3", row.p3)
             .put("totalKmEnd", r(row.totalKm, 1))
+            .put("idleLitres", habit(r(row.idleLitres, 3)))
+            .put("lugging", habit(row.lugging)).put("harshAccel", habit(row.harshAccel)).put("harshBrake", habit(row.harshBrake))
+            .put("smooth", row.smooth ?: JSONObject.NULL)
+            .put("peakBrakeG", r(row.peakBrakeG, 2)).put("peakCornerG", r(row.peakCornerG, 2))
+            .put("score", habit(score)).put("grade", habit(TripGrade.letter(score)))
         if (demo) d.put("demo", true)
         return Entry("trip", "trip:${row.startWallMs}", end, d)
     }

@@ -98,6 +98,31 @@ class CarLinkHost(private val app: Context, private val engine: Engine) : CarLin
         journal.putMissing(entries)
     }
 
+    @Volatile private var tripsChecked = false
+
+    /**
+     * After an update that adds trip fields, journals the saved trips once more: the phone already
+     * acked the short version and upserts by `rid`. Trips still waiting are left alone.
+     */
+    private fun resendTripsOnce() {
+        if (tripsChecked) return
+        tripsChecked = true
+        if ((engine.prefs.getLong("carlink_trip_fields") ?: 0L) >= CarLink.TRIP_FIELDS) return
+        io.execute {
+            try {
+                // No phone yet: pairing backfills every trip with all its fields anyway.
+                if (!phones.isEmpty()) {
+                    val st = engine.store
+                    val n = journal.putMissing(CarLink.backfill(Store.parseTrips(st.read(st.tripsFile)), emptyList(), emptyMap()))
+                    com.copilot.amaze.core.Trace.log("CARLINK", "$n saved trip(s) journaled again with the full summary")
+                }
+                engine.prefs.putLong("carlink_trip_fields", CarLink.TRIP_FIELDS)
+            } catch (e: Exception) {
+                com.copilot.amaze.core.Trace.log("CARLINK", "resending trips failed: ${e.javaClass.simpleName}: ${e.message?.take(160)}")
+            }
+        }
+    }
+
     // ---------------------------------------------------------------- records
 
     /** Journals a record; nothing is kept while no phone is paired (backfill covers the files). */
@@ -184,6 +209,7 @@ class CarLinkHost(private val app: Context, private val engine: Engine) : CarLin
     /** From the service every 2 s: keeps the server listening so phones discover and sync anytime. Main thread. */
     fun update() {
         watch()
+        resendTripsOnce()
         val want = true
         if (want && server == null && !starting) {
             starting = true

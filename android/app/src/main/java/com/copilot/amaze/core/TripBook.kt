@@ -204,7 +204,8 @@ class TripBook(private val onTripFinished: (TripRow) -> Unit = {}) {
         dirty = true
     }
 
-    fun current(): TripRow? = row?.toRow()
+    /** The trip so far, with the fuel of a stop that is still going on. */
+    fun current(): TripRow? = row?.toRow()?.let { if (stopActive) it.copy(idleLitres = it.idleLitres + stopLitres) else it }
 
     fun view(now: Long, day: String, price: Double): TripView {
         rollDay(day)

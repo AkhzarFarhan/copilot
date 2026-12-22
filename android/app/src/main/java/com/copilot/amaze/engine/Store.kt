@@ -104,7 +104,8 @@ class Store(context: Context) {
                 idleLitres = c.getOrNull(16)?.toDoubleOrNull() ?: 0.0,
                 smooth = c.getOrNull(17)?.toIntOrNull(),
                 peakBrakeG = c.getOrNull(18)?.toDoubleOrNull(),
-                peakCornerG = c.getOrNull(19)?.toDoubleOrNull()
+                peakCornerG = c.getOrNull(19)?.toDoubleOrNull(),
+                habitsKnown = c.size > 16
             )
         }
 

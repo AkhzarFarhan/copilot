@@ -130,8 +130,16 @@ class CarLinkSession(
         val max = m.optInt("max", CarLink.MAX_PULL).coerceIn(1, CarLink.MAX_PULL)
         val list = journal.after(after, max)
         val items = JSONArray()
-        list.forEach { items.put(it.toJson()) }
-        val last = list.lastOrNull()?.seq ?: maxOf(after, journal.head()).coerceAtMost(journal.head())
+        var last = journal.head()
+        var bytes = 0
+        for (i in list) {
+            val o = i.toJson()
+            bytes += o.toString().toByteArray(Charsets.UTF_8).size + 1
+            // Always at least one, or the phone would never get past a big record.
+            if (items.length() > 0 && bytes > CarLink.MAX_BATCH_BYTES) break
+            items.put(o)
+            last = i.seq
+        }
         val more = list.isNotEmpty() && journal.after(last, 1).isNotEmpty()
         reply("batch", id, JSONObject().put("items", items).put("last", last).put("more", more))
     }

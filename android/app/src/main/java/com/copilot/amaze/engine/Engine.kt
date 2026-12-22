@@ -374,8 +374,8 @@ class Engine(private val app: Context) {
 
     private fun onLinkClosed() {
         logger.close()
-        checkpointRealTrip(SystemClock.elapsedRealtime(), force = true)
         real.book.onDataLost()
+        checkpointRealTrip(SystemClock.elapsedRealtime(), force = true)
         real.teleLost = true
         persist(force = true)
     }
@@ -720,6 +720,8 @@ class Engine(private val app: Context) {
         if (t == null && !s.teleLost) {
             s.book.onDataLost()
             s.teleLost = true
+            // Engine off: send the phone the final numbers while the hotspot is still up.
+            if (!s.demo) checkpointRealTrip(now, force = true)
         }
         if (s.roadWarn != null && now > s.roadWarnUntil) clearRoadWarn(s)
         resolveHits(s, now)

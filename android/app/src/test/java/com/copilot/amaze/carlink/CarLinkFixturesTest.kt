@@ -88,6 +88,8 @@ class CarLinkFixturesTest {
         val cleared = dtc.update(emptyList(), emptyList(), 1765675000000).single()
         val built = mapOf(
             "trip" to CarLink.trip(TripRow(1765600000000, 1520.4, 18.234, 1.2346, 128.6, 210.0, 12.34, 35.6, 94.4, 0, 2, 5, 40210.56)),
+            "trip_full" to CarLink.trip(TripRow(1765610000000, 1680.0, 12.4, 0.78, 81.5, 240.0, 18.0, 42.0, 96.0, 0, 1, 3, 40223.0,
+                harshAccel = 2, harshBrake = 1, lugging = 3, idleLitres = 0.064, smooth = 87, peakBrakeG = 0.41, peakCornerG = 0.33)),
             "trip_before_totalKm" to CarLink.trip(Store.parseTrip("1765500000000,600,5.10,0.400,41,95,4.5,12,,0,0,1")!!),
             "fill" to CarLink.fill(Store.Fill(1765650000000, 30.12, 103.45, 512.3, true, 17.01, 1.0213, 40722.9)),
             "service" to CarLink.service("oil", 1765660000000, 40730.0),

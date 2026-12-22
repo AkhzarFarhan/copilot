@@ -204,6 +204,8 @@ class StoreCsvTest {
         val t = Store.parseTrip("1765500000000,600,5.10,0.400,41,95,4.5,12,,0,0,1")!!
         assertNull(t.totalKm)
         assertNull(t.maxCoolant)
+        assertFalse(t.habitsKnown)
+        assertTrue(CarLink.trip(t).data.isNull("harshBrake"))
         assertEquals(5.1, t.km, 0.0)
         val f = Store.parseFill("1765050000000,30.00,103.00,400.0,1,,")!!
         assertNull(f.totalKm)
@@ -271,18 +273,84 @@ class StoreUpsertTripTest {
     }
 }
 
+class PullBatchSizeTest {
+    @get:Rule val tmp = TemporaryFolder()
+
+    /** 200 full trip summaries don't fit in one 64 KB line; the phone must still get every one. */
+    @Test fun batchesStayUnderTheLineLimitAndLoseNothing() {
+        val dir = tmp.newFolder()
+        val journal = SyncJournal(dir)
+        val n = 450
+        repeat(n) { i ->
+            journal.put(CarLink.trip(TripRow(1765600000000L + i * 3_600_000L, 1680.4, 123.45, 10.789, 1181.5, 1240.0, 18.3, 1420.0, 96.0, 10, 11, 13, 140223.4,
+                harshAccel = 12, harshBrake = 11, lugging = 13, idleLitres = 0.064, smooth = 87, peakBrakeG = 0.41, peakCornerG = 0.33)))
+        }
+        val phones = PhoneRegistry(dir) { "tok" }
+        phones.add("Pixel", 1L)
+        val backend = object : CarLinkBackend {
+            override val huId = "hu"
+            override val huName = "HU"
+            override val version = "1"
+            override fun wall() = 1L
+            override fun status() = JSONObject()
+            override fun live(): JSONObject? = null
+            override fun confirmPairing(phoneName: String) = false
+            override fun onPaired(phone: PhoneRegistry.Phone) {}
+        }
+        val out = ArrayDeque<JSONObject>()
+        val session = CarLinkSession(backend, journal, phones, PairingGate({ 0L }) { "000000" }) { out.addLast(it) }
+        session.onLine("""{"t":"hello","id":1,"v":1,"app":"ubiverse","ver":"1","phone":"Pixel","token":"tok"}""")
+        out.removeFirst()
+        val got = ArrayList<Long>()
+        var after = 0L
+        var batches = 0
+        do {
+            session.onLine("""{"t":"pull","id":2,"after":$after,"max":200}""")
+            val b = out.removeFirst()
+            assertTrue(b.toString().toByteArray().size < CarLink.MAX_LINE_BYTES)
+            val items = b.getJSONArray("items")
+            for (i in 0 until items.length()) got += items.getJSONObject(i).getLong("seq")
+            after = b.getLong("last")
+            batches++
+        } while (b.getBoolean("more"))
+        assertEquals((1L..n).toList(), got)
+        assertTrue(batches > 3)
+    }
+
+    @Test fun aRecordAboveTheBatchSizeIsStillSent() {
+        val dir = tmp.newFolder()
+        val journal = SyncJournal(dir)
+        journal.put(CarLink.alert(1L, "A", 1, "x".repeat(CarLink.MAX_BATCH_BYTES + 100)))
+        journal.put(CarLink.alert(2L, "B", 1, "short"))
+        val phones = PhoneRegistry(dir) { "tok" }
+        phones.add("Pixel", 1L)
+        val out = ArrayDeque<JSONObject>()
+        val backend = object : CarLinkBackend {
+            override val huId = "hu"
+            override val huName = "HU"
+            override val version = "1"
+            override fun wall() = 1L
+            override fun status() = JSONObject()
+            override fun live(): JSONObject? = null
+            override fun confirmPairing(phoneName: String) = false
+            override fun onPaired(phone: PhoneRegistry.Phone) {}
+        }
+        val session = CarLinkSession(backend, journal, phones, PairingGate({ 0L }) { "000000" }) { out.addLast(it) }
+        session.onLine("""{"t":"hello","id":1,"v":1,"token":"tok"}""")
+        out.removeFirst()
+        session.onLine("""{"t":"pull","id":2,"after":0,"max":200}""")
+        val b = out.removeFirst()
+        assertEquals(1, b.getJSONArray("items").length())
+        assertEquals(1L, b.getLong("last"))
+        assertTrue(b.getBoolean("more"))
+    }
+}
+
 class CarLinkViewsLiveTest {
-    @Test fun liveIncludesOriginalAndAdditiveFields() {
-        val tel = com.copilot.amaze.core.Telemetry(
-            gear = 3, recGear = 4, shift = "UP", spd = 48.2, grade = 1.4,
-            fx = null, vdot = null, lph = 2.84, kml = 17.0, cut = false,
-            brakeIdx = 12.3, tripKm = 5.42, tripL = 0.320, tripRs = 33.6,
-            cutKm = 0.4, idleS = 45.0, clutchKj = 18.0,
-            ventC = 11.2, ambC = 32.5, cabinC = 25.0,
-            vbat = 14.12, hb = null, hbFault = null, obdHz = 8.0, bt = true, espT = 1000L
-        )
-        val curTrip = TripRow(1765600000000L, 420.0, 5.42, 0.320, 33.6, 45.0, 8.0, 18.0, 92.0, 0, 0, 0)
-        val snap = com.copilot.amaze.core.Snapshot(
+    private val curTrip = TripRow(1765600000000L, 420.0, 5.42, 0.320, 33.6, 45.0, 8.0, 18.0, 92.0, 0, 0, 0,
+        harshBrake = 1, idleLitres = 0.012, smooth = 90)
+
+    private fun snapshot(tel: com.copilot.amaze.core.Telemetry?) = com.copilot.amaze.core.Snapshot(
             now = 2000L, demo = false, link = com.copilot.amaze.core.LinkState.OPEN, linkText = "OK",
             espConnected = true, espEverSeen = true, obdConnected = true, obdHz = 8.0, elm = "connected",
             imuState = 1, recording = true, t = tel, rpm = 2150.0, thr = 24.0, lod = null,
@@ -301,7 +369,17 @@ class CarLinkViewsLiveTest {
                 phoneLive = true
             )
         )
-        val o = CarLinkViews.live(snap, seqHead = 42L)
+
+    @Test fun liveIncludesOriginalAndAdditiveFields() {
+        val tel = com.copilot.amaze.core.Telemetry(
+            gear = 3, recGear = 4, shift = "UP", spd = 48.2, grade = 1.4,
+            fx = null, vdot = null, lph = 2.84, kml = 17.0, cut = false,
+            brakeIdx = 12.3, tripKm = 5.42, tripL = 0.320, tripRs = 33.6,
+            cutKm = 0.4, idleS = 45.0, clutchKj = 18.0,
+            ventC = 11.2, ambC = 32.5, cabinC = 25.0,
+            vbat = 14.12, hb = null, hbFault = null, obdHz = 8.0, bt = true, espT = 1000L
+        )
+        val o = CarLinkViews.live(snapshot(tel), seqHead = 42L)
         assertEquals(3, o.getInt("gear"))
         assertEquals(48.2, o.getDouble("spd"), 0.01)
         assertEquals(2150, o.getInt("rpm"))
@@ -323,5 +401,23 @@ class CarLinkViewsLiveTest {
         assertFalse(o.getBoolean("ambIsIat"))
         assertEquals(1765600000000L, o.getLong("tripStartWall"))
         assertEquals(42L, o.getLong("seqHead"))
+        assertEquals(0.4, o.getDouble("cutKm"), 0.001)
+        // The nested trip is the same record the journal gets.
+        assertEquals(CarLinkFixturesTest.canon(CarLink.trip(curTrip).data), CarLinkFixturesTest.canon(o.getJSONObject("trip")))
+        assertEquals(0.32, o.getJSONObject("trip").getDouble("litres"), 0.001)
+        assertEquals(34, o.getJSONObject("trip").getInt("rupees"))
+        assertEquals(1, o.getJSONObject("trip").getInt("harshBrake"))
+    }
+
+    /** Engine off: no telemetry, but the phone still sees the trip's fuel and cost, not just zeros. */
+    @Test fun liveKeepsTheTripSummaryWithoutTelemetry() {
+        val o = CarLinkViews.live(snapshot(null), seqHead = 42L)
+        assertTrue(o.isNull("spd"))
+        assertEquals(5.42, o.getDouble("tripKm"), 0.001)
+        assertEquals(0.32, o.getDouble("tripL"), 0.001)
+        assertEquals(34, o.getInt("tripRs"))
+        assertEquals(45, o.getInt("idleS"))
+        assertEquals(16.9, o.getDouble("avgKml"), 0.1)
+        assertEquals(5.42, o.getJSONObject("trip").getDouble("km"), 0.001)
     }
 }
