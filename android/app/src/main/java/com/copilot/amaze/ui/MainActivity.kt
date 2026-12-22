@@ -1,8 +1,11 @@
 package com.copilot.amaze.ui
 
 import android.app.Activity
+import android.app.Dialog
 import android.content.Intent
 import android.content.res.Configuration
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -10,16 +13,21 @@ import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.Window
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.widget.FrameLayout
+import android.widget.GridLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import com.copilot.amaze.core.Commands
+import com.copilot.amaze.core.Fmt
 import com.copilot.amaze.core.Snapshot
 import com.copilot.amaze.engine.Engine
 import com.copilot.amaze.engine.Hub
+import com.copilot.amaze.engine.Store
 import com.copilot.amaze.service.CopilotService
 import com.copilot.amaze.ui.screens.DiagScreen
 import com.copilot.amaze.ui.screens.HealthScreen
@@ -30,8 +38,12 @@ import com.copilot.amaze.ui.screens.SettingsScreen
 import com.copilot.amaze.ui.screens.ToolsScreen
 import com.copilot.amaze.ui.screens.TripScreen
 import com.copilot.amaze.ui.widgets.ActionButton
+import com.copilot.amaze.ui.widgets.Chip
 import com.copilot.amaze.ui.widgets.Kit
+import com.copilot.amaze.ui.widgets.Tile
 import java.io.File
+import java.util.Locale
+import kotlin.math.min
 
 /**
  * The single activity: rail | (title + status) / screen, with the alert banner
@@ -63,6 +75,8 @@ class MainActivity : Activity(), Host, DriveView.Actions {
     private var oledPage = 0
     private var pendingExport: Pair<String, String>? = null
     private var pendingLog: File? = null
+    private var summaryDialog: Dialog? = null
+    private var summaryRefresh: Runnable? = null
 
     private val refresh = object : Runnable {
         override fun run() {
@@ -109,6 +123,14 @@ class MainActivity : Activity(), Host, DriveView.Actions {
         resumed = false
         engine.dashboardVisible = false
         main.removeCallbacks(refresh)
+    }
+
+    override fun onDestroy() {
+        summaryRefresh?.let { main.removeCallbacks(it) }
+        summaryRefresh = null
+        summaryDialog?.dismiss()
+        summaryDialog = null
+        super.onDestroy()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -158,8 +180,12 @@ class MainActivity : Activity(), Host, DriveView.Actions {
         topBar = top
         titleView = Kit.title(this, "")
         top.addView(titleView, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        cluster = StatusCluster(this) { demoChip ->
-            if (demoChip) engine.stopDemo() else { onboarding = false; show(5) }
+        cluster = StatusCluster(this) { tap ->
+            when (tap) {
+                StatusCluster.Tap.STOP_DEMO -> engine.stopDemo()
+                StatusCluster.Tap.PHONE -> { onboarding = false; show(4) }
+                StatusCluster.Tap.DIAG -> { onboarding = false; show(5) }
+            }
         }
         top.addView(cluster, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         right.addView(top, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(40)))
@@ -499,6 +525,203 @@ class MainActivity : Activity(), Host, DriveView.Actions {
 
     override fun dismissReport() {
         engine.dismissReport()
+    }
+
+    override fun openTripSummary() {
+        engine.flushCurrentTrip()
+        summaryRefresh?.let { main.removeCallbacks(it) }
+        summaryDialog?.dismiss()
+
+        val p = Theme.p
+        val d = Dialog(this).apply {
+            requestWindowFeature(Window.FEATURE_NO_TITLE)
+            window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            window?.setWindowAnimations(0)
+            window?.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            window?.setDimAmount(0.50f)
+        }
+        val card = Kit.card(this, padDp = 22)
+
+        val header = Kit.row(this)
+        val titleCol = Kit.col(this)
+        val dlgTitle = Kit.title(this, "Trip Summary")
+        val dlgSub = Kit.caption(this, "")
+        titleCol.addView(dlgTitle)
+        titleCol.addView(dlgSub, Kit.lp(topDp = 2))
+        header.addView(titleCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val syncChip = Chip(this)
+        header.addView(syncChip, Kit.lp(ViewGroup.LayoutParams.WRAP_CONTENT, startDp = 12))
+        card.addView(header)
+
+        val tileGap = Ui.dp(10)
+        val distanceT = Tile(this, "Distance", valueDp = 30f, heightDp = 96)
+        val averageT = Tile(this, "Average", valueDp = 30f, heightDp = 96)
+        val costT = Tile(this, "Fuel cost", valueDp = 30f, heightDp = 96)
+        val fuelT = Tile(this, "Fuel used", valueDp = 30f, heightDp = 96)
+        val durationT = Tile(this, "Duration", valueDp = 30f, heightDp = 96)
+        val idleT = Tile(this, "Idle time", valueDp = 30f, heightDp = 96)
+        val cutT = Tile(this, "Zero-fuel", valueDp = 30f, heightDp = 96)
+        val maxEctT = Tile(this, "Max coolant", valueDp = 30f, heightDp = 96)
+        val clutchT = Tile(this, "Clutch heat", valueDp = 30f, heightDp = 96)
+        val tiles = listOf(distanceT, averageT, costT, fuelT, durationT, idleT, cutT, maxEctT, clutchT)
+        val grid = GridLayout(this).apply { columnCount = 3; rowCount = 3 }
+        tiles.forEachIndexed { idx, tile ->
+            val col = idx % 3
+            val row = idx / 3
+            grid.addView(tile, GridLayout.LayoutParams().apply {
+                width = 0
+                height = ViewGroup.LayoutParams.WRAP_CONTENT
+                columnSpec = GridLayout.spec(col, 1f)
+                rowSpec = GridLayout.spec(row)
+                setMargins(
+                    if (col == 0) 0 else tileGap / 2,
+                    if (row == 0) 0 else tileGap,
+                    if (col == 2) 0 else tileGap / 2,
+                    0
+                )
+            })
+        }
+        card.addView(grid, Kit.lp(topDp = 16))
+
+        val emptyMsg = Kit.body(this, "No trip data recorded yet. Start driving to see live stats here.").apply {
+            visibility = View.GONE
+            setTextColor(p.ink3)
+        }
+        card.addView(emptyMsg, Kit.lp(topDp = 12))
+
+        val smoothRow = Kit.row(this)
+        val lugChip = Chip(this)
+        val accelChip = Chip(this)
+        val brakeChip = Chip(this)
+        smoothRow.addView(lugChip)
+        smoothRow.addView(accelChip, Kit.lp(ViewGroup.LayoutParams.WRAP_CONTENT, startDp = 10))
+        smoothRow.addView(brakeChip, Kit.lp(ViewGroup.LayoutParams.WRAP_CONTENT, startDp = 10))
+        card.addView(smoothRow, Kit.lp(topDp = 14))
+
+        val actions = Kit.row(this).apply { gravity = Gravity.END }
+        val pairBtn = ActionButton(this, "Pair phone", ActionButton.Style.SECONDARY, heightDp = 58).apply {
+            onTap = { d.dismiss(); open(4) }
+        }
+        val tripBtn = ActionButton(this, "Trip tab & Fill-up", ActionButton.Style.SECONDARY, heightDp = 58).apply {
+            onTap = { d.dismiss(); open(1) }
+        }
+        val closeBtn = ActionButton(this, "Close", ActionButton.Style.PRIMARY, heightDp = 58).apply {
+            onTap = { d.dismiss() }
+        }
+        actions.addView(pairBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        actions.addView(tripBtn, Kit.lp(ViewGroup.LayoutParams.WRAP_CONTENT, startDp = 12))
+        actions.addView(closeBtn, Kit.lp(ViewGroup.LayoutParams.WRAP_CONTENT, startDp = 12))
+        card.addView(actions, Kit.lp(topDp = 18))
+
+        fun bindSummary() {
+            val s = engine.snapshot()
+            val t = s.t
+            val tr = s.app.trip
+            val curKm = t?.tripKm ?: s.app.currentTrip?.km ?: 0.0
+            val curDur = tr.tripSeconds.takeIf { it > 0 } ?: (s.app.currentTrip?.durationS ?: 0.0)
+            val hasCurrent = curKm >= 0.01 || curDur >= 5.0
+            val lastSaved = s.app.lastDrive ?: s.app.tripHistory.firstOrNull()
+
+            when {
+                s.app.phoneLive -> syncChip.set("Ubiverse live sync", Chip.Kind.GOOD)
+                s.app.phoneConnected > 0 -> syncChip.set("Phone connected", Chip.Kind.GOOD)
+                s.app.phonePaired > 0 -> syncChip.set("Waiting for Wi-Fi", Chip.Kind.WARN)
+                else -> syncChip.set("Ubiverse not paired", Chip.Kind.NEUTRAL)
+            }
+            pairBtn.visibility = if (s.app.phonePaired == 0) View.VISIBLE else View.GONE
+
+            if (hasCurrent) {
+                Kit.setIfChanged(dlgTitle, "Current Trip Summary (So Far)")
+                val startWall = s.app.currentTrip?.startWallMs
+                Kit.setIfChanged(dlgSub, buildString {
+                    if (startWall != null && startWall > 0) append("Started ${Store.dateTime(startWall)} · ")
+                    append("Saved locally · syncs live to Ubiverse")
+                })
+                grid.visibility = View.VISIBLE
+                smoothRow.visibility = View.VISIBLE
+                emptyMsg.visibility = View.GONE
+
+                val km = t?.tripKm ?: s.app.currentTrip?.km
+                val litres = t?.tripL ?: s.app.currentTrip?.litres
+                val rs = t?.tripRs ?: s.app.currentTrip?.rupees
+                val idleS = t?.idleS ?: s.app.currentTrip?.idleS
+                val avg = s.tripAvgKml ?: s.app.currentTrip?.kml
+                val cutPct = if (tr.movingSeconds > 30) (tr.cutMovingSeconds / tr.movingSeconds * 100) else s.app.currentTrip?.cutPct
+                val maxEct = tr.maxCoolant ?: s.app.currentTrip?.maxCoolant ?: s.ect
+                val clutch = t?.clutchKj ?: s.app.currentTrip?.clutchKj
+
+                distanceT.set(Fmt.km(km), "km")
+                averageT.set(Fmt.one(avg), "km/L")
+                costT.set(Fmt.money(rs), "", if (km != null && km > 0.2 && rs != null) "${Fmt.RUPEE}${Fmt.one(rs / km)}/km" else "")
+                fuelT.set(if (litres == null) Fmt.DASH else String.format(Locale.US, "%.2f", litres), "L")
+                durationT.set(if (curDur > 0) Fmt.clock(curDur) else Fmt.DASH, "h:mm")
+                idleT.set(idleS?.let { Fmt.duration(it) } ?: Fmt.DASH, "", if (tr.idleLitres > 0) "${String.format(Locale.US, "%.2f", tr.idleLitres)} L" else "")
+                cutT.set(cutPct?.let { Fmt.int(it) } ?: Fmt.DASH, "%", t?.cutKm?.takeIf { it > 0 }?.let { "${Fmt.one(it)} km" } ?: "")
+                maxEctT.set(Fmt.celsius(maxEct), "°C", "", when {
+                    maxEct == null -> null
+                    maxEct >= 103 -> p.critText
+                    maxEct >= 100 -> p.warnText
+                    else -> null
+                })
+                clutchT.set(Fmt.int(clutch), "kJ", if (km != null && km > 0.5 && clutch != null) "${Fmt.one(clutch / km)}/km" else "")
+
+                lugChip.set("Lugging ${tr.lugging}", if (tr.lugging > 0) Chip.Kind.WARN else Chip.Kind.GOOD)
+                accelChip.set("Harsh accel ${tr.harshAccel}", if (tr.harshAccel > 0) Chip.Kind.WARN else Chip.Kind.GOOD)
+                brakeChip.set("Harsh braking ${tr.harshBrake}", if (tr.harshBrake > 0) Chip.Kind.WARN else Chip.Kind.GOOD)
+            } else if (lastSaved != null) {
+                Kit.setIfChanged(dlgTitle, "Last Saved Trip Summary")
+                Kit.setIfChanged(dlgSub, "${Store.dateTime(lastSaved.startWallMs)} · Saved before shutdown")
+                grid.visibility = View.VISIBLE
+                smoothRow.visibility = View.GONE
+                emptyMsg.visibility = View.GONE
+
+                distanceT.set(Fmt.km(lastSaved.km), "km")
+                averageT.set(Fmt.one(lastSaved.kml), "km/L")
+                costT.set(Fmt.money(lastSaved.rupees), "", if (lastSaved.km > 0.2) "${Fmt.RUPEE}${Fmt.one(lastSaved.rupees / lastSaved.km)}/km" else "")
+                fuelT.set(String.format(Locale.US, "%.2f", lastSaved.litres), "L")
+                durationT.set(Fmt.clock(lastSaved.durationS), "h:mm")
+                idleT.set(Fmt.duration(lastSaved.idleS))
+                cutT.set(Fmt.int(lastSaved.cutPct), "%")
+                maxEctT.set(Fmt.celsius(lastSaved.maxCoolant), "°C", "", when {
+                    lastSaved.maxCoolant == null -> null
+                    lastSaved.maxCoolant >= 103 -> p.critText
+                    lastSaved.maxCoolant >= 100 -> p.warnText
+                    else -> null
+                })
+                clutchT.set(Fmt.int(lastSaved.clutchKj), "kJ", if (lastSaved.km > 0.5) "${Fmt.one(lastSaved.clutchKj / lastSaved.km)}/km" else "")
+            } else {
+                Kit.setIfChanged(dlgTitle, "Trip Summary")
+                Kit.setIfChanged(dlgSub, "Waiting for trip data")
+                grid.visibility = View.GONE
+                smoothRow.visibility = View.GONE
+                emptyMsg.visibility = View.VISIBLE
+            }
+        }
+
+        val scroll = ScrollView(this).apply { addView(card) }
+        d.setContentView(scroll)
+        bindSummary()
+        val refresher = object : Runnable {
+            override fun run() {
+                if (summaryDialog === d && d.isShowing) {
+                    bindSummary()
+                    main.postDelayed(this, 1000)
+                }
+            }
+        }
+        summaryDialog = d
+        summaryRefresh = refresher
+        d.setOnDismissListener {
+            main.removeCallbacks(refresher)
+            if (summaryDialog === d) {
+                summaryDialog = null
+                summaryRefresh = null
+            }
+        }
+        d.show()
+        val dm = resources.displayMetrics
+        d.window?.setLayout(min(Ui.dp(760), dm.widthPixels - Ui.dp(40)), ViewGroup.LayoutParams.WRAP_CONTENT)
+        main.postDelayed(refresher, 1000)
     }
 
     private companion object {

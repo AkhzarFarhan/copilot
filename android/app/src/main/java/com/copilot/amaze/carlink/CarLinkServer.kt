@@ -49,6 +49,8 @@ class CarLinkServer(
     val port: Int get() = server?.localPort ?: 0
     val running: Boolean get() = server?.isClosed == false
     val connections: Int get() = conns.size
+    val authedConnections: Int get() = conns.count { !it.session.closed && it.session.phone != null }
+    val liveConnections: Int get() = conns.count { it.session.isLive }
 
     /** Starts on [wanted] (falls back to any free port when it is taken). Returns the port. */
     @Synchronized fun start(wanted: Int = CarLink.PORT): Int {

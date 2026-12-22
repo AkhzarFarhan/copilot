@@ -251,3 +251,77 @@ class DtcTrackerTest {
         assertTrue(d2.current(600).isEmpty())
     }
 }
+
+class StoreUpsertTripTest {
+    @Test fun upsertReplacesMatchingStartWallAndPreservesOrder() {
+        val t1 = TripRow(1765600000000L, 120.0, 1.50, 0.120, 12.0, 10.0, 5.0, 4.0, 88.0, 0, 0, 0, 100.5)
+        val t2 = TripRow(1765700000000L, 60.0, 0.80, 0.060, 6.0, 5.0, 2.0, 1.0, 85.0, 0, 0, 0, 101.3)
+        var csv = Store.upsertTripText(null, t1)
+        csv = Store.upsertTripText(csv, t2)
+        val t1Updated = t1.copy(durationS = 300.0, km = 4.25, litres = 0.300, rupees = 31.0, maxCoolant = 93.0)
+        csv = Store.upsertTripText(csv, t1Updated)
+
+        val rows = Store.parseTrips(csv)
+        assertEquals(2, rows.size)
+        val updated = rows.first { it.startWallMs == t1.startWallMs }
+        assertEquals(4.25, updated.km, 0.001)
+        assertEquals(300.0, updated.durationS, 0.01)
+        assertEquals(93.0, updated.maxCoolant!!, 0.01)
+        assertEquals(1765700000000L, rows.first().startWallMs)
+    }
+}
+
+class CarLinkViewsLiveTest {
+    @Test fun liveIncludesOriginalAndAdditiveFields() {
+        val tel = com.copilot.amaze.core.Telemetry(
+            gear = 3, recGear = 4, shift = "UP", spd = 48.2, grade = 1.4,
+            fx = null, vdot = null, lph = 2.84, kml = 17.0, cut = false,
+            brakeIdx = 12.3, tripKm = 5.42, tripL = 0.320, tripRs = 33.6,
+            cutKm = 0.4, idleS = 45.0, clutchKj = 18.0,
+            ventC = 11.2, ambC = 32.5, cabinC = 25.0,
+            vbat = 14.12, hb = null, hbFault = null, obdHz = 8.0, bt = true, espT = 1000L
+        )
+        val curTrip = TripRow(1765600000000L, 420.0, 5.42, 0.320, 33.6, 45.0, 8.0, 18.0, 92.0, 0, 0, 0)
+        val snap = com.copilot.amaze.core.Snapshot(
+            now = 2000L, demo = false, link = com.copilot.amaze.core.LinkState.OPEN, linkText = "OK",
+            espConnected = true, espEverSeen = true, obdConnected = true, obdHz = 8.0, elm = "connected",
+            imuState = 1, recording = true, t = tel, rpm = 2150.0, thr = 24.0, lod = null,
+            map = null, maf = null, ect = 90.0, iat = 35.0, stft = null, ltft = null, trimTotal = null,
+            baro = null, obdVolt = 14.1, obdSpeedRaw = 48.0, batteryV = 14.12,
+            config = null, configRxMs = 0L, lifetime = null, discovery = null, boot = null,
+            diag = null, diagRxMs = 0L, dtc = null, freeze = null, misfire = emptyList(),
+            trims = emptyList(), dyno = null, probes = emptyList(), probesRxMs = 0L,
+            can = null, cranks = emptyList(), alerts = emptyList(), oversize = null,
+            oversizeCount = 0L, price = 105.0,
+            app = com.copilot.amaze.core.AppSide(
+                trip = com.copilot.amaze.core.TripView.EMPTY.copy(tripSeconds = 420.0, maxCoolant = 92.0),
+                currentTrip = curTrip,
+                phonePaired = 1,
+                phoneConnected = 1,
+                phoneLive = true
+            )
+        )
+        val o = CarLinkViews.live(snap, seqHead = 42L)
+        assertEquals(3, o.getInt("gear"))
+        assertEquals(48.2, o.getDouble("spd"), 0.01)
+        assertEquals(2150, o.getInt("rpm"))
+        assertEquals(90, o.getInt("ect"))
+        assertEquals("EFFICIENCY", o.getString("focus"))
+        assertTrue(o.getBoolean("esp"))
+        assertTrue(o.getBoolean("obd"))
+        assertFalse(o.getBoolean("demo"))
+        assertEquals(24, o.getInt("thr"))
+        assertEquals(16.9, o.getDouble("avgKml"), 0.1)
+        assertEquals(34, o.getInt("tripRs"))
+        assertEquals(420, o.getInt("tripS"))
+        assertEquals(45, o.getInt("idleS"))
+        assertEquals(18, o.getInt("clutchKj"))
+        assertEquals(92, o.getInt("maxEct"))
+        assertEquals(11.2, o.getDouble("ventC"), 0.01)
+        assertEquals(25.0, o.getDouble("cabinC"), 0.01)
+        assertEquals(32.5, o.getDouble("ambC"), 0.01)
+        assertFalse(o.getBoolean("ambIsIat"))
+        assertEquals(1765600000000L, o.getLong("tripStartWall"))
+        assertEquals(42L, o.getLong("seqHead"))
+    }
+}

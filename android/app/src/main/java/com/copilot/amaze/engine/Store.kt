@@ -37,11 +37,11 @@ class Store(context: Context) {
 
     // ---- Trip history (plan 10.1): keep the last 500 rows ----
 
-    fun appendTrip(r: TripRow) {
-        append(tripsFile, tripLine(r))
-        val lines = read(tripsFile)?.lines()?.filter { it.isNotBlank() } ?: return
-        if (lines.size > 600) writeAtomic(tripsFile, lines.takeLast(500).joinToString("\n") + "\n")
+    fun upsertTrip(r: TripRow) {
+        writeAtomic(tripsFile, upsertTripText(read(tripsFile), r))
     }
+
+    fun appendTrip(r: TripRow) = upsertTrip(r)
 
     /** Newest first. */
     fun trips(max: Int = 30): List<TripRow> = parseTrips(read(tripsFile), max)
@@ -60,6 +60,22 @@ class Store(context: Context) {
     fun fills(): List<Fill> = parseFills(read(fillsFile))
 
     companion object {
+        internal fun upsertTripText(existingText: String?, r: TripRow, maxRows: Int = 500): String {
+            val existing = existingText?.lines()?.filter { it.isNotBlank() }.orEmpty()
+            val newLine = tripLine(r)
+            var replaced = false
+            val updated = existing.map { line ->
+                if (parseTrip(line)?.startWallMs == r.startWallMs) {
+                    replaced = true
+                    newLine
+                } else {
+                    line
+                }
+            }
+            val finalLines = if (replaced) updated else updated + newLine
+            return finalLines.takeLast(maxRows).joinToString("\n") + "\n"
+        }
+
         private fun f(fmt: String, v: Double) = fmt.format(Locale.US, v)
 
         /** One trips.csv line. Column 13 (totalKm) was added for Car Link; columns 14–20 (habits, smoothness, peak g) for the trip report. Older rows have fewer. */

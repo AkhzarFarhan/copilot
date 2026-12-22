@@ -83,7 +83,10 @@ class CarLinkHost(private val app: Context, private val engine: Engine) : CarLin
         return true
     }
 
-    override fun live() = CarLinkViews.live(engine.snapshot())
+    override fun live(): org.json.JSONObject {
+        val snap = engine.snapshot()
+        return CarLinkViews.live(snap, seqHead = journal.head(), tripStartWall = snap.app.currentTrip?.startWallMs)
+    }
 
     override fun confirmPairing(phoneName: String): Boolean = gate.await(phoneName)
 
@@ -163,6 +166,9 @@ class CarLinkHost(private val app: Context, private val engine: Engine) : CarLin
 
     val running: Boolean get() = server?.running == true
     val port: Int get() = server?.port ?: 0
+    val pairedCount: Int get() = phones.all().size
+    val connectedCount: Int get() = server?.authedConnections ?: 0
+    val liveCount: Int get() = server?.liveConnections ?: 0
 
     /** One line for the report's System section. */
     fun describe(): String {
@@ -175,10 +181,10 @@ class CarLinkHost(private val app: Context, private val engine: Engine) : CarLin
             ", pairing ${if (gate.isOpen) "open" else "closed"}, journal ${journal.size()} waiting, IPv4 ${ips.joinToString().ifEmpty { "none" }}"
     }
 
-    /** From the service every 2 s: runs the server only when it is useful. Main thread. */
+    /** From the service every 2 s: keeps the server listening so phones discover and sync anytime. Main thread. */
     fun update() {
         watch()
-        val want = !phones.isEmpty() || gate.isOpen
+        val want = true
         if (want && server == null && !starting) {
             starting = true
             io.execute {

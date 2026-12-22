@@ -43,6 +43,8 @@ class CarLinkSession(
     @Volatile private var liveHz = 0
     private var lastSnapAt = Long.MIN_VALUE / 4
 
+    val isLive: Boolean get() = !closed && liveHz > 0 && phone != null
+
     /** Handles one line from the phone. */
     fun onLine(line: String) {
         if (closed) return

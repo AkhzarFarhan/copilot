@@ -165,6 +165,9 @@ class Engine(private val app: Context) {
         var offSince = 0L
         /** Moved faster than walking pace since the last report. */
         var drove = false
+        var lastCheckpointedTrip: TripRow? = null
+        var lastCheckpointAt = 0L
+        var wasMovingForCheckpoint = false
 
         override fun onEspTime(espT: Long) {
             clock.note(espT, curNow)
@@ -371,6 +374,7 @@ class Engine(private val app: Context) {
 
     private fun onLinkClosed() {
         logger.close()
+        checkpointRealTrip(SystemClock.elapsedRealtime(), force = true)
         real.book.onDataLost()
         real.teleLost = true
         persist(force = true)
@@ -454,11 +458,32 @@ class Engine(private val app: Context) {
             carLink.onTrip(row, demo = true)
         } else {
             val r = if (row.totalKm == null) row.copy(totalKm = lifetimeKm()) else row
-            store.appendTrip(r)
+            store.upsertTrip(r)
             s.history = store.trips()
+            s.lastCheckpointedTrip = null
+            s.wasMovingForCheckpoint = false
             carLink.onTrip(r, demo = false)
         }
         offerReport(s, row, finished = true)
+    }
+
+    private fun checkpointRealTrip(now: Long, force: Boolean) {
+        val row = real.book.current() ?: return
+        if (row.km < 0.1) return
+        if (!force && now - real.lastCheckpointAt < 15_000L) return
+        val r = if (row.totalKm == null) row.copy(totalKm = lifetimeKm()) else row
+        if (r == real.lastCheckpointedTrip) return
+        real.lastCheckpointedTrip = r
+        real.lastCheckpointAt = now
+        store.upsertTrip(r)
+        real.history = store.trips()
+        carLink.onTrip(r, demo = false)
+    }
+
+    /** Flushes the current in-progress trip to disk and Car Link journal (e.g. when Trip Summary opens). */
+    fun flushCurrentTrip() = h.post {
+        checkpointRealTrip(SystemClock.elapsedRealtime(), force = true)
+        persist(force = true)
     }
 
     // ---------------------------------------------------------------- trip report
@@ -705,6 +730,13 @@ class Engine(private val app: Context) {
         val wall = System.currentTimeMillis()
         val price = s.state.price()
         val ended = if (t == null) endedDrive(s, now, wall, minKm = 0.1) else null
+        if (!s.demo && t != null) {
+            val spd = t.spd ?: 0.0
+            val justStopped = s.wasMovingForCheckpoint && spd < 1.0
+            if (spd >= 5.0) s.wasMovingForCheckpoint = true
+            else if (justStopped) s.wasMovingForCheckpoint = false
+            checkpointRealTrip(now, force = justStopped)
+        }
         val loc = s.gps
         s.side = AppSide(
             demo = s.demo,
@@ -724,7 +756,8 @@ class Engine(private val app: Context) {
             roadCounts = if (now - s.countsAt >= 5_000) s.road.counts().also { s.countsAt = now } else s.side.roadCounts,
             calMount = calMount && !s.demo,
             calMountKm = if (calMount && !s.demo) s.calMountStartKm?.let { k -> t?.tripKm?.minus(k) } else null,
-            calGear = calGear && !s.demo
+            calGear = calGear && !s.demo,
+            currentTrip = s.book.current()
         )
         s.lastNearest = s.nearest
     }
@@ -792,7 +825,10 @@ class Engine(private val app: Context) {
                 lastRoundTripMs = lastRtt
             ),
             audioReady = player.ready,
-            ttsReady = player.ttsReady
+            ttsReady = player.ttsReady,
+            phonePaired = carLink.pairedCount,
+            phoneConnected = carLink.connectedCount,
+            phoneLive = carLink.liveCount > 0
         )
         return s.state.snapshot(now, side)
     }

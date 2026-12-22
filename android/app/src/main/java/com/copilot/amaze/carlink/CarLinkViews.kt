@@ -11,8 +11,9 @@ object CarLinkViews {
     private fun r(v: Double?, places: Int) = CarLink.r(v, places)
 
     /** The live numbers (what the dashboard shows), for `snap`. */
-    fun live(s: Snapshot): JSONObject {
+    fun live(s: Snapshot, seqHead: Long? = null, tripStartWall: Long? = null): JSONObject {
         val t = s.t
+        val curTrip = s.app.currentTrip
         return JSONObject()
             .put("gear", t?.gear ?: JSONObject.NULL)
             .put("spd", r(t?.spd, 1)).put("rpm", r(s.rpm, 0)).put("ect", r(s.ect, 0))
@@ -21,6 +22,19 @@ object CarLinkViews {
             .put("brake", r(t?.brakeIdx, 2)).put("focus", s.app.focus.name)
             .put("tripKm", r(t?.tripKm, 2)).put("tripL", r(t?.tripL, 3))
             .put("esp", s.espConnected).put("obd", s.obdConnected).put("demo", s.demo)
+            .put("thr", r(s.thr, 0))
+            .put("avgKml", r(s.tripAvgKml, 1))
+            .put("tripRs", r(t?.tripRs, 0))
+            .put("tripS", r(s.app.trip.tripSeconds, 0))
+            .put("idleS", r(t?.idleS, 0))
+            .put("clutchKj", r(t?.clutchKj, 0))
+            .put("maxEct", r(s.app.trip.maxCoolant ?: s.ect, 0))
+            .put("ventC", r(t?.ventC, 1))
+            .put("cabinC", r(t?.cabinC, 1))
+            .put("ambC", r(t?.ambC ?: s.iat, 1))
+            .put("ambIsIat", t?.ambC == null && s.iat != null)
+            .put("tripStartWall", tripStartWall ?: curTrip?.startWallMs ?: JSONObject.NULL)
+            .put("seqHead", seqHead ?: JSONObject.NULL)
     }
 
     /** The `status` reply: always from the real car, never the demo. */

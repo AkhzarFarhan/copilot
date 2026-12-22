@@ -46,7 +46,11 @@ data class AppSide(
     val ttsReady: Boolean? = null,
     val calMount: Boolean = false,
     val calMountKm: Double? = null,
-    val calGear: Boolean = false
+    val calGear: Boolean = false,
+    val currentTrip: TripRow? = null,
+    val phonePaired: Int = 0,
+    val phoneConnected: Int = 0,
+    val phoneLive: Boolean = false
 )
 
 /** Immutable view of everything, built a few times per second for the UI. */

@@ -64,6 +64,8 @@ class DriveView(ctx: Context, private val actions: Actions) : View(ctx) {
         fun dismissReport()
         /** The status lights drawn inside a full-height style were tapped (demo chip = stop the demo). */
         fun statusTapped(demoChip: Boolean) {}
+        /** The Trip Summary button or trip strip was tapped. */
+        fun openTripSummary() {}
     }
 
     // ------------------------------------------------------------------ model
@@ -305,6 +307,8 @@ class DriveView(ctx: Context, private val actions: Actions) : View(ctx) {
     private val tilesR = RectF()
     private val bottomR = RectF()
     private val oledR = RectF()
+    private val summaryR = RectF()
+    private val tripHitR = RectF()
     private val emptyBtnR = RectF()
     private var pressed = 0
 
@@ -326,8 +330,12 @@ class DriveView(ctx: Context, private val actions: Actions) : View(ctx) {
         focusR.set(gearW + g, 0f, gearW + g + focusW, mainH)
         tilesR.set(focusR.right + g, 0f, w.toFloat(), mainH)
         bottomR.set(0f, h - bh, w.toFloat(), h.toFloat())
-        val bw = 168 * u
-        oledR.set(bottomR.right - 16 * u - bw, bottomR.top + 16 * u, bottomR.right - 16 * u, bottomR.bottom - 16 * u)
+        val bw = 144 * u
+        val sw = 156 * u
+        val bp = 16 * u
+        oledR.set(bottomR.right - bp - bw, bottomR.top + bp, bottomR.right - bp, bottomR.bottom - bp)
+        summaryR.set(oledR.left - 12 * u - sw, bottomR.top + bp, oledR.left - 12 * u, bottomR.bottom - bp)
+        tripHitR.set(bottomR.left, bottomR.top, summaryR.left - 8 * u, bottomR.bottom)
     }
 
     override fun onDraw(c: Canvas) {
@@ -362,26 +370,28 @@ class DriveView(ctx: Context, private val actions: Actions) : View(ctx) {
         m.focus?.let { drawFocus(c, it) }
         drawTiles(c, m)
         card(c, bottomR)
-        // Bottom strip: trip summary, brake bar, OLED button
+        // Bottom strip: trip summary, brake bar, Summary button, OLED button
         txt.typeface = Ui.medium
         txt.textSize = 22 * u
         txt.color = p.ink
         txt.textAlign = Paint.Align.LEFT
-        var right = oledR.left - 24 * u
+        var right = summaryR.left - 20 * u
         if (m.brake != null) {
-            val bw = 200 * u
+            val bw = 180 * u
             val left = right - bw
             label(c, "BRAKE", left, bottomR.centerY() - 14 * u)
-            bar(c, left, bottomR.centerY() + 2 * u, bw - 56 * u, 16 * u, (m.brake / 100).toFloat(), brakeColor(m.brake), null)
+            bar(c, left, bottomR.centerY() + 2 * u, bw - 52 * u, 16 * u, (m.brake / 100).toFloat(), brakeColor(m.brake), null)
             txt.typeface = Ui.bold; txt.textSize = 20 * u; txt.color = p.ink; txt.textAlign = Paint.Align.RIGHT
             c.drawText(Fmt.int(m.brake), left + bw, bottomR.centerY() + 10 * u + 2 * u, txt)
-            right = left - 24 * u
+            right = left - 20 * u
         }
+        tripHitR.set(bottomR.left, bottomR.top, right, bottomR.bottom)
         txt.typeface = Ui.medium; txt.textSize = 22 * u; txt.textAlign = Paint.Align.LEFT
         txt.color = if (m.trip.contains("--")) p.ink3 else p.ink
-        val tripText = TextUtils.ellipsize(m.trip, txt, right - bottomR.left - 48 * u, TextUtils.TruncateAt.END).toString()
+        val tripText = TextUtils.ellipsize(m.trip, txt, max(0f, right - bottomR.left - 40 * u), TextUtils.TruncateAt.END).toString()
         c.drawText(tripText, bottomR.left + 24 * u, centerBase(bottomR.centerY()), txt)
-        button(c, oledR, m.oled, pressed == 1, primary = false)
+        button(c, summaryR, "Summary", pressed == 5, primary = true, icon = Icon.TRIP, fontSizeDp = 18f)
+        button(c, oledR, m.oled, pressed == 1, primary = false, fontSizeDp = 18f)
     }
 
     private fun drawEmpty(c: Canvas, e: EmptyM) {
@@ -974,6 +984,11 @@ class DriveView(ctx: Context, private val actions: Actions) : View(ctx) {
         items += "IMU" to when (s.imuState) {
             com.copilot.amaze.core.CarState.IMU_OK -> p.good
             com.copilot.amaze.core.CarState.IMU_LOST -> p.crit
+            else -> p.stale
+        }
+        items += (if (s.app.phoneLive) "PHONE LIVE" else "PHONE") to when {
+            s.app.phoneLive || s.app.phoneConnected > 0 -> p.good
+            s.app.phonePaired > 0 -> p.warn
             else -> p.stale
         }
         items += "REC" to if (s.recording) p.crit else p.stale
@@ -1879,15 +1894,19 @@ class DriveView(ctx: Context, private val actions: Actions) : View(ctx) {
         }
     }
 
-    /** Bottom strip for the styles: main text, an optional quiet note, and the OLED button. */
+    /** Bottom strip for the styles: main text, an optional quiet note, Summary and OLED buttons. */
     private fun strip(c: Canvas, r: RectF, left: String, leftColor: Int, right: String?, oled: String, withCard: Boolean) {
         val p = Theme.p
         if (withCard) card(c, r)
         val inset = if (withCard) 12 * u else 6 * u
-        val bw = 150 * u
+        val bw = 136 * u
+        val sw = 140 * u
         oledR.set(r.right - inset - bw, r.top + inset, r.right - inset, r.bottom - inset)
-        button(c, oledR, oled, pressed == 1, primary = false)
-        var lim = oledR.left - 20 * u
+        summaryR.set(oledR.left - 10 * u - sw, r.top + inset, oledR.left - 10 * u, r.bottom - inset)
+        button(c, summaryR, "Summary", pressed == 5, primary = true, icon = Icon.TRIP, fontSizeDp = 17f)
+        button(c, oledR, oled, pressed == 1, primary = false, fontSizeDp = 17f)
+        var lim = summaryR.left - 16 * u
+        tripHitR.set(r.left, r.top, lim, r.bottom)
         if (right != null) {
             txt.typeface = Ui.regular; txt.textSize = 17 * u; txt.color = p.ink3; txt.textAlign = Paint.Align.RIGHT
             c.drawText(right, lim, centerBase(r.centerY()), txt)
@@ -1962,7 +1981,7 @@ class DriveView(ctx: Context, private val actions: Actions) : View(ctx) {
         txt.textAlign = Paint.Align.LEFT
     }
 
-    private fun button(c: Canvas, r: RectF, s: String, down: Boolean, primary: Boolean, icon: Icon? = null) {
+    private fun button(c: Canvas, r: RectF, s: String, down: Boolean, primary: Boolean, icon: Icon? = null, fontSizeDp: Float = 20f) {
         val p = Theme.p
         val rad = 14 * u
         fill.color = if (primary) (if (down) p.accentPressed else p.accent) else if (down) p.surfaceSunken else p.surface
@@ -1973,14 +1992,15 @@ class DriveView(ctx: Context, private val actions: Actions) : View(ctx) {
             c.drawRoundRect(r, rad, rad, stroke)
         }
         txt.typeface = Ui.medium
-        txt.textSize = 20 * u
+        txt.textSize = fontSizeDp * u
         txt.color = if (primary) p.onAccent else p.ink
         txt.textAlign = Paint.Align.CENTER
         var cx = r.centerX()
         if (icon != null) {
+            val iconSize = (fontSizeDp + 2f) * u
             val tw = txt.measureText(s)
-            Icons.draw(c, icon, cx - tw / 2 - 6 * u, r.centerY(), 22 * u, txt.color)
-            cx += 12 * u
+            Icons.draw(c, icon, cx - tw / 2 - iconSize * 0.45f, r.centerY(), iconSize, txt.color)
+            cx += iconSize * 0.52f
         }
         c.drawText(s, cx, centerBase(r.centerY()), txt)
         txt.textAlign = Paint.Align.LEFT
@@ -2023,6 +2043,7 @@ class DriveView(ctx: Context, private val actions: Actions) : View(ctx) {
             m?.empty == null && style in FULL_HEIGHT && statusR.contains(e.x, e.y) -> 4
             m?.empty != null && emptyBtnR.contains(e.x, e.y) -> 2
             m?.empty == null && oledR.contains(e.x, e.y) -> 1
+            m?.empty == null && (summaryR.contains(e.x, e.y) || tripHitR.contains(e.x, e.y)) -> 5
             else -> 0
         }
         when (e.actionMasked) {
@@ -2060,6 +2081,7 @@ class DriveView(ctx: Context, private val actions: Actions) : View(ctx) {
                         2 -> if (m?.empty?.buttonAction == 2) actions.allowUsb() else actions.playDemo()
                         3 -> actions.dismissReport()
                         4 -> actions.statusTapped(statusDemo)
+                        5 -> actions.openTripSummary()
                     }
                 }
             }

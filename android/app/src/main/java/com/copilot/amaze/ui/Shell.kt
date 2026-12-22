@@ -78,40 +78,49 @@ class RailView(ctx: Context, private val onSelect: (Int) -> Unit) : View(ctx) {
     }
 }
 
-/** Status chips: ESP32, OBD x Hz, IMU, REC (+ DEMO while the demo plays). Tap → Diag / stop demo. */
+/** Status chips: ESP32, OBD x Hz, IMU, PHONE, REC (+ DEMO while the demo plays). Tap → Diag / Settings / stop demo. */
 @SuppressLint("ViewConstructor")
-class StatusCluster(ctx: Context, private val onTap: (demoChip: Boolean) -> Unit) : View(ctx) {
-    private class C(val text: String, val dot: Int, val demo: Boolean = false)
+class StatusCluster(ctx: Context, private val onTap: (Tap) -> Unit) : View(ctx) {
+    enum class Tap { DIAG, STOP_DEMO, PHONE }
+    private class C(val text: String, val dot: Int, val tap: Tap)
+    private class Hit(val left: Float, val right: Float, val tap: Tap)
 
     private var chips: List<C> = emptyList()
+    private val hits = ArrayList<Hit>()
     private var key = ""
     private val bg = Paint(Paint.ANTI_ALIAS_FLAG)
     private val border = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Ui.medium; fontFeatureSettings = "tnum" }
     private val r = RectF()
-    private var demoLeft = Float.MAX_VALUE
 
     fun bind(s: Snapshot) {
         val p = Theme.p
         val list = ArrayList<C>()
-        if (s.demo) list += C("DEMO ✕", p.info, demo = true)
+        if (s.demo) list += C("DEMO ✕", p.info, Tap.STOP_DEMO)
         list += C("ESP32", when {
             s.espConnected -> p.good
             s.link == com.copilot.amaze.core.LinkState.OPEN || s.espEverSeen -> p.crit
             else -> p.stale
-        })
+        }, Tap.DIAG)
         list += C(if (s.obdHz != null && s.obdConnected) "OBD ${Fmt.one(s.obdHz)} Hz" else "OBD", when {
             !s.espConnected -> p.stale
             !s.obdConnected -> p.crit
             (s.obdHz ?: 0.0) < 3.0 -> p.warn
             else -> p.good
-        })
+        }, Tap.DIAG)
         list += C("IMU", when (s.imuState) {
             CarState.IMU_OK -> p.good
             CarState.IMU_LOST -> p.crit
             else -> p.stale
-        })
-        list += C("REC", if (s.recording) p.crit else p.stale)
+        }, Tap.DIAG)
+        val (phoneLabel, phoneDot) = when {
+            s.app.phoneLive -> "PHONE LIVE" to p.good
+            s.app.phoneConnected > 0 -> "PHONE" to p.good
+            s.app.phonePaired > 0 -> "PHONE" to p.warn
+            else -> "PAIR PHONE" to p.stale
+        }
+        list += C(phoneLabel, phoneDot, Tap.PHONE)
+        list += C("REC", if (s.recording) p.crit else p.stale, Tap.DIAG)
         val k = list.joinToString("|") { it.text + it.dot } + p.night
         if (k != key) {
             key = k
@@ -135,23 +144,19 @@ class StatusCluster(ctx: Context, private val onTap: (demoChip: Boolean) -> Unit
         val p = Theme.p
         var x = width.toFloat() - Ui.dp(1f)
         val h = height.toFloat()
-        demoLeft = Float.MAX_VALUE
+        hits.clear()
         for (chip in chips.reversed()) {
             val w = chipW(chip)
             r.set(x - w, Ui.dp(1f), x, h - Ui.dp(1f))
-            if (chip.demo) {
-                bg.color = p.infoTint
-                demoLeft = r.left
-            } else {
-                bg.color = p.surface
-            }
+            hits += Hit(r.left, r.right, chip.tap)
+            bg.color = if (chip.tap == Tap.STOP_DEMO) p.infoTint else p.surface
             c.drawRoundRect(r, h / 2, h / 2, bg)
             border.color = p.line
             border.strokeWidth = maxOf(1f, Ui.dp(1f))
             c.drawRoundRect(r, h / 2, h / 2, border)
             bg.color = chip.dot
             c.drawCircle(r.left + Ui.dp(12f) + Ui.dp(4f), h / 2, Ui.dp(4f), bg)
-            text.color = if (chip.demo) p.info else p.ink2
+            text.color = if (chip.tap == Tap.STOP_DEMO) p.info else p.ink2
             val fm = text.fontMetrics
             c.drawText(chip.text, r.left + Ui.dp(28f), h / 2 - (fm.ascent + fm.descent) / 2, text)
             x = r.left - Ui.dp(8f)
@@ -161,8 +166,8 @@ class StatusCluster(ctx: Context, private val onTap: (demoChip: Boolean) -> Unit
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
         if (e.actionMasked == MotionEvent.ACTION_UP) {
-            val demoChip = chips.firstOrNull()?.demo == true && e.x <= demoLeft + chipW(chips.first())
-            onTap(demoChip)
+            val tap = hits.firstOrNull { e.x >= it.left && e.x <= it.right }?.tap ?: Tap.DIAG
+            onTap(tap)
         }
         return true
     }
