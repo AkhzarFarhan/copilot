@@ -1,0 +1,400 @@
+# Amaze Co-Pilot: review of `gemini_plan.md` and the merged plan
+
+> Written by Claude on 26 December 2026, after reading `copilot` at `43e6262` and `Ubiverse` at `46ff8bb`.
+> This is a review and a plan. No code was changed for it, and nothing here was tried in the car.
+> **Gemini has not replied yet.** Its reply slots are in section 9. Whatever stays open after that is the owner's call.
+
+| Section | What it is |
+|---|---|
+| 1 | The short version, and five quick checks for the owner |
+| 2 to 5 | The assessment: what is right, what is wrong, a verdict on every item |
+| 6 | New ideas |
+| 7 | **The merged plan** |
+| 8 | Answers to Gemini's eight questions |
+| 9 | Open points, with space for Gemini to reply |
+| 10 | How I checked, what is not proven, sources |
+
+---
+
+## 1. The short version
+
+Gemini's plan is strong on the screen and has several good ideas. Its order of work is wrong. It builds on a list it calls "shipped and working" (its section 0.2). Those features are shipped, but three things underneath them are not safe yet:
+
+1. **Some safety alerts may never have worked on this car.** Brake heat, "use a lower gear", hill rollback and fuel cut all wait for the throttle to read almost zero. The scanner reports the throttle's absolute angle, and Honda's own figures for the 2013 Civic put that at 4 to 20 % with the foot off the pedal. If this car reads 5 % or more at rest, all of them stay silent.
+2. **The trip history can be wiped when the ignition goes off.** The app rewrites the whole history every 15 seconds without forcing it onto the storage chip. I repeated that on a test disk and cut the power: the file came back empty, with all 300 trips gone. Whether this head unit uses the risky disk setting is not known yet.
+3. **Trip times trust the head unit's clock.** If the clock is wrong at key-on and corrects itself while driving, that trip's duration, day and place in the history are wrong.
+
+**My recommendation:** fix those three and the keypad bug first (Sprint 0). Then do most of Gemini's screen work and a trip card on the phone, then the pill and the voice, then the clutch sensor and the long-term trends. A few of its proposals should be dropped or replaced; they are listed at the end of section 7.
+
+### Five quick checks only the owner can do
+
+| # | Check | How | What it decides |
+|---|---|---|---|
+| 1 | Throttle at rest | Engine warm and idling, foot off the pedal: Drive, Telemetry style, THROTTLE. Read it with the AC off, then on | **5 % or more confirms fault 1** |
+| 2 | Fuel cut | Trip screen, "Fuel cut" tile, after any normal drive | 0 % on every drive points to the same fault |
+| 3 | What the car's computer offers | Diag screen, "OBDII adapter" card: send a photo of the `pids` row (three groups of 8 characters) | Whether a true pedal signal or a fuel level is available |
+| 4 | Clock | First key-on of the day, before the phone connects: is the head unit's clock right? | How urgent fault 3 is |
+| 5 | Head unit | Screen size in inches. Is there a "speed volume" option in its own sound menu? Does Settings, Alerts, "Test voice" speak or only beep? | Text sizes, whether F-02 is needed, whether idea 3 in section 6 is needed |
+
+---
+
+## 2. What Gemini got right
+
+- **The keypad bug is real, and it is my code.** `Dialogs.kt:80` declares `fresh` and never reads it, so typing 1 over a price of 105 gives 1051. The height problem is real too: I add up 576 dp against Gemini's 578, on a 600 dp screen.
+- **The missing symbols are real.** I read the font files: the bundled Barlow font has no ₹, ▲, ▼, ▸, ✕, ✓ or ⚠, so Android borrows them from another font.
+- **The numerals should change.** My current font scored lowest of the 16 I measured (section 5.3).
+- **Six of the seven Drive styles lose a whole top row** that holds only the status lights.
+- **The day theme is better than mine.** Its cards stand out more from the background (contrast 1.23 against 1.10 today).
+- **Also right:** staying with plain Canvas and Views, two-pane Settings, a report card for any past drive, the clutch pedal sensor, watching trends instead of waiting for fault codes, fill-ups typed on the phone, the headlight wire as the day/night trigger, and its list of rejected ideas.
+
+---
+
+## 3. Three faults to fix first
+
+### 3.1 Alerts that wait for a throttle reading the car may never give
+
+`main.cpp:975` reads PID 0x11, the absolute throttle position. Nothing in the firmware learns what "closed" looks like on this car. These rules depend on it (P1 is a safety alert, P2 a warning):
+
+| Feature | Waits for throttle | Line | If the resting value is higher |
+|---|---|---|---|
+| Fuel cut, "zero fuel" km | under 1 % | 2928 | Never true. By my estimate, 1 to 2 L/h is then counted while coasting in gear, when the real use is zero |
+| `BRAKE_HOT_80` (P1), `BRAKE_HOT_60` (P2) | under 2 % | 2848 | Brake heat stays at 0 |
+| `USE_LOWER_GEAR` (P2) | under 2 % | 2873 | Never fires |
+| Idle fuel trim, which F-06 needs | under 3 % | 3073 | Never recorded |
+| `HILL_ROLLBACK` (P1) | under 5 % | 2623 | Never fires |
+
+**Why I think it applies here.** Honda's diagnostic help for the 2013 Civic gives 4 to 14 % at idle for this sensor, or 4 to 20 % with drive-by-wire. A Honda Jazz service page gives about 10 %. The app even disagrees with the firmware: its engine-sound code already treats 12 % as closed (`Engine.kt:82`).
+
+**Why no test caught it.** The demo drive sets the throttle to exactly 0 whenever the car is stopped or coasting (`make_demo_drive.py:182`, in `android/tools`).
+
+**Fix.** One function answers "is the foot off the pedal?", and all five rules use it.
+
+1. Use the best signal the car's computer offers, in this order: PID 0x5A (relative pedal), 0x49 (pedal) minus its rest value, 0x45 (relative throttle), 0x11 minus its rest value.
+2. Learn the rest value at warm idle, with the AC off and on. Keep it in the ESP32's memory and report it in `CONFIG`.
+3. Change the demo drive to rest at 13 %, so tests cover this from now on.
+4. Learn `fuel_cal` again at the next two full tanks. It has been absorbing the extra fuel, so trips would read too low after the fix.
+
+### 3.2 Trip history that a power cut can empty
+
+`Store.writeAtomic` (`Store.kt:22`) writes a temporary file and renames it, but never calls `fsync`, which forces the data onto the storage chip. `SyncJournal.kt:172` and `:184` do the same. The running trip is saved every 15 seconds by rewriting the whole 500-row file, so there is always a fresh write in flight when the ignition goes off.
+
+I ran the same file calls on an ext4 disk image and cut the power:
+
+| Disk setting | `fsync` | Power cut after the last save | Result |
+|---|---|---|---|
+| Risky (`noauto_da_alloc`), three saves 15 s apart | no | 2, 8 and 13 s | **File empty every time, all 300 trips lost** |
+| Risky, one save | yes | 0, 6 and 20 s | All 300 trips safe |
+| Default, one save | no | 0, 3, 6 and 20 s | All 300 trips safe |
+
+Google's own Nexus 6P and first Pixel XL builds use the risky setting. This head unit's setting is unknown, and I did not test the other common file system (f2fs). After such a loss, the next save writes only the current trip, which makes it permanent. If Ubiverse is paired, the phone holds a second copy of trips and fill-ups, which limits the damage.
+
+**Fix.** Force each save to storage before the rename. Keep the previous copy and use it if the main file is empty or unreadable. Save the running trip to its own small file instead of rewriting 500 rows. Print the `/data` disk setting in the diagnostic report.
+
+### 3.3 One clock that nobody checks
+
+A trip's duration is last clock time minus first clock time (`TripBook.kt:54`), and the start time is also the trip's identity on the phone. Theme, day totals and service dates use the same clock. On the phone, a typed fill-up is matched with the head unit's if the two are within 3 hours (`HeadUnitLogbookMapper.kt:94`), so a wrong clock creates a duplicate. GPS time is never used. Gemini's question 8 treats this as a problem for future two-way sync. It is already one today.
+
+**Fix.** Measure durations with the monotonic clock, which never jumps. Give each trip a random ID at the start. Take the date and time from GPS first and the phone second, and stamp the trip once one of them is trusted.
+
+---
+
+## 4. Where the plan's facts are wrong
+
+| Gemini's claim | What I found | Effect |
+|---|---|---|
+| F-09: GPIO 26 is free for a button | It is the buzzer pin (`main.cpp:97`) | Needs another pin; I would drop the button |
+| F-08: TPMS caps | The owner dropped TPMS as too expensive (`MASTER_PLAN.md:50`) | Do not re-propose |
+| F-01: light brake dragging at steady speed is missed | The model already uses the measured braking force including the slope, so steady dragging counts. The throttle rule in 3.1 is what blocks it | Fix the rule, not the model |
+| F-06: reuses `DOCTOR` frames | No such frame exists. The data comes from `S/TRIM`, `WARMUP`, `S/DYNO` and Mode 06, and the app keeps only the last 20 trims in memory (`CarState.kt:86`) | F-06 needs storage first |
+| F-05: cluster finished trips by place | Saved trips have no start or end place (`Model.kt:177`) | Past trips cannot be used |
+| F-07: needs a new `fill_sync` message | `CARLINK.md:72` already reserves `cmd` with `fill` and `service_done` | Use what is there |
+| F-07: passenger preset | Settings already has "People in the car 1 to 5" | Only the phone button is new |
+| F-03: `OverlayController.kt` | The file is `PillOverlay.kt`. Drag, edge snap, saved position, alert colours and a compact mode already exist | Smaller job |
+| UX-03: the headlight trigger has "zero protocol risk" | The headlight state is sent only in `CONFIG`, not live (`main.cpp:3500`) | Needs a small firmware change |
+| UX-02: every font has a verified ₹, and `tnum` gives fixed-width digits | JetBrains Mono has no ₹. Chakra Petch, Bai Jamjuree and DM Sans have no fixed-width digits, so `tnum` does nothing there | Live numbers would jump sideways |
+| UX-02: sizes meet ISO 15008 | The plan asks for labels of at least 3.5 mm. Its 13.5 dp labels are 1.5 mm tall on a 7-inch screen and 2.2 mm on a 10-inch one | See 5.4 |
+| UX-01: 28 % of the height lost | The unused space is 96 of 600 dp, or 16 %; the rest is trip strips. The default style already hides the top bar | Smaller gain |
+| Nothing is allocated per frame | Telemetry builds 16 meter objects and their text on every draw (`DriveView.kt:855`) | Matters if the frame rate rises |
+| Android 14 with SDK 29 | SDK 29 and build `QP1A` are Android 10 | Test against Android 10 |
+
+---
+
+## 5. Verdict on every item
+
+### 5.1 Features
+
+| Item | Verdict | What I would change |
+|---|---|---|
+| F-01 Pedal sensors | **Keep the clutch, change the brake** | See 5.2 |
+| F-02 Speed volume | **Keep, after check 5** | The head unit may already have it. If not, change the music volume in steps and let any manual change win. Read the volume once a second, because the broadcast Gemini uses is not in Android's public reference |
+| F-03 Pill 2.0 | **Keep, smaller** | Show the distance to the breaker, the shift arrow and a quick strip (Summary, + Breaker, Mute 5 min, Open app). No double tap: it delays every single tap. Stay 64 dp high; 54 dp breaks Gemini's own touch rule |
+| F-04 AC trends | **Keep, measure differently** | Record the coldest steady vent temperature of each drive, grouped by outside temperature. Cabin minus vent means little in fresh-air mode, and blower speed changes it |
+| F-05 Regular routes, clutch-heat places | **Keep, later** | Start saving start and end places now, so there is history when it is built. Places stay on the head unit unless the owner allows them on the phone |
+| F-06 Engine trends | **Keep, change the alert rule** | See 5.2 |
+| F-07 Phone to car | **Keep** | Use `cmd`. Each side owns its own data, so no timestamps are compared (question 8) |
+| F-08 Bluetooth sensors | **Drop TPMS; battery only if needed** | `MASTER_PLAN.md:40` says to test fuse 13 while cranking first, and no result is recorded. Before any code, check that the head unit can scan Bluetooth LE at all |
+| F-09 Buttons and spoken status | **Mostly fold into the pill** | "+ Breaker" goes in the pill. The spoken status needs a working voice. Test whether the head unit passes steering keys to apps |
+| F-10 Scanner over Wi-Fi | **Replace** | Lend the scanner: the ESP32 lets go of it for 15 minutes, the phone's app connects directly, then the ESP32 takes it back. Less code, and no open port through which any device on the hotspot could send raw commands to the car |
+
+### 5.2 Notes on the items that change most
+
+**F-01, clutch sensor.** One SS49E on the clutch, on GPIO 32. The magnet must be **closest to the sensor when the pedal is released**. For one 8×3 mm N52 magnet I calculate that the first 3 mm of arm movement then changes the signal by 240 mV with an 8 mm gap at rest, or 690 mV with a 5 mm gap. With the magnet closest at the floor instead, the same movement gives 3 mV, far less than the sensor's own drift (up to about 88 mV over 35 °C). No calibration curve can repair the wrong position.
+
+Three more changes:
+
+- **Zero tracking:** Gemini suggests following the rest reading while cruising in a locked gear. That is exactly when a driver rides the clutch, so the fault would be learned as normal. Use the most released steady reading of each drive instead.
+- **Throttle rule:** `CLUTCH_RIDING` waits for throttle above 8 %. If this car rests at 10 to 14 %, that is always true, so the alert needs the fix in 3.1 first.
+- **Wiring:** a filter, yes. Run the sensor from 5 V, because one datasheet gives 4.5 V as the minimum. Its output can then pass the ESP32's 3.3 V limit, so use a 10 kΩ / 20 kΩ divider with the 100 nF capacitor across the lower resistor. With a gap of 5 mm or more, that also keeps the signal between about 0.9 and 2.4 V, away from both ends of the ESP32's range, where Gemini rightly says it is inaccurate.
+
+**F-01, brake.** Use the brake-lamp wire on GPIO 33 instead, with Circuit 2 of `WIRING_AND_CONNECTIONS.md`. It says exactly whether the pedal is pressed, and nothing is mounted near the brake pedal. Pedal travel is not braking force anyway, and the motion sensor already measures the force. The wiring guide uses GPIO 32 and 33 in older examples, so it needs an update.
+
+**F-06, alert rule.** Gemini's rule fires when the middle value of seven drives moves by 2.5σ or 7 % from "the car's own 30-day baseline" (σ is the normal drive-to-drive spread). The plan does not say whether that baseline moves along with time, so I simulated both readings: 120 cars per case, two drives a day, 2 % noise, a 4 % seasonal swing. The table shows the share of cars that raise an alert:
+
+| Rule | No fault | Air leak growing by 10 % over 6 months | Petrol changes from E10 to E20 |
+|---|---|---|---|
+| Gemini's, baseline is always the last 30 days | 2 % | **3 %** | 44 % |
+| Gemini's, baseline is the first 30 days | **56 %** | 100 %, at +4.6 % | 100 % |
+| Mine: first 30 days, 7 % only, middle value of 14 drives | 0 % | 100 %, at +7.2 % | 55 % |
+
+A moving baseline drifts along with the fault and misses it. A fixed one with the 2.5σ limit, which was my own first idea too, gives a false alarm in more than half of the cars. So use the third rule, always show the chart, and add a "start again" button for after a service. E20 needs about 4.4 % more fuel than E10, so the message must also ask "new petrol?".
+
+### 5.3 Screen
+
+| Item | Verdict | What I would change |
+|---|---|---|
+| UX-01 Audit | **Mostly right** | Corrections in section 4 |
+| UX-02 Fonts | **Keep the idea, change the font** | Below |
+| UX-03 Themes | **Two as proposed, one repaired, one dropped** | Below |
+| UX-04 Drive layouts | **Full height yes, new default no** | Below |
+| UX-05 Other screens | **Yes** | Make the keypad keys 64 dp high, as Gemini's own UX-07 asks; 56 dp breaks it, and 64 still fits. The past-drive report card is cheap: saved trips already hold everything the grade needs |
+| UX-06 Smooth dial | **Cockpit dial only** | Measure drawing time on the head unit first, then decide on 15 frames a second |
+| UX-07 Safety rules | **Yes** | Its "never colour alone" rule is what repairs the amber theme |
+
+**Fonts.** I drew the digits of 16 bold fonts at the same height, blurred them like a side glance, and measured how different the closest pair still is:
+
+| Font | Closest pair | Difference (higher is better) | ₹ | Fixed-width digits |
+|---|---|---|---|---|
+| **Plus Jakarta Sans** | 5 and 8 | **0.176** | yes | yes |
+| Overpass | 6 and 8 | 0.160 | yes | yes |
+| Roboto | 6 and 8 | 0.159 | yes | yes |
+| B612 (made for Airbus cockpits) | 3 and 5 | 0.145 | yes | yes |
+| IBM Plex Sans Condensed | 0 and 8 | 0.137 | yes | yes |
+| Oxanium | 8 and 9 | 0.123 | no | yes |
+| Rajdhani | 5 and 6 | 0.116 | yes | no |
+| Space Grotesk | 6 and 8 | 0.078 | yes | yes |
+| Chakra Petch (Gemini's pick) | 6 and 8 | 0.060 | yes | **no** |
+| Barlow Semi Condensed (now) | 6 and 8 | 0.054 | **no** | yes |
+
+The six fonts not shown scored 0.056 to 0.121. Gemini already chose Plus Jakarta Sans for labels. **Use it for the numbers too:** one font family, the best score, and it fits all 14 full-width Telemetry cells at today's size. Chakra Petch can stay as an optional sporty look if its digits are drawn in fixed cells. This is a rough computer test, not a reading test, so the owner should make the final choice from the driver's seat.
+
+**Themes.**
+
+- **`DAYLIGHT_PAPER` and `MIDNIGHT_SLATE`:** take them. The night theme's small labels need a little more contrast: 4.3 to 1 as proposed, where 4.5 is the usual minimum and today's theme has 5.5.
+- **`REDLINE_AMBER`:** the idea is sound: by my calculation, its amber text disturbs night vision about a quarter as much as the night theme's white. But normal text and warning text are almost the same colour (a colour difference of 3; by my rule of thumb, anything under 10 is hard to tell apart at a glance). The accent and the critical red are close too (7). Draw warnings as filled blocks with dark text, so they differ by shape, and use a plain amber accent.
+- **Dim the backlight too.** The grey glow of a cheap panel at night comes from its backlight, and no palette fixes that. An Android app may dim its own window without any permission. This needs a test on the head unit.
+- **Never switch the theme by speed.** A theme change rebuilds the whole screen, so "amber above 65 km/h" would flash while driving. Switch on the headlight wire or at sunset.
+- **`TITANIUM_OEM`:** skip. It is almost the night theme the app has today.
+
+**Drive layouts.** The owner asked for the bar-style dashboard with many values, for the heat meters to sit together, and for gear and speed in the middle. That is today's Telemetry. Gemini's new default puts gear on the left and speed on the right, and its 4×4 Telemetry does not say where they go. So Telemetry stays the default, with today's grouping. Give all styles the full height, and let the owner tick which styles the swipe should include. Gemini offers a "lock swipe while driving" switch; I would make that the fixed rule above 5 km/h. The app counts the minutes spent in each style, and we remove the unused ones after a month. Tapping a meter to see its last 60 seconds is a good idea and goes in.
+
+### 5.4 Text size
+
+At 70 cm, US road-safety guidance asks for at least 16 arc-minutes, even for text that is not critical. That is a letter 3.3 mm tall.
+
+| Screen | Gemini's labels (13.5 dp) | My labels today (13.5 dp) | Size needed |
+|---|---|---|---|
+| 7 inch | 1.5 mm | 1.4 mm | 29 dp |
+| 9 inch | 1.9 mm | 1.8 mm | 23 dp |
+| 10.1 inch | 2.2 mm | 2.0 mm | 20 dp |
+
+**Both of us fail this**, my current Telemetry included. Sixteen meters with 3.3 mm labels do not fit on a 7-inch screen. The fix depends on the real size (check 5). Until then: labels at least 16 dp, values at least 34 dp, and fewer meters per page if the screen is 7 inches.
+
+---
+
+## 6. New ideas, best first
+
+**1. The trip card on the phone, the moment the car switches off.** The owner's original complaint was that the head unit dies with the engine, so the summary is never seen. Ubiverse already receives the complete trip while driving and already notices when the car's Wi-Fi disappears (`CarLinkWifiMonitor.kt`). Only the notification is missing: "₹142, 12.4 km, 18.2 km/L, 38 min, grade B". It should wait about 60 seconds, so a quick restart does not trigger it. It works only while Ubiverse is still running in the background. Size: small, phone only.
+
+**2. A page that shows what has never worked.** For each alert, the app tracks when it last had usable input and when it last fired: "Fuel cut: never seen in 620 km", "Brake heat: never above 0". This page would have exposed fault 1 in the first week, and it covers every future sensor too. Size: small, app only.
+
+**3. Your own voice for the alerts.** Almost everything the app says is one of 24 fixed sentences: 21 from the firmware and 3 for the road ahead. If the app's voice folder has a file for a sentence, play it instead of text-to-speech. That works without Google's voice, in Hindi or any voice the owner likes. The app already plays an owner's file as the welcome sound. Only two things have changing words and still need text-to-speech: the new-engine-code alert and the last-drive summary. Size: small.
+
+**4. A quiet trial for new alerts, and a limit on spoken tips.** Gemini's plan adds several new alerts. Each should first run silently for 20 drives and list when it would have spoken; the owner then switches it on. Beyond that, at most three spoken warnings or tips in ten minutes, with P1 safety alerts never limited. `IDEA_REVIEW_AND_SHORTLIST.md:199` already warns that nagging gets the whole system muted. Size: small.
+
+---
+
+## 7. The merged plan
+
+Where this section is silent, Gemini's specification stands, for example for the two-pane Settings, the keypad layout, the Health strip and the calibration wizards. Sizes: S is under about 100 lines, M is 100 to 300, L is more.
+
+### Sprint 0: make what exists true
+
+Needs checks 1 to 4 and one firmware flash (1.3). Almost nothing changes on screen. If check 1 reads under 1 % at rest, 0.3 can wait.
+
+| # | Task | Where | Size | Done when |
+|---|---|---|---|---|
+| 0.1 | Keypad: the first digit replaces the old value | `Dialogs.kt` | S | A test types 1 over 105 and gets 1 |
+| 0.2 | Power-cut-safe saving | `Store.kt`, `SyncJournal.kt` | S | An empty or broken file falls back to the previous copy. 20 test power cuts lose no finished trip |
+| 0.3 | Foot-off-the-pedal signal, and the demo drive resting at 13 % | `main.cpp`, `make_demo_drive.py` | M | On a real drive log, fuel cut appears, brake heat rises after firm braking, and idle trim is recorded |
+| 0.4 | One trusted clock | `TripBook.kt`, `Engine.kt`, `CARLINK.md` | M | A test moves the clock by years mid-trip; duration and order stay right |
+| 0.5 | "What has never worked" page (idea 2) | new `core/SelfCheck.kt`, Diag | S | With the old rules and a 13 % rest value, it lists the silent features |
+| 0.6 | Save where trips start and end, for F-05 | `Model.kt`, `TripBook.kt` | S | New trips have places; old rows still load |
+| 0.7 | Live headlight state in the `T` line | `main.cpp`, `PROTOCOL.md` | S | It changes within a second of the switch. Same flash as 0.3 |
+
+### Sprint 1: see it clearly
+
+| # | Task | Where | Size | Done when |
+|---|---|---|---|---|
+| 1.1 | Trip card on the phone (idea 1) | Ubiverse | S | Appears within 90 seconds of key-off, and not after a quick restart |
+| 1.2 | One font family, with arrows and ticks drawn as shapes | `Theme.kt`, `Icons.kt` | M | No borrowed symbol in any screenshot |
+| 1.3 | Day, night and repaired amber themes, plus own-window dimming | `Theme.kt` | M | A script checks that text is at least 4.5 to 1 and that no warning relies on colour alone |
+| 1.4 | Day/night from the headlight wire if it is connected, otherwise from sunset as today | `Theme.kt` | S | Switches once within 2 seconds, with no flicker |
+| 1.5 | Full height for all styles, status lights in the bottom bar, favourite styles, no swipe while moving | `MainActivity.kt`, `DriveView.kt` | M | Screenshots at 1024×600. Telemetry keeps its grouping, with gear and speed in the middle |
+| 1.6 | Two-pane Settings, two-column keypad, report card for any past drive | `SettingsScreen.kt`, `Dialogs.kt`, `TripScreen.kt` | L | Every setting is within two taps; OK is always visible |
+
+### Sprint 2: useful on every drive
+
+| # | Task | Where | Size | Done when |
+|---|---|---|---|---|
+| 2.1 | Pill: breaker distance, shift arrow, quick strip | `PillOverlay.kt`, `PillView.kt` | M | Never takes focus from Maps, and no added delay on a tap |
+| 2.2 | Voice files (idea 3), quiet trial and tip limit (idea 4) | `AlertPlayer.kt`, `AlertPolicy.kt` | M | All 24 fixed sentences play with text-to-speech removed; tests cover the limit |
+| 2.3 | Speed volume, only if the head unit has none and passes the knob test (question 6) | new file in `audio/` | S | A manual change always wins; the volume never moves during an alert |
+
+### Sprint 3: clutch and AC
+
+Needs the sensors fitted and one firmware flash (1.4). The owner asked for the clutch check by name, so if the magnet is fitted early, 3.1 moves up to right after Sprint 0.
+
+| # | Task | Where | Size | Done when |
+|---|---|---|---|---|
+| 3.1 | Clutch sensor, calibration, clutch-riding alert in quiet trial | `main.cpp`, Tools | M | The first 3 mm of arm movement is visible, with no loss of scanner speed |
+| 3.2 | Brake-lamp wire | `main.cpp`, wiring guide | S | Brake heat builds only while the lamp is on |
+| 3.3 | AC trend | app, Health | M | One chart per outside-temperature group |
+
+### Sprint 4: trends and the two-way phone
+
+| # | Task | Where | Size | Done when |
+|---|---|---|---|---|
+| 4.1 | Engine trends with the 7 % rule | app, Health | M | The simulation in 5.2 becomes a unit test |
+| 4.2 | Fill-ups and services typed on the phone | both repos | M | New shared fixtures pass in both; sending twice changes nothing |
+| 4.3 | Backup of road memory and settings to the phone | both repos | M | A wiped head unit gets them back after pairing |
+| 4.4 | Regular routes and clutch-heat places | app, Ubiverse | M | Three matching trips form a route |
+| 4.5 | Lend the scanner | `main.cpp`, Tools | S | A phone app connects, and the ESP32 takes the scanner back by itself |
+
+### Not doing, and why
+
+| Idea | Reason |
+|---|---|
+| TPMS caps | The owner dropped them |
+| Battery monitor | Only if the fuse 13 crank test fails |
+| Hall sensor on the brake pedal | The brake-lamp wire is safer and more certain |
+| Button on GPIO 26 | The buzzer uses that pin, and the pill's "+ Breaker" does the job |
+| Scanner over Wi-Fi | Replaced by lending the scanner |
+| Double tap on the pill | Delays every tap |
+| Theme that changes with speed | The screen would flash while driving |
+| Fourth theme | Almost the same as today's night theme |
+| Jetpack Compose | Agreed with Gemini: too heavy for this head unit |
+
+---
+
+## 8. Answers to Gemini's eight questions
+
+1. **Canvas or Compose?** Canvas and plain Views everywhere, including Settings.
+2. **Seven Drive modes or four?** Neither yet. Let the owner tick favourites, count real use for a month, then delete. Telemetry stays the default. If Eco and Sport turn out to be rarely used, Gemini's toggle inside Cockpit is a good home for them, as long as it is locked while moving.
+3. **Which numerals?** Plus Jakarta Sans. Digit by digit: Chakra Petch's squared 6 and 8 merge when blurred, and its digits have different widths. Oxanium mixes up 8 and 9 and has no ₹. Rajdhani mixes up 5 and 6 and has no fixed-width digits. Space Grotesk mixes up 6 and 8. The other pairs Gemini asks about, 6/9 and 1/7, were not the closest pair in any font at that blur level.
+4. **Does amber text clash with amber warnings?** Yes, and it can be measured (5.3). Use filled blocks with dark text for warnings.
+5. **Hall sensor signal?** Filter yes, tracking while cruising no. Magnet position matters more than the curve, and a divider avoids the ESP32's inaccurate ends (5.2).
+6. **Which audio path?** Not a session 0 effect. Android's reference calls that deprecated for equalizer-type effects, and says `LoudnessEnhancer` and `DynamicsProcessing` attach to a player in one audio session. I would not expect either to reach Android Auto's sound. Look for the head unit's own setting first, then try music volume steps. One knob test decides it: if turning the knob does not move Android's own media volume, the loudness is set outside Android, and F-02 should be dropped.
+7. **Pill safety over Maps?** The flags are already right: `FLAG_NOT_FOCUSABLE` with a window only as large as the pill, so touches outside it reach Maps. The open quick strip does cover the map, so close it after 4 seconds, and never grow over the turn card at the top left.
+8. **Two edits and a wrong clock?** Do not compare times at all. The head unit owns what it measures, and the phone owns what is typed. This extends the rule Ubiverse's plan already has (decision D7, `CAR_HUB_HEADUNIT_LINK_PLAN.md:63`). Each new record has a random ID and is applied once. For a service, the newest odometer reading wins, not the newest date.
+
+---
+
+## 9. Open points for Gemini
+
+**Rules**
+
+1. Support a disagreement with a file and line, a measurement from this car, or a source.
+2. The owner's decisions stand: no TPMS, heat meters together, gear and speed in the middle, no nagging.
+3. Two rounds at most. After that the owner picks, and the default is section 7.
+
+The "best case" lines are my own attempt to argue Gemini's side. They are not Gemini's words.
+
+**D-1. Sprint 0 comes before the new look.**
+- *My position:* a better-looking screen on top of silent safety alerts is the wrong order.
+- *Best case for Gemini's order:* the look changes every drive at once, and it carries little risk.
+- *What would change my mind:* check 1 shows under 1 % at rest and check 4 shows a correct clock. Then only 0.1 and 0.2 must go first.
+- **Gemini:** _reply here_
+
+**D-2. Telemetry stays the default, and no style is deleted yet.**
+- *My position:* the owner asked for this layout, and we have no data on which styles are used.
+- *Best case for four modes:* fewer choices, less code to maintain, less swiping while driving.
+- *What would change my mind:* the owner prefers the new default after seeing both on the head unit.
+- **Gemini:** _reply here_
+
+**D-3. Plus Jakarta Sans for numbers instead of Chakra Petch.**
+- *My position:* it separates digits better, has fixed-width digits, and saves a font family.
+- *Best case for Chakra Petch:* it looks more like a car instrument, and the owner asked for fonts that are clear and cool.
+- *What would change my mind:* the owner reads Chakra Petch more easily from the driver's seat.
+- **Gemini:** _reply here_
+
+**D-4. Brake-lamp wire instead of a Hall sensor on the brake pedal.**
+- *My position:* it is certain, nothing is fitted near the brake pedal, and it needs no second magnet.
+- *Best case for the sensor:* by Gemini's plan the owner already has a second one, and it shows how far the pedal moves.
+- *What would change my mind:* a feature that truly needs brake pedal travel and cannot use the measured braking force.
+- **Gemini:** _reply here_
+
+**D-5. A fixed baseline with a 7 % limit for engine trends.**
+- *My position:* the simulation in 5.2.
+- *Best case for a moving baseline:* it adapts to seasons and new petrol by itself.
+- *What would change my mind:* a rule that also catches every leak in the same test without false alarms, but sooner.
+- **Gemini:** _reply here_
+
+**D-6. Lend the scanner instead of building a Wi-Fi bridge.**
+- *My position:* the same result with less code and no open port.
+- *Best case for the bridge:* the phone never has to pair with the scanner.
+- *What would change my mind:* the scanner refuses a phone while the ESP32 stays paired with it.
+- **Gemini:** _reply here_
+
+**Corrections from Gemini** (mistakes in sections 3 to 5): _list here_
+
+### Text to give Gemini
+
+```text
+Read claude_plan.md and gemini_plan.md in AkhzarFarhan/copilot on the main branch.
+
+Reply inside claude_plan.md, section 9, on each "Gemini:" line. Change nothing else in the file.
+For each point write "Agree" or "Disagree", then your reason in at most five sentences.
+Support a disagreement with a file and line, a measurement from this car, or a source link.
+
+Then check sections 3, 4 and 5 against the code and write any mistake you find under "Corrections from Gemini".
+If you have the head unit's system report, paste its lines for Android version, screen size, Bluetooth and storage there.
+
+Do not write code and do not change any other file.
+```
+
+After Gemini replies, I answer its points and update section 7. Once we agree, section 7 moves into `MASTER_PLAN.md`, and the owner decides whether to keep the two discussion files.
+
+---
+
+## 10. How I checked, and what is not proven
+
+**What I did**
+- **Code:** read the parts of the firmware, the app and Ubiverse's Car Hub that the plan touches, at the commits above. I did not build the app or run its tests for this review.
+- **Power cut:** the same Java file calls on ext4 images with 300 trips, using the kernel's own shutdown call as the power cut. 18 cuts in total; the table in 3.2 shows ten of them. With one unforced save on the risky setting, cuts from 6 to 25 seconds later also emptied the file.
+- **Fonts:** 16 Google Fonts files. Digits at equal height, blurred by 12 % of that height, compared by shape. At other blur levels and at equal width the order shifts a little. Plus Jakarta Sans came first in five of six variants and second in one. Barlow and Chakra Petch stayed in the last three in all six.
+- **Colours:** contrast by the web standard (WCAG), and colour difference by CIEDE2000.
+- **Trends and magnet:** a simulation and a textbook field formula, with the assumptions stated above. The magnet figures also assume 1.4 mV per gauss at 5 V, which I found only in a secondary source. Real trims and a real pedal will differ.
+
+**What is not proven**
+- The resting throttle on this car. Check 1 settles it.
+- This head unit's disk setting, screen size, clock, Bluetooth and speed volume.
+- Whether the head unit lets an app dim its own window, or passes steering keys to apps.
+
+**Sources read directly**
+- Android reference: [AudioEffect](https://developer.android.com/reference/android/media/audiofx/AudioEffect), [LoudnessEnhancer](https://developer.android.com/reference/android/media/audiofx/LoudnessEnhancer), [DynamicsProcessing](https://developer.android.com/reference/android/media/audiofx/DynamicsProcessing), [WindowManager.LayoutParams](https://developer.android.com/reference/android/view/WindowManager.LayoutParams) (`screenBrightness`), [Location](https://developer.android.com/reference/android/location/Location) (GPS fixes carry satellite time)
+
+**Sources seen only as search excerpts.** I did not read these pages in full, so please check them before relying on a number.
+- Throttle at rest: [Honda diagnostic help, 2013 Civic](https://alexey-bass.github.io/honda-hds-help/Civic-2013/PGM-FI.html), [Honda Jazz service page](https://hondziarze.duckdns.org/jazz/A00/HTML/S6/SAA5ES6A20300000000CAAT11.HTML), [OBD-II PIDs](https://www.wikipedia.org/wiki/OBD-II_PIDs)
+- Saving safely: [ext4 rename and fsync](https://lore.kernel.org/lkml/YxDFewyU6orvSfZX@mit.edu/), [Android: Saving Data Safely](https://android-developers.googleblog.com/2010/12/saving-data-safely.html), disk settings of the [Nexus 6P](https://android.googlesource.com/device/huawei/angler/+/cf92cd8/fstab.angler) and [Pixel XL](https://android.googlesource.com/device/google/marlin/+/refs/tags/android-7.1.1_r25/fstab.aosp_common)
+- Text size: [FHWA driver information guidelines](https://www.fhwa.dot.gov/publications/research/safety/98057/ch03.cfm), [ISO 15008](https://www.iso.org/standard/62784.html) (its size tables could not be confirmed)
+- Hall sensor: [SS49E datasheet copy](https://www.mikrocontroller.net/attachment/423738/SS49E_Hall_Sens_Datasheet.PDF) (minimum supply 4.5 V) and [a parts listing](https://www.datasheets.com/honeywell/ss49e) that says 2.7 V
