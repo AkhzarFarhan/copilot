@@ -34,6 +34,7 @@ import com.copilot.amaze.core.Parser
 import com.copilot.amaze.core.ParserSink
 import com.copilot.amaze.core.RoadAhead
 import com.copilot.amaze.core.RoadMemory
+import com.copilot.amaze.core.SelfCheck
 import com.copilot.amaze.core.SafeFile
 import com.copilot.amaze.core.Snapshot
 import com.copilot.amaze.core.SpeedCal
@@ -149,6 +150,8 @@ class Engine(private val app: Context) {
         val track = GpsTrack()
         val speedCal = SpeedCal()
         val book = TripBook(bootCount) { row -> onTripFinished(this, row) }
+        /** Which alerts work on this car, and which never did. */
+        val check = SelfCheck()
         val pendingHits = ArrayList<AlertEvent>()
         /** Newest first, with the running trip. */
         var history: List<TripRow> = emptyList()
@@ -189,7 +192,12 @@ class Engine(private val app: Context) {
             teleLost = false
             book.onTelemetry(t, curNow, curTime.wall, day.key(curTime), state.price(),
                 state.obd(Obd.ECT, curNow), state.obd(Obd.RPM, curNow), curTime.source)
+            check.onTelemetry(t, curNow, curTime, gps = gps != null && curNow - gpsAtMs < 5_000, speech = player.ttsReady) {
+                state.obd(it, curNow)
+            }
         }
+
+        override fun onSummary(type: String, o: JSONObject) = check.onSummary(type, o, curTime)
 
         override fun onEvent(e: AlertEvent) = handleEvent(this, e)
 
@@ -201,6 +209,7 @@ class Engine(private val app: Context) {
 
         override fun onBootInfo(b: BootInfo, again: Boolean) {
             if (!demo) doctor.onFirmware(b.fw)
+            check.onFirmware(b.fw)
             book.onBootInfo(b.boots, b.tripRestored, again)
         }
 
@@ -453,6 +462,7 @@ class Engine(private val app: Context) {
 
     private fun alert(s: Session, e: AlertEvent) {
         val text = AlertPolicy.text(e, dtc::phrase)
+        s.check.onEvent(e.id, s.curTime)
         if (!s.demo && e.id != "ROAD_AHEAD") carLink.onAlert(e, text)
         val d = AlertPolicy.decide(e, prefs.voice, text)
         if (d.banner && text != null) s.banner.offer(e.prio, text, e.id, e.rxMs)
@@ -718,7 +728,10 @@ class Engine(private val app: Context) {
             s.book.onDataLost()
             s.teleLost = true
             // Engine off: save, and send the phone the final numbers while the hotspot is still up.
-            if (!s.demo) flushTrip()
+            if (!s.demo) {
+                flushTrip()
+                persist(force = true)
+            }
         }
         if (s.roadWarn != null && now > s.roadWarnUntil) clearRoadWarn(s)
         resolveHits(s, now)
@@ -827,12 +840,18 @@ class Engine(private val app: Context) {
         store.save(consoleFile, console.save())
     }
 
+    private var checkSavedAt = 0L
+
     private fun persist(force: Boolean) {
         val now = SystemClock.elapsedRealtime()
         if (force) saveConsole(force = true)
         if (real.road.dirty && (force || now - real.lastRoadPersist >= 60_000)) {
             real.lastRoadPersist = now
             store.save(store.roadFile, real.road.toCsv())
+        }
+        if (real.check.dirty && (force || now - checkSavedAt >= 5 * 60_000)) {
+            checkSavedAt = now
+            store.save(store.checkFile, real.check.toJson())
         }
     }
 
@@ -866,6 +885,9 @@ class Engine(private val app: Context) {
 
     /** The real car's snapshot, even while the demo plays (Car Link status). */
     fun realSnapshot(): Snapshot = real.state.snapshot(SystemClock.elapsedRealtime(), real.side)
+
+    /** What has never worked, on the car shown (the real one, or the demo drive). */
+    fun selfCheck(): SelfCheck.Report = shown().check.report(Store::date)
 
     /** The ESP32's lifetime km counter, if it has sent one. */
     private fun lifetimeKm(): Double? = real.state.lifetimeJson()?.num("total_km")
@@ -1055,6 +1077,9 @@ class Engine(private val app: Context) {
 
         sb.append("\n== Findings ==\n")
         sb.append(try { LinkChain.render(LinkChain.evaluate(chainInput())) } catch (e: Exception) { "could not evaluate: $e\n" })
+
+        sb.append("\n== What has never worked ==\n")
+        sb.append(real.check.report(Store::date).render())
 
         sb.append("\n== Problems (console) ==\n")
         sb.append(Console.report(entries.sortedWith(compareBy({ it.wallMs }, { it.seq })), emptyList()))
@@ -1334,6 +1359,7 @@ class Engine(private val app: Context) {
             trips.load()
             real.history = trips.history
             store.read(store.roadFile)?.let { real.road.loadCsv(it) }
+            real.check.load(store.read(store.checkFile))
             // The head unit switched off with the engine: show that drive now, before the engine starts again.
             endedDrive(real, SystemClock.elapsedRealtime(), clock.now())?.let { offerReport(real, it, finished = true) }
         }

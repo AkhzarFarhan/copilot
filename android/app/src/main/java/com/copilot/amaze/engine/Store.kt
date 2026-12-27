@@ -30,6 +30,7 @@ class Store(
     val fillsFile = File(dir, "fills.csv")
     val roadFile = File(dir, "road.csv")
     val serviceFile = File(dir, "service.json")
+    val checkFile = File(dir, "selfcheck.json")
 
     fun read(f: File): String? = SafeFile.readText(f, check(f))
 

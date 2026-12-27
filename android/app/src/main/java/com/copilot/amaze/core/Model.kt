@@ -173,9 +173,9 @@ data class TripView(
     }
 }
 
-/** One finished (or in-progress) drive for the trip history. */
 data class Place(val lat: Double, val lon: Double)
 
+/** One finished (or in-progress) drive for the trip history. */
 data class TripRow(
     val startWallMs: Long,
     val durationS: Double,

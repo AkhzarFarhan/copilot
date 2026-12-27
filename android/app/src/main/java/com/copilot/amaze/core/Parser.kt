@@ -13,6 +13,8 @@ interface ParserSink {
     fun onConfig() {}
     /** A `D` `LOG` line (PROTOCOL 2.5.1); [again] for replays. */
     fun onEspLog(o: JSONObject, again: Boolean) {}
+    /** An `S` line, after [CarState] has it. */
+    fun onSummary(type: String, o: JSONObject) {}
     /** A firmware 1.2+ `TRC` line: one step the ESP32 took (Bluetooth, ELM, …). */
     fun onEspTrace(o: JSONObject, again: Boolean) {}
 }
@@ -121,7 +123,8 @@ class Parser(private val state: CarState, private val sink: ParserSink) {
     }
 
     private fun summary(o: JSONObject, now: Long, wallMs: Long) {
-        when (o.str("type")) {
+        val type = o.str("type") ?: return
+        when (type) {
             "DTC" -> state.setDtc(
                 DtcReport(o.optJSONArray("stored").strings(), o.optJSONArray("pending").strings(), o.bool("ok") ?: true, now)
             )
@@ -138,6 +141,7 @@ class Parser(private val state: CarState, private val sink: ParserSink) {
             "TRIM" -> state.addTrim(TrimSample(o.num("idle"), o.num("cruise"), wallMs))
             "DYNO" -> state.setDyno(o)
         }
+        sink.onSummary(type, o)
     }
 
     private companion object {

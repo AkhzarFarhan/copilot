@@ -43,6 +43,8 @@ class DiagScreen(host: Host) : Screen(host) {
     private var consoleShown = -1L
     private val findings = Kit.text(ctx, "", 14f, Theme.p.ink, Typeface.MONOSPACE).apply { setTextIsSelectable(true) }
     private var findingsAt = 0L
+    private var rest: String? = null
+    private val check = Kit.text(ctx, "", 14f, Theme.p.ink, Typeface.MONOSPACE).apply { setTextIsSelectable(true) }
     private val clock = SimpleDateFormat("HH:mm:ss", Locale.US)
 
     init {
@@ -66,6 +68,12 @@ class DiagScreen(host: Host) : Screen(host) {
         chain.addView(Kit.caption(ctx, "Each link from the head unit to the car's engine computer. ✓ works, ✗ fails (the first ✗ is where it stops), ! warning, ? no evidence yet."), Kit.lp(topDp = 8))
         chain.addView(findings, Kit.lp(topDp = 12))
         addCard(chain)
+
+        val never = cardWithTitle("What has never worked")
+        never.addView(Kit.caption(ctx, "An alert that can't fire looks just like one with nothing to report. " +
+            "✗ should have worked by now, ? too early to say, ✓ works or is ready, – not fitted."), Kit.lp(topDp = 8))
+        never.addView(check, Kit.lp(topDp = 12))
+        addCard(never)
 
         val con = cardWithTitle("Console")
         con.addView(Kit.caption(ctx, "Problems between the head unit, the ESP32 and the OBDII scanner, with what to try. " +
@@ -122,6 +130,9 @@ class DiagScreen(host: Host) : Screen(host) {
             findingsAt = s.now
             val text = try { LinkChain.render(LinkChain.evaluate(host.engine.chainInput())).trimEnd() } catch (e: Exception) { "could not evaluate: $e" }
             Kit.setIfChanged(findings, text)
+            val c = host.engine.selfCheck()
+            Kit.setIfChanged(check, c.render().trimEnd())
+            rest = c.rest?.toString()
         }
 
         val d = s.diag
@@ -174,6 +185,7 @@ class DiagScreen(host: Host) : Screen(host) {
             disco.opt(k)?.let { discRows += Triple(k, it.toString(), false) }
         }
         disco?.optJSONArray("pids")?.let { discRows += Triple("pids", it.join(" ").replace("\"", ""), false) }
+        discRows += Triple("throttle, foot off", rest ?: "not known yet", false)
         s.can?.let { discRows += Triple("can ids", it.length().toString(), false) }
         table(disc, discRows)
     }
