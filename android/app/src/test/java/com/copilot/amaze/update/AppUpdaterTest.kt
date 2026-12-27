@@ -294,12 +294,12 @@ class AppUpdaterTest {
             apiUrl = "$srv/releases/latest",
             minApkBytes = 1024L
         )
-        updater.checkSync(silent = false)
+        assertTrue("GitHub answered", updater.checkSync(silent = false))
         assertTrue(updater.state is AppUpdater.State.UpToDate)
         assertFalse("Stale APK should be removed when already up to date", stale.exists())
 
         returnError = true
-        updater.checkSync(silent = true)
+        assertFalse("no answer, so ask again soon", updater.checkSync(silent = true))
         assertTrue("Silent check must not clobber UpToDate on network error", updater.state is AppUpdater.State.UpToDate)
 
         updater.checkSync(silent = false)

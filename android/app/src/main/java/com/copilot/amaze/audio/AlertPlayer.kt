@@ -1,14 +1,18 @@
 package com.copilot.amaze.audio
 
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import com.copilot.amaze.core.Trace
 import java.util.Locale
 
 /**
@@ -24,7 +28,14 @@ class AlertPlayer(private val context: Context) {
     private val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
     private var synth: ChimeSynth? = null
-    private var tts: TextToSpeech? = null
+    private val voice = SpeechStarter<TextToSpeech>(
+        open = ::openVoice,
+        close = { try { it.shutdown() } catch (_: Exception) { } },
+        installed = ::installedVoices,
+        later = { ms, action -> h.postDelayed(action, ms) },
+        changed = ::onVoiceChanged
+    )
+    private val tts: TextToSpeech? get() = voice.engine
     private var focus: AudioFocusRequest? = null
     private var channel = "navigation"
 
@@ -41,14 +52,22 @@ class AlertPlayer(private val context: Context) {
     @Volatile var ready = false
         private set
 
-    /** null while the speech engine is starting, then true/false. */
-    @Volatile var ttsReady: Boolean? = null
+    /** A voice answered; null while it is asked for. */
+    @Volatile private var ttsReady: Boolean? = null
+    /** It answered, but its last sentence failed. */
+    @Volatile private var ttsFailing = false
+
+    /** Does speech work? Null while a voice is asked for. */
+    val speaks: Boolean? get() = if (ttsFailing) false else ttsReady
+
+    /** The voice in use, or why there is none. */
+    @Volatile var voiceText = "not started"
         private set
 
     fun start(channel: String, boostPct: Int) {
         h.post {
             configure(channel, boostPct)
-            if (tts == null) initTts()
+            if (ttsReady != true) voice.start()
         }
     }
 
@@ -64,33 +83,89 @@ class AlertPlayer(private val context: Context) {
         tts?.setAudioAttributes(attrs(speech = true))
     }
 
-    private fun initTts() {
-        tts = TextToSpeech(context.applicationContext) { status ->
+    // ---- the voice
+
+    private fun openVoice(name: String?, answer: (String?) -> Unit): TextToSpeech {
+        Trace.log("TTS", "asking ${name ?: "the default voice"}")
+        val at = SystemClock.elapsedRealtime()
+        lateinit var engine: TextToSpeech
+        engine = TextToSpeech(context.applicationContext, { status ->
             h.post {
-                val engine = tts
-                if (status != TextToSpeech.SUCCESS || engine == null) {
-                    ttsReady = false
-                    return@post
-                }
-                var ok = false
-                for (loc in listOf(Locale("en", "IN"), Locale.US, Locale.getDefault())) {
-                    val r = try { engine.setLanguage(loc) } catch (_: Exception) { TextToSpeech.LANG_NOT_SUPPORTED }
-                    if (r != TextToSpeech.LANG_MISSING_DATA && r != TextToSpeech.LANG_NOT_SUPPORTED) { ok = true; break }
-                }
-                engine.setSpeechRate(1.05f)
-                engine.setAudioAttributes(attrs(speech = true))
-                engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                    override fun onStart(id: String?) {}
-                    override fun onDone(id: String?) { h.post { done(id) } }
-                    @Deprecated("Deprecated in Java")
-                    override fun onError(id: String?) { h.post { done(id) } }
-                    override fun onError(id: String?, code: Int) { h.post { done(id) } }
-                    override fun onStop(id: String?, interrupted: Boolean) { h.post { done(id) } }
-                })
-                ttsReady = ok
+                val problem = if (status == TextToSpeech.SUCCESS) prepare(engine) else "could not start"
+                Trace.log("TTS", "${name ?: "the default voice"} answered after ${SystemClock.elapsedRealtime() - at} ms: ${problem ?: "ready"}")
+                answer(problem)
             }
-        }
+        }, name)
+        return engine
     }
+
+    /** Sets language, speed and sound channel. Returns what is wrong, or null. */
+    private fun prepare(engine: TextToSpeech): String? {
+        val language = listOf(Locale("en", "IN"), Locale.US, Locale.getDefault()).firstOrNull { loc ->
+            val r = try { engine.setLanguage(loc) } catch (_: Exception) { TextToSpeech.LANG_NOT_SUPPORTED }
+            r != TextToSpeech.LANG_MISSING_DATA && r != TextToSpeech.LANG_NOT_SUPPORTED
+        } ?: return "has no English voice"
+        Trace.log("TTS", "language $language")
+        engine.setSpeechRate(1.05f)
+        engine.setAudioAttributes(attrs(speech = true))
+        engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(id: String?) {}
+            override fun onDone(id: String?) { h.post { spoke(null); done(id) } }
+            @Deprecated("Deprecated in Java")
+            override fun onError(id: String?) { onError(id, TextToSpeech.ERROR) }
+            override fun onError(id: String?, code: Int) { h.post { spoke(code); done(id) } }
+            override fun onStop(id: String?, interrupted: Boolean) { h.post { done(id) } }
+        })
+        return null
+    }
+
+    private fun installedVoices(): List<String> = try {
+        context.packageManager.queryIntentServices(Intent(TextToSpeech.Engine.INTENT_ACTION_TTS_SERVICE), PackageManager.MATCH_DEFAULT_ONLY)
+            .map { it.serviceInfo.packageName }.distinct()
+    } catch (e: Exception) {
+        Trace.log("TTS", "could not list the voices: $e")
+        emptyList()
+    }
+
+    private fun onVoiceChanged() {
+        ttsFailing = false
+        voiceText = when (voice.ready) {
+            true -> voice.name ?: try { tts?.defaultEngine } catch (_: Exception) { null } ?: "default voice"
+            false -> voice.problem ?: "not working"
+            null -> "starting"
+        }
+        ttsReady = voice.ready
+        Trace.log("TTS", "speech ${when (voice.ready) { true -> "works"; false -> "is off"; null -> "starts" }}: $voiceText")
+    }
+
+    /** A sentence came out, or failed with one of Android's codes. */
+    private fun spoke(error: Int?) {
+        if (ttsReady != true || (error == null && !ttsFailing)) return
+        ttsFailing = error != null
+        voiceText = when (error) {
+            null -> voice.name ?: "default voice"
+            TextToSpeech.ERROR_NOT_INSTALLED_YET -> "its voice data isn't downloaded yet"
+            TextToSpeech.ERROR_NETWORK, TextToSpeech.ERROR_NETWORK_TIMEOUT -> "this voice needs the internet"
+            else -> "the voice answers, but can't speak (error $error)"
+        }
+        Trace.log("TTS", if (error == null) "speaks again" else "could not speak: $voiceText")
+    }
+
+    /** Asks for a voice again, e.g. at key-on: one may have been installed meanwhile. */
+    fun retryVoice() = h.post { if (voice.ready == false) voice.start() }
+
+    private var brokeAt = Long.MIN_VALUE / 2
+
+    /** The engine went away, e.g. because it was updated. */
+    private fun voiceBroke() {
+        val now = SystemClock.elapsedRealtime()
+        if (now - brokeAt < 60_000) return
+        brokeAt = now
+        Trace.log("TTS", "the voice took no sentence, starting it again")
+        voice.start()
+    }
+
+    // ---- alerts
 
     /** P1 ([preempt]) interrupts anything playing; P2/P3 queue (depth 2, oldest P3 dropped). */
     fun play(prio: Int, chime: String?, speech: String?, preempt: Boolean) = h.post {
@@ -114,10 +189,10 @@ class AlertPlayer(private val context: Context) {
 
     /** Plays once nothing else is sounding (e.g. after the welcome sound), giving up after [maxWaitMs]. */
     fun playWhenIdle(prio: Int, chime: String?, speech: String?, maxWaitMs: Long = 30_000) {
-        val until = android.os.SystemClock.elapsedRealtime() + maxWaitMs
+        val until = SystemClock.elapsedRealtime() + maxWaitMs
         val check = object : Runnable {
             override fun run() {
-                val late = android.os.SystemClock.elapsedRealtime() > until
+                val late = SystemClock.elapsedRealtime() > until
                 if ((!busy && ttsReady != null) || late) play(prio, chime, speech, preempt = false)
                 else h.postDelayed(this, 500)
             }
@@ -136,15 +211,21 @@ class AlertPlayer(private val context: Context) {
         }
     }
 
-    fun testVoice() = play(2, "soft_bell", "Co-Pilot voice test", preempt = false)
+    fun testVoice() = h.post {
+        if (voice.ready == true) {
+            play(2, "soft_bell", TEST, preempt = false)
+        } else {
+            if (voice.ready == false) voice.start()
+            playWhenIdle(2, "soft_bell", TEST)
+        }
+    }
 
     fun release() = h.post {
         stopNow()
         synth?.release()
         synth = null
         ready = false
-        try { tts?.shutdown() } catch (_: Exception) { }
-        tts = null
+        voice.stop()
         thread.quitSafely()
     }
 
@@ -162,7 +243,10 @@ class AlertPlayer(private val context: Context) {
                 val params = Bundle()
                 params.putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, "g$g")
                 val r = try { tts?.speak(speech, TextToSpeech.QUEUE_FLUSH, params, "g$g") } catch (_: Exception) { null }
-                if (r != TextToSpeech.SUCCESS) finish(g)
+                if (r != TextToSpeech.SUCCESS) {
+                    finish(g)
+                    voiceBroke()
+                }
             }, chimeMs + 100)
             h.postDelayed({ finish(g) }, chimeMs + 12_000)      // safety net
         } else {
@@ -232,6 +316,10 @@ class AlertPlayer(private val context: Context) {
     private fun abandonFocus() {
         focus?.let { try { am.abandonAudioFocusRequest(it) } catch (_: Exception) { } }
         focus = null
+    }
+
+    private companion object {
+        const val TEST = "Co-Pilot voice test"
     }
 
     private fun attrs(speech: Boolean): AudioAttributes = AudioAttributes.Builder()

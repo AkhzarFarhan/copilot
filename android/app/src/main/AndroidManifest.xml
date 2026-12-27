@@ -21,6 +21,13 @@
     <!-- Normal permission; satisfies Android 14's prerequisite for a connectedDevice service. -->
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
 
+    <!-- Android 11 and newer hide other apps, and with them the voices. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+    </queries>
+
     <application
         android:name=".App"
         android:allowBackup="false"

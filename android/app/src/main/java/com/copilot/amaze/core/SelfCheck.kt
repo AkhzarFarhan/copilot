@@ -40,16 +40,18 @@ class SelfCheck {
     data class Report(val items: List<Item>, val rest: Rest?, val km: Double, val since: String?, val firmware: String?) {
         val silent: List<Item> get() = items.filter { it.state == State.SILENT }
 
-        /** For the Diagnostics screen and the report. */
+        val intro: String get() = buildString {
+            append("Counted over ${Fmt.int(km)} km")
+            since?.let { append(" since ").append(it) }
+            firmware?.let { append(", ESP32 firmware ").append(it) }
+            append(".\nThrottle with your foot off, engine warm: ")
+            append(rest ?: "not known yet, it takes a minute of warm idling").append(".")
+        }
+
+        /** For the diagnostic report. */
         fun render(): String {
-            val sb = StringBuilder("Counted over ${Fmt.int(km)} km")
-            since?.let { sb.append(" since ").append(it) }
-            firmware?.let { sb.append(", ESP32 firmware ").append(it) }
-            sb.append(".\nThrottle with your foot off, engine warm: ")
-            sb.append(rest ?: "not known yet, it takes a minute of warm idling").append(".\n\n")
             val w = items.maxOf { it.label.length }
-            for (i in items) sb.append("  ").append(i.state.mark).append(' ').append(i.label.padEnd(w)).append("  ").append(i.note).append('\n')
-            return sb.toString()
+            return items.joinToString("", "$intro\n\n") { "  ${it.state.mark} ${it.label.padEnd(w)}  ${it.note}\n" }
         }
     }
 

@@ -8,6 +8,8 @@ import android.graphics.Typeface
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.style.ForegroundColorSpan
+import android.text.style.LeadingMarginSpan
+import android.text.style.TabStopSpan
 import android.os.SystemClock
 import android.view.ViewGroup
 import android.widget.LinearLayout
@@ -16,6 +18,7 @@ import com.copilot.amaze.core.Commands
 import com.copilot.amaze.core.ConsoleEntry
 import com.copilot.amaze.core.LinkChain
 import com.copilot.amaze.core.Fmt
+import com.copilot.amaze.core.SelfCheck
 import com.copilot.amaze.core.Snapshot
 import com.copilot.amaze.ui.Icon
 import com.copilot.amaze.ui.Theme
@@ -44,7 +47,8 @@ class DiagScreen(host: Host) : Screen(host) {
     private val findings = Kit.text(ctx, "", 14f, Theme.p.ink, Typeface.MONOSPACE).apply { setTextIsSelectable(true) }
     private var findingsAt = 0L
     private var rest: String? = null
-    private val check = Kit.text(ctx, "", 14f, Theme.p.ink, Typeface.MONOSPACE).apply { setTextIsSelectable(true) }
+    private val checkIntro = Kit.text(ctx, "", 16f, Theme.p.ink)
+    private val check = Kit.text(ctx, "", 16f, Theme.p.ink2).apply { setTextIsSelectable(true) }
     private val clock = SimpleDateFormat("HH:mm:ss", Locale.US)
 
     init {
@@ -72,6 +76,7 @@ class DiagScreen(host: Host) : Screen(host) {
         val never = cardWithTitle("What has never worked")
         never.addView(Kit.caption(ctx, "An alert that can't fire looks just like one with nothing to report. " +
             "✗ should have worked by now, ? too early to say, ✓ works or is ready, – not fitted."), Kit.lp(topDp = 8))
+        never.addView(checkIntro, Kit.lp(topDp = 12))
         never.addView(check, Kit.lp(topDp = 12))
         addCard(never)
 
@@ -131,7 +136,8 @@ class DiagScreen(host: Host) : Screen(host) {
             val text = try { LinkChain.render(LinkChain.evaluate(host.engine.chainInput())).trimEnd() } catch (e: Exception) { "could not evaluate: $e" }
             Kit.setIfChanged(findings, text)
             val c = host.engine.selfCheck()
-            Kit.setIfChanged(check, c.render().trimEnd())
+            Kit.setIfChanged(checkIntro, c.intro)
+            Kit.setIfChanged(check, checkText(c))
             rest = c.rest?.toString()
         }
 
@@ -171,8 +177,9 @@ class DiagScreen(host: Host) : Screen(host) {
         appRows += Triple("log chunks dropped", c.logDrops.toString(), c.logDrops > 0)
         appRows += Triple("heartbeats sent", c.heartbeats.toString(), false)
         appRows += Triple("status round trip", c.lastRoundTripMs?.let { "$it ms" } ?: Fmt.DASH, false)
-        appRows += Triple("audio / speech", "${if (s.app.audioReady) "ready" else "not ready"} / ${when (s.app.ttsReady) { true -> "ready"; false -> "missing"; null -> "starting" }}",
+        appRows += Triple("audio / speech", "${if (s.app.audioReady) "ready" else "not ready"} / ${when (s.app.ttsReady) { true -> "ready"; false -> "off"; null -> "starting" }}",
             !s.app.audioReady || s.app.ttsReady == false)
+        appRows += Triple("voice", s.app.ttsText, s.app.ttsReady == false)
         appRows += Triple("clock", host.engine.clock.describe(), host.engine.clockWrong)
         appRows += Triple("gps", s.app.gps?.let { "${Fmt.int(it.accuracyM)} m · ${it.ageMs / 1000} s ago" } ?: "no fix", false)
         appRows += Triple("recording", if (s.recording) "yes" else "no", false)
@@ -234,6 +241,21 @@ class DiagScreen(host: Host) : Screen(host) {
             Kit.setIfChanged(row.getChildAt(0) as TextView, k, p.ink3)
             Kit.setIfChanged(row.getChildAt(1) as TextView, v, if (bad) p.critText else p.ink)
         }
+    }
+
+    /** Mark, name and reason in columns; a long reason wraps in its own one. */
+    private fun checkText(r: SelfCheck.Report): CharSequence {
+        val sb = SpannableStringBuilder()
+        for (i in r.items) {
+            if (sb.isNotEmpty()) sb.append('\n')
+            val at = sb.length
+            sb.append(i.state.mark).append('\t').append(i.label).append('\t').append(i.note)
+            val color = if (i.state == SelfCheck.State.SILENT) Theme.p.critText else Theme.p.ink
+            sb.setSpan(ForegroundColorSpan(color), at, at + 2 + i.label.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        for (column in listOf(24, 250)) sb.setSpan(TabStopSpan.Standard(Ui.dp(column)), 0, sb.length, Spanned.SPAN_INCLUSIVE_INCLUSIVE)
+        sb.setSpan(LeadingMarginSpan.Standard(0, Ui.dp(250)), 0, sb.length, Spanned.SPAN_INCLUSIVE_INCLUSIVE)
+        return sb
     }
 
     private fun mono(s: String): TextView = Kit.text(ctx, s, 15f, Theme.p.ink, Typeface.MONOSPACE, 2)

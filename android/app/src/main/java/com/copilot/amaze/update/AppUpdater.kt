@@ -97,12 +97,12 @@ class AppUpdater(
     private fun targetFile(): File = File(cacheDir, ApkUpdateProvider.RELATIVE_PATH)
     private fun partFile(): File = File(cacheDir, "${ApkUpdateProvider.RELATIVE_PATH}.part")
 
-    /** Asynchronously checks for a newer Copilot release. */
-    fun check(silent: Boolean = false) {
+    /** Asynchronously checks for a newer Copilot release. [answered]: GitHub was reached, whatever it said. */
+    fun check(silent: Boolean = false, answered: () -> Unit = {}) {
         if (!busy.compareAndSet(false, true)) return
         Thread({
             try {
-                checkSync(silent)
+                if (checkSync(silent)) answered()
             } finally {
                 busy.set(false)
             }
@@ -112,8 +112,8 @@ class AppUpdater(
         }
     }
 
-    /** Synchronous update check (also used directly by unit tests). */
-    internal fun checkSync(silent: Boolean = false) {
+    /** Synchronous update check (also used directly by unit tests). True if it got an answer. */
+    internal fun checkSync(silent: Boolean = false): Boolean {
         val previous = state
         if (!silent) state = State.Checking
         Trace.log("OTA", "checking for update (current=$currentVersionName/$currentVersionCode, silent=$silent)")
@@ -131,7 +131,7 @@ class AppUpdater(
                 }
                 state = State.UpToDate(currentVersionName, System.currentTimeMillis())
                 Trace.log("OTA", "up to date (remote=${release.versionName}/${release.versionCode ?: release.tag})")
-                return
+                return true
             }
 
             val cached = targetFile()
@@ -148,9 +148,11 @@ class AppUpdater(
                 state = State.Available(release)
                 Trace.log("OTA", "update available: ${release.versionName} (${release.tag}, ${release.apkSize} B)")
             }
+            return true
         } catch (e: Exception) {
             Trace.log("OTA", "check failed: ${e.message}")
             state = if (silent) previous else State.Error(friendlyError(e))
+            return false
         }
     }
 
@@ -206,7 +208,7 @@ class AppUpdater(
 
             val digest = MessageDigest.getInstance("SHA-256")
             var downloaded = 0L
-            var lastUiMs = 0L
+            var lastUiMs = Long.MIN_VALUE / 2
             val buf = ByteArray(16 * 1024)
 
             conn.inputStream.use { inp ->
@@ -224,7 +226,7 @@ class AppUpdater(
                         out.write(buf, 0, n)
                         digest.update(buf, 0, n)
 
-                        val now = System.currentTimeMillis()
+                        val now = System.nanoTime() / 1_000_000
                         if (now - lastUiMs >= 150L || downloaded == totalBytes) {
                             lastUiMs = now
                             val frac = if (totalBytes > 0L) (downloaded.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else 0f

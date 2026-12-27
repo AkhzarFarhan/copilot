@@ -3,7 +3,7 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-// Screenshot rendering (Robolectric, ~160 MB of downloads) is only built with -Pscreenshots.
+// Screenshots and whole-engine tests (Robolectric, ~160 MB of downloads) are only built with -Pscreenshots.
 val screenshots = project.hasProperty("screenshots")
 
 android {

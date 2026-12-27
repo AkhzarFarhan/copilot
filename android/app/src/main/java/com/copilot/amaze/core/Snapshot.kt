@@ -44,6 +44,8 @@ data class AppSide(
     val roadCounts: Map<String, Int> = emptyMap(),
     val audioReady: Boolean = false,
     val ttsReady: Boolean? = null,
+    /** The voice in use, or why there is none. */
+    val ttsText: String = "",
     val calMount: Boolean = false,
     val calMountKm: Double? = null,
     val calGear: Boolean = false,

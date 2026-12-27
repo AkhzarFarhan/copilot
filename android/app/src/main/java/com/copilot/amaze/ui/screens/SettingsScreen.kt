@@ -40,6 +40,7 @@ class SettingsScreen(host: Host, private val onThemeChanged: () -> Unit) : Scree
     private var people: Segmented? = null
     private val logUsed = Kit.caption(ctx, "")
     private val welcomeName = Kit.body(ctx, "")
+    private val voiceInfo = Kit.caption(ctx, "")
     private val phoneInfo = Kit.body(ctx, "")
     private var phoneAt = 0L
     private var welcomeToggle: LockRow? = null
@@ -103,11 +104,9 @@ class SettingsScreen(host: Host, private val onThemeChanged: () -> Unit) : Scree
             prefs.setBoost(boosts[i]); host.engine.onAudioSettingsChanged()
         }, Kit.lp(topDp = 8))
         val testChimes = button("Test chimes") { host.engine.testChimes(); it.done() }
-        val testVoice = button("Test voice") {
-            if (host.engine.player.ttsReady == false) host.toast("No speech engine found. Install Google Speech Services or RHVoice.")
-            host.engine.testVoice(); it.done()
-        }
+        val testVoice = button("Test voice") { host.engine.testVoice(); it.done() }
         alerts.addView(buttonRow(testChimes, testVoice), Kit.lp(topDp = 16))
+        alerts.addView(voiceInfo, Kit.lp(topDp = 12))
 
         // ---- Display and pill
         val display = cardWithTitle("Display")
@@ -390,6 +389,11 @@ class SettingsScreen(host: Host, private val onThemeChanged: () -> Unit) : Scree
             val v = s.config?.num(k) ?: continue
             row.checked = v != 0.0
         }
+        Kit.setIfChanged(voiceInfo, when (s.app.ttsReady) {
+            true -> "Speech works."
+            false -> "Speech isn't working, so alerts only beep (${s.app.ttsText}). Install “Speech Services by Google” or RHVoice, choose it in Android's Text-to-speech settings, then press Test voice."
+            null -> "Asking for a voice, this can take a few seconds…"
+        }, if (s.app.ttsReady == false) Theme.p.critText else Theme.p.ink3)
         Kit.setIfChanged(welcomeName, host.engine.welcome.name?.let { "Sound: $it" } ?: "No sound chosen")
         if (SystemClock.elapsedRealtime() - phoneAt > 5_000) {
             phoneAt = SystemClock.elapsedRealtime()

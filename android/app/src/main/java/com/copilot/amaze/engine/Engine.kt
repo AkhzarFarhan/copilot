@@ -192,7 +192,7 @@ class Engine(private val app: Context) {
             teleLost = false
             book.onTelemetry(t, curNow, curTime.wall, day.key(curTime), state.price(),
                 state.obd(Obd.ECT, curNow), state.obd(Obd.RPM, curNow), curTime.source)
-            check.onTelemetry(t, curNow, curTime, gps = gps != null && curNow - gpsAtMs < 5_000, speech = player.ttsReady) {
+            check.onTelemetry(t, curNow, curTime, gps = gps != null && curNow - gpsAtMs < 5_000, speech = player.speaks) {
                 state.obd(it, curNow)
             }
         }
@@ -260,7 +260,8 @@ class Engine(private val app: Context) {
     val updater = com.copilot.amaze.update.AppUpdater(
         cacheDir = app.cacheDir,
         currentVersionCode = com.copilot.amaze.BuildConfig.VERSION_CODE,
-        currentVersionName = com.copilot.amaze.BuildConfig.VERSION_NAME
+        currentVersionName = com.copilot.amaze.BuildConfig.VERSION_NAME,
+        apiUrl = testUpdateUrl ?: com.copilot.amaze.update.AppUpdater.DEFAULT_API_URL
     )
 
     @Volatile private var link: UsbLink? = null
@@ -543,7 +544,10 @@ class Engine(private val app: Context) {
      */
     fun onKeyOn() {
         welcome.onKeyOn()
+        player.retryVoice()
         h.post {
+            updateDueAt = minOf(updateDueAt, SystemClock.elapsedRealtime() + UPDATE_FIRST_MS)
+            updateShown = false
             val s = real
             val wall = clock.now()
             // A drive that seems to end in the future: the head unit's clock is behind and there is no GPS yet.
@@ -715,6 +719,8 @@ class Engine(private val app: Context) {
                 doctor.tick(now, activeLink, last, junkLines.get(), jsonLines.get(),
                     real.state.telemetry(now)?.bt == true, espObdProblemAt, activeLink && !player.ready)
                 watchClock()
+                watchSpeech()
+                watchUpdates(now)
                 saveConsole(force = false)
                 if (now - lastPulse >= 30_000) { lastPulse = now; pulse(now) }
             }
@@ -875,7 +881,8 @@ class Engine(private val app: Context) {
                 lastRoundTripMs = lastRtt
             ),
             audioReady = player.ready,
-            ttsReady = player.ttsReady,
+            ttsReady = player.speaks,
+            ttsText = player.voiceText,
             phonePaired = carLink.pairedCount,
             phoneConnected = carLink.connectedCount,
             phoneLive = carLink.liveCount > 0
@@ -980,17 +987,49 @@ class Engine(private val app: Context) {
         return null
     }
 
+    // ---------------------------------------------------------------- speech
+
+    private var speechSaid: Boolean? = null
+
+    /** Says once in the console that nothing can speak, and when it works again. */
+    private fun watchSpeech() {
+        val works = player.speaks ?: return
+        if (works == speechSaid) return
+        if (!works) doctor.log("speech_off", player.voiceText) else if (speechSaid == false) doctor.log("speech_on", player.voiceText)
+        speechSaid = works
+    }
+
     // ---------------------------------------------------------------- app OTA
 
-    /** Checks `AkhzarFarhan/copilot-releases` for a newer APK. Silent checks throttle to 6 hours. */
-    fun checkAppUpdate(silent: Boolean = false) {
-        if (silent) {
-            val last = prefs.getLong("ota_last_check_wall") ?: 0L
-            if (System.currentTimeMillis() - last < com.copilot.amaze.update.AppUpdater.AUTO_CHECK_INTERVAL_MS) return
+    /** When GitHub last answered, and when to ask again (elapsedRealtime: it also runs while the head unit sleeps). */
+    @Volatile private var updateAnswerAt: Long? = null
+    private var updateDueAt = SystemClock.elapsedRealtime() + UPDATE_FIRST_MS
+    private var updateShown = false
+
+    /**
+     * Looks for a newer app by itself: soon after the start and each key-on, unless GitHub answered in
+     * the last 6 hours. Without an answer (the internet often comes up late) it asks again every 10 minutes.
+     * A new version is announced once per key-on, when the car stands and this app is on the screen.
+     */
+    private fun watchUpdates(now: Long) {
+        if (now >= updateDueAt) {
+            updateDueAt = now + UPDATE_RETRY_MS
+            val last = updateAnswerAt
+            if (last == null || now - last >= com.copilot.amaze.update.AppUpdater.AUTO_CHECK_INTERVAL_MS) checkAppUpdate(silent = true)
         }
-        prefs.putLong("ota_last_check_wall", System.currentTimeMillis())
-        updater.check(silent = silent)
+        if (!updateShown && updater.hasUpdate && dashboardVisible && !flashStatus.active && (real.state.telemetry(now)?.spd ?: 0.0) < 1.0) {
+            updateShown = true
+            val name = when (val st = updater.state) {
+                is com.copilot.amaze.update.AppUpdater.State.Available -> st.release.versionName
+                is com.copilot.amaze.update.AppUpdater.State.ReadyToInstall -> st.release.versionName
+                else -> return
+            }
+            shown().banner.offer(3, "App update $name is here: Settings, App", "APP_UPDATE", now)
+        }
     }
+
+    /** Asks GitHub for a newer app. */
+    fun checkAppUpdate(silent: Boolean = false) = updater.check(silent) { updateAnswerAt = SystemClock.elapsedRealtime() }
 
     /** Downloads the available update APK; returns an error string if blocked. */
     fun downloadAppUpdate(): String? {
@@ -1143,7 +1182,7 @@ class Engine(private val app: Context) {
             out += "Memory: system ${mi.availMem / 1_048_576}/${mi.totalMem / 1_048_576} MB free${if (mi.lowMemory) " (LOW)" else ""}; app heap ${(rt.totalMemory() - rt.freeMemory()) / 1_048_576}/${rt.maxMemory() / 1_048_576} MB"
         } catch (_: Exception) { }
         val sn = realSnapshot()
-        out += "Sound ready ${player.ready}, speech ${sn.app.ttsReady}, demo ${demo != null}, recording ${logger.fileOpen} (mode ${prefs.logMode})"
+        out += "Sound ready ${player.ready}, speech ${sn.app.ttsReady} (${sn.app.ttsText}), demo ${demo != null}, recording ${logger.fileOpen} (mode ${prefs.logMode})"
         out += "OTA: ${updater.state.summary()}"
         out += "Car Link: ${try { carLink.describe() } catch (e: Exception) { "?" }}"
         out += "Clock: ${clock.describe()}; time zone ${shownZone.id}${if (shownZone != unitZone) " (head unit ${unitZone.id})" else ""}, locale ${java.util.Locale.getDefault()}"
@@ -1364,11 +1403,13 @@ class Engine(private val app: Context) {
             endedDrive(real, SystemClock.elapsedRealtime(), clock.now())?.let { offerReport(real, it, finished = true) }
         }
         h.post(tick)
-        h.postDelayed({ checkAppUpdate(silent = true) }, 15_000L)
         player.start(prefs.alertChannel, prefs.boost)
     }
 
     companion object {
+        /** Tests only: where to look for updates instead of GitHub. */
+        @Volatile internal var testUpdateUrl: String? = null
+
         /** Lines recorded raw after each USB open. */
         const val RAW_TRACE_LINES = 30
         /** Trace lines in Copy / Share / Send to phone (the saved file has all). */
@@ -1388,6 +1429,9 @@ class Engine(private val app: Context) {
         private const val PREF_REPORT_TRIP = "report_dismissed_trip"
         private const val PREF_REPORT_KM = "report_dismissed_km"
         private const val PREF_PHONE_ZONE = "phone_zone"
+
+        private const val UPDATE_FIRST_MS = 15_000L
+        private const val UPDATE_RETRY_MS = 10 * 60_000L
     }
 
     /** Local date key (yyyyMMdd), recomputed only when the day changes. */

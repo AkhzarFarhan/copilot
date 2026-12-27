@@ -85,7 +85,7 @@ class OnboardingScreen(host: Host, private val onDone: () -> Unit) : Screen(host
             Item("Speech engine for spoken alerts", "Test voice", { s ->
                 when (s.app.ttsReady) { true -> St.OK; false -> St.TODO; null -> St.INFO }
             }) {
-                if (host.engine.player.ttsReady == false) host.toast("No speech engine: install Google Speech Services or RHVoice from the head unit's app store")
+                if (host.engine.player.speaks == false) host.toast("If you hear only a beep, install “Speech Services by Google” or RHVoice and choose it in Android's Text-to-speech settings")
                 host.engine.testVoice()
             },
             Item("ESP32 connected and sending data", "Demo", { s -> if (s.espConnected) St.OK else St.INFO }) {
