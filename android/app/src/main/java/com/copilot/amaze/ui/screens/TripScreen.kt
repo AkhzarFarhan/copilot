@@ -67,7 +67,7 @@ class TripScreen(host: Host) : Screen(host) {
         hist.addView(history, Kit.lp(topDp = 8))
         addCard(twoColumns(fill, hist))
 
-        dynamic(history, { s -> s.app.tripHistory.size to s.app.tripHistory.firstOrNull()?.startWallMs }) { s, box ->
+        dynamic(history, { s -> s.app.tripHistory.size to s.app.tripHistory.firstOrNull()?.let { it.key to it.startWallMs } }) { s, box ->
             if (s.app.tripHistory.isEmpty()) {
                 box.addView(Kit.caption(ctx, "Finished drives appear here."))
                 return@dynamic
@@ -92,7 +92,7 @@ class TripScreen(host: Host) : Screen(host) {
         lastNote.visibility = if (last != null) android.view.View.VISIBLE else android.view.View.GONE
         if (last != null) {
             Kit.setIfChanged(lastNote, "Last drive · ${Store.dateTime(last.startWallMs)} to " +
-                "${Store.time(last.startWallMs + (last.durationS * 1000).toLong())} · engine off")
+                "${Store.time(last.endWallMs)} · engine off")
             bindLast(last)
             bindFill(s)
             return
@@ -175,7 +175,7 @@ class TripScreen(host: Host) : Screen(host) {
                 val oldCal = now.cfgNum("fuel_cal") ?: 1.0
                 val r = FuelLedger.compute(oldCal, litres, now.app.trip.fuelSinceFillL, now.app.trip.kmSinceFill, full, host.engine.previousFillFull)
                 host.engine.recordFill(
-                    Store.Fill(System.currentTimeMillis(), litres, price, now.app.trip.kmSinceFill, full, r.realKml, r.newCal),
+                    Store.Fill(host.engine.clock.now(), litres, price, now.app.trip.kmSinceFill, full, r.realKml, r.newCal),
                     r.newCal, price
                 )
                 fillsCache = null

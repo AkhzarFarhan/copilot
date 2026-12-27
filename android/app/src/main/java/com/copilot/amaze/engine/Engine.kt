@@ -38,10 +38,12 @@ import com.copilot.amaze.core.SafeFile
 import com.copilot.amaze.core.Snapshot
 import com.copilot.amaze.core.SpeedCal
 import com.copilot.amaze.core.Telemetry
+import com.copilot.amaze.core.TimeSource
 import com.copilot.amaze.core.TripBook
 import com.copilot.amaze.core.TripGrade
 import com.copilot.amaze.core.TripReport
 import com.copilot.amaze.core.TripRow
+import com.copilot.amaze.core.TrustedClock
 import com.copilot.amaze.core.bool
 import com.copilot.amaze.core.long
 import com.copilot.amaze.core.num
@@ -53,8 +55,10 @@ import com.copilot.amaze.link.UsbLink
 import com.copilot.amaze.log.SessionLogger
 import org.json.JSONObject
 import java.util.Calendar
+import java.util.TimeZone
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.abs
 
 /**
  * The app's engine: one per process, independent of the UI and of the service.
@@ -68,9 +72,11 @@ import java.util.concurrent.atomic.AtomicLong
  * (separate state, nothing saved, nothing sent).
  */
 class Engine(private val app: Context) {
+    /** Time for everything that is saved, shown or sent. Only the trace keeps the head unit's own clock. */
+    val clock = TrustedClock(SystemClock::elapsedRealtime, System::currentTimeMillis)
     val prefs = Prefs(app)
     val store = Store(app)
-    val logger = SessionLogger(app, prefs.logCapMb)
+    val logger = SessionLogger(app, prefs.logCapMb, clock::now)
     val player = AlertPlayer(app)
     val welcome = Welcome(app, prefs, player)
 
@@ -100,7 +106,7 @@ class Engine(private val app: Context) {
 
     /** Connection problems in plain words (Diagnostics → Console; Car Link `diag`). */
     val console = Console()
-    private val doctor = LinkDoctor(console) { System.currentTimeMillis() }
+    private val doctor = LinkDoctor(console, clock::now)
     private val consoleFile get() = java.io.File(store.dir, "console.jsonl")
     private var consoleSaved = -1L
     private var consoleSavedAt = 0L
@@ -134,14 +140,15 @@ class Engine(private val app: Context) {
     inner class Session(val demo: Boolean) : ParserSink {
         val state = CarState()
         val parser = Parser(state, this)
-        val clock = ClockAlign()
+        /** The ESP32's own clock against Android's. */
+        val espClock = ClockAlign()
         val focus = FocusSelector()
         val banner = BannerSlot()
         val debounce = Debouncer()
         val road = RoadMemory()
         val track = GpsTrack()
         val speedCal = SpeedCal()
-        val book = TripBook { row -> onTripFinished(this, row) }
+        val book = TripBook(bootCount) { row -> onTripFinished(this, row) }
         val pendingHits = ArrayList<AlertEvent>()
         /** Newest first, with the running trip. */
         var history: List<TripRow> = emptyList()
@@ -153,7 +160,7 @@ class Engine(private val app: Context) {
         var speedCalReading: SpeedCal.Reading? = null
         var teleLost = true
         var curNow = 0L
-        var curWall = 0L
+        var curTime = clock.read()
         var lastRoadPersist = 0L
         var nearest: List<RoadNear> = emptyList()
         var nearestAt = 0L
@@ -171,7 +178,7 @@ class Engine(private val app: Context) {
         var moving = false
 
         override fun onEspTime(espT: Long) {
-            clock.note(espT, curNow)
+            espClock.note(espT, curNow)
             if (!demo && !keyOnChecked) {
                 keyOnChecked = true
                 if (espT < 90_000) onKeyOn()      // ESP32 just powered up with the head unit: key-on
@@ -180,14 +187,14 @@ class Engine(private val app: Context) {
 
         override fun onTelemetry(t: Telemetry) {
             teleLost = false
-            book.onTelemetry(t, curNow, curWall, day.key(curWall), state.price(),
-                state.obd(Obd.ECT, curNow), state.obd(Obd.RPM, curNow))
+            book.onTelemetry(t, curNow, curTime.wall, day.key(curTime), state.price(),
+                state.obd(Obd.ECT, curNow), state.obd(Obd.RPM, curNow), curTime.source)
         }
 
         override fun onEvent(e: AlertEvent) = handleEvent(this, e)
 
         override fun onBoot(b: BootInfo) {
-            clock.reset()
+            espClock.reset()
             track.clear()
             if (!demo) doctor.onBoot(curNow, b.fw, b.rstName, b.boots)
         }
@@ -365,9 +372,9 @@ class Engine(private val app: Context) {
         val lvl = o.str("lvl")?.firstOrNull()?.takeIf { it in "EWI" } ?: 'I'
         val espT = o.long("t")
         val boot = o.long("boot")
-        val wallNow = System.currentTimeMillis()
+        val wallNow = clock.now()
         val wall = if (again && espT != null && boot != null && boot == s.state.bootInfo()?.boots) {
-            s.clock.offset(s.curNow)?.let { off -> wallNow - (s.curNow - (espT + off)) } ?: wallNow
+            s.espClock.offset(s.curNow)?.let { off -> wallNow - (s.curNow - (espT + off)) } ?: wallNow
         } else wallNow
         val src = LinkDoctor.espSource(code)
         val e = console.add(lvl, src, code, o.str("msg") ?: code, o.str("hint"), o.str("detail"), wall, boot, o.long("n"), espT)
@@ -408,12 +415,12 @@ class Engine(private val app: Context) {
 
     private fun handleLine(s: Session, line: String, now: Long, traced: Boolean = false) {
         s.curNow = now
-        s.curWall = System.currentTimeMillis()
+        s.curTime = clock.read()
         if (s.demo && line.contains("\"k\":\"G\"")) {
             demoFix(s, line, now)
             return
         }
-        val k = s.parser.handle(line, now, s.curWall)
+        val k = s.parser.handle(line, now, s.curTime.wall)
         if (s.demo) return
         if (k == null) {
             if (!traced && parseErrTraced.incrementAndGet() <= 10) Trace.log("RX", "parse error: ${line.take(200)}")
@@ -486,9 +493,8 @@ class Engine(private val app: Context) {
     }
 
     private fun wasDismissed(row: TripRow): Boolean {
-        val start = prefs.getLong(PREF_REPORT_START) ?: return false
         val km = prefs.getDouble(PREF_REPORT_KM) ?: return false
-        return start == row.startWallMs && row.km < km + REPORT_MIN_KM
+        return prefs.getString(PREF_REPORT_TRIP) == row.key && row.km < km + REPORT_MIN_KM
     }
 
     /** Engine off for a while after a drive: show the trip so far. Moving again hides it. */
@@ -517,10 +523,9 @@ class Engine(private val app: Context) {
         if (s.state.telemetry(now) != null) return null
         val row = s.book.current() ?: return null
         if (row.km < minKm) return null
-        return row.takeIf { wall - endWall(it) >= 60_000 }
+        val ago = s.book.sinceLast(now, wall)       // null: the head unit restarted since, long ago or with a new clock
+        return row.takeIf { ago == null || ago >= 60_000 }
     }
-
-    private fun endWall(r: TripRow) = r.startWallMs + (r.durationS * 1000).toLong()
 
     /**
      * Key at ACC: the welcome sound, then the last drive's report card and (unless turned off in
@@ -530,14 +535,15 @@ class Engine(private val app: Context) {
         welcome.onKeyOn()
         h.post {
             val s = real
-            val wall = System.currentTimeMillis()
+            val wall = clock.now()
+            // A drive that seems to end in the future: the head unit's clock is behind and there is no GPS yet.
             val row = endedDrive(s, SystemClock.elapsedRealtime(), wall)
-                ?: s.history.firstOrNull()?.takeIf { wall - endWall(it) in 0..LAST_DRIVE_MAX_AGE_MS }
+                ?: s.history.firstOrNull()?.takeIf { wall - it.endWallMs <= LAST_DRIVE_MAX_AGE_MS }
                 ?: return@post
             if (row.km < REPORT_MIN_KM) return@post
             if (s.report == null) offerReport(s, row, finished = true)
-            if (!speakLastDrive || prefs.getLong(PREF_SPOKEN) == row.startWallMs) return@post
-            prefs.putLong(PREF_SPOKEN, row.startWallMs)
+            if (!speakLastDrive || prefs.getString(PREF_SPOKEN) == row.key) return@post
+            prefs.putString(PREF_SPOKEN, row.key)
             Trace.log("TRIP", "key-on: speaking the last drive (${"%.1f".format(java.util.Locale.US, row.km)} km)")
             player.playWhenIdle(3, null, spokenSummary(row))
         }
@@ -563,7 +569,7 @@ class Engine(private val app: Context) {
         val r = s.report ?: return@post
         s.report = null
         if (!s.demo) {
-            prefs.putLong(PREF_REPORT_START, r.row.startWallMs)
+            prefs.putString(PREF_REPORT_TRIP, r.row.key)
             prefs.putDouble(PREF_REPORT_KM, r.row.km)
         }
         s.side = s.side.copy(report = null)
@@ -574,9 +580,10 @@ class Engine(private val app: Context) {
     /** From the GPS thread. */
     fun onLocation(loc: Location) {
         val now = SystemClock.elapsedRealtime()
+        val fixMs = loc.elapsedRealtimeNanos / 1_000_000L
+        clock.onGps(loc.time, fixMs)
         h.post {
-            val fixMs = loc.elapsedRealtimeNanos / 1_000_000L
-            val espT = real.clock.toEsp(fixMs, now)
+            val espT = real.espClock.toEsp(fixMs, now)
             real.gps = loc
             real.gpsAtMs = now
             val f = Fix(espT ?: -1, loc.latitude, loc.longitude,
@@ -621,7 +628,7 @@ class Engine(private val app: Context) {
     }
 
     private fun processFix(s: Session, f: Fix, now: Long) {
-        val wall = System.currentTimeMillis()
+        val wall = clock.now()
         val w = s.road.onFix(f.lat, f.lon, f.bearing, f.speedKmh, now, wall)
         if (w != null) {
             s.roadWarn = w.point
@@ -672,7 +679,7 @@ class Engine(private val app: Context) {
             iter.remove()
             val pos = s.track.at(tHit) ?: continue
             s.road.addHit(pos.lat, pos.lon, pos.bearing, x?.str("type") ?: "BUMP", x?.num("peak_g"),
-                x?.num("spd"), x?.bool("scrape") ?: false, now, System.currentTimeMillis())
+                x?.num("spd"), x?.bool("scrape") ?: false, now, clock.now())
         }
     }
 
@@ -696,6 +703,7 @@ class Engine(private val app: Context) {
                 val activeLink = linkOpen && demo == null && !flashStatus.active
                 doctor.tick(now, activeLink, last, junkLines.get(), jsonLines.get(),
                     real.state.telemetry(now)?.bt == true, espObdProblemAt, activeLink && !player.ready)
+                watchClock()
                 saveConsole(force = false)
                 if (now - lastPulse >= 30_000) { lastPulse = now; pulse(now) }
             }
@@ -717,9 +725,9 @@ class Engine(private val app: Context) {
         val rpm = s.state.obd(Obd.RPM, now)
         val mode = s.focus.update(now, ect, t?.grade, t?.brakeIdx, t?.spd, rpm, prefs.alwaysEfficiency)
         reportTick(s, now, t, rpm)
-        val wall = System.currentTimeMillis()
+        val time = clock.read()
         val price = s.state.price()
-        val ended = if (t == null) endedDrive(s, now, wall, minKm = 0.1) else null
+        val ended = if (t == null) endedDrive(s, now, time.wall, minKm = 0.1) else null
         if (!s.demo) {
             val spd = t?.spd
             val stopped = s.moving && spd != null && spd < 1.0
@@ -733,7 +741,7 @@ class Engine(private val app: Context) {
             focus = mode,
             roadAhead = s.roadWarn?.let { p -> RoadAhead(s.roadWarnDist ?: 0.0, p.type, p.scrape) },
             steepestClimb = s.focus.steepestClimb,
-            trip = s.book.view(now, day.key(wall), price),
+            trip = s.book.view(now, day.key(time), price),
             report = s.report,
             lastDrive = ended,
             banner = s.banner.active(now),
@@ -750,6 +758,42 @@ class Engine(private val app: Context) {
             currentTrip = s.book.current()
         )
         s.lastNearest = s.nearest
+    }
+
+    // ---------------------------------------------------------------- time
+
+    /** `Settings.Global.BOOT_COUNT`: tells whether [SystemClock.elapsedRealtime] started again. */
+    private val bootCount: Long get() = android.provider.Settings.Global.getInt(app.contentResolver, "boot_count", 0).toLong()
+
+    private var clockSource: TimeSource? = null
+    private var clockAhead = 0L
+    private var unitZone = TimeZone.getDefault()
+    private var shownZone = unitZone
+
+    /** The head unit's own clock was reset, or is minutes off from GPS or the phone. */
+    @Volatile var clockWrong = false; private set
+
+    /** Once a second: notes when a better clock turns up or the head unit's one moves, and shows times in the right zone. */
+    private fun watchClock() {
+        val r = clock.read()
+        val ahead = clock.unitAhead()
+        if (r.source != clockSource || abs(ahead - clockAhead) > 2_000) {
+            clockSource = r.source
+            clockAhead = ahead
+            clockWrong = !r.known || abs(ahead) > 120_000
+            Trace.log("CLOCK", clock.describe())
+            if (clockWrong && r.known) doctor.log("clock_wrong", clock.describe())
+        }
+        val current = TimeZone.getDefault()
+        if (current != shownZone) unitZone = current        // Android puts its own zone back when that setting changes
+        shownZone = TrustedClock.zone(unitZone, prefs.getString(PREF_PHONE_ZONE), ahead, r.wall)
+        if (shownZone != current) TimeZone.setDefault(shownZone)
+    }
+
+    /** A paired phone said hello (Car Link thread). */
+    fun onPhoneTime(wall: Long, zone: String?) {
+        clock.onPhone(wall)
+        if (zone != null && zone != prefs.getString(PREF_PHONE_ZONE)) prefs.putString(PREF_PHONE_ZONE, zone)
     }
 
     private fun heartbeat(now: Long) {
@@ -999,7 +1043,7 @@ class Engine(private val app: Context) {
     fun fullReport(traceLines: Int, entries: List<ConsoleEntry> = console.entries()): String {
         val s = realSnapshot()
         val b = s.boot
-        val wall = System.currentTimeMillis()
+        val wall = clock.now()
         val nowMs = SystemClock.elapsedRealtime()
         val sb = StringBuilder()
         sb.append("== Amaze Co-Pilot diagnostic report ==\n")
@@ -1076,7 +1120,7 @@ class Engine(private val app: Context) {
         out += "Sound ready ${player.ready}, speech ${sn.app.ttsReady}, demo ${demo != null}, recording ${logger.fileOpen} (mode ${prefs.logMode})"
         out += "OTA: ${updater.state.summary()}"
         out += "Car Link: ${try { carLink.describe() } catch (e: Exception) { "?" }}"
-        out += "Time zone ${java.util.TimeZone.getDefault().id}, locale ${java.util.Locale.getDefault()}"
+        out += "Clock: ${clock.describe()}; time zone ${shownZone.id}${if (shownZone != unitZone) " (head unit ${unitZone.id})" else ""}, locale ${java.util.Locale.getDefault()}"
         return out
     }
 
@@ -1222,7 +1266,7 @@ class Engine(private val app: Context) {
     val service: MutableMap<String, Pair<Long, Double?>> by lazy { loadService() }
 
     fun markServiceDone(key: String, totalKm: Double?) {
-        val wall = System.currentTimeMillis()
+        val wall = clock.now()
         val o = JSONObject()
         synchronized(service) {
             service[key] = wall to totalKm
@@ -1290,7 +1334,7 @@ class Engine(private val app: Context) {
             real.history = trips.history
             store.read(store.roadFile)?.let { real.road.loadCsv(it) }
             // The head unit switched off with the engine: show that drive now, before the engine starts again.
-            endedDrive(real, SystemClock.elapsedRealtime(), System.currentTimeMillis())?.let { offerReport(real, it, finished = true) }
+            endedDrive(real, SystemClock.elapsedRealtime(), clock.now())?.let { offerReport(real, it, finished = true) }
         }
         h.post(tick)
         h.postDelayed({ checkAppUpdate(silent = true) }, 15_000L)
@@ -1313,19 +1357,26 @@ class Engine(private val app: Context) {
         /** A finished drive older than this isn't brought back at key-on. */
         private const val LAST_DRIVE_MAX_AGE_MS = 12 * 3_600_000L
         private const val PREF_SPEAK_LAST = "speak_last_drive"
-        private const val PREF_SPOKEN = "spoken_drive_start"
-        private const val PREF_REPORT_START = "report_dismissed_start"
+        private const val PREF_SPOKEN = "spoken_drive"
+        private const val PREF_REPORT_TRIP = "report_dismissed_trip"
         private const val PREF_REPORT_KM = "report_dismissed_km"
+        private const val PREF_PHONE_ZONE = "phone_zone"
     }
 
     /** Local date key (yyyyMMdd), recomputed only when the day changes. */
     private class DayKey {
         private var from = Long.MAX_VALUE
         private var until = Long.MIN_VALUE
+        private var zone: TimeZone? = null
         private var cached = ""
 
-        fun key(wall: Long): String {
-            if (wall in from until until) return cached
+        /** Empty while the date isn't known. */
+        fun key(t: TrustedClock.Reading): String {
+            if (!t.known) return ""
+            val wall = t.wall
+            val z = TimeZone.getDefault()
+            if (wall in from until until && z == zone) return cached
+            zone = z
             val c = Calendar.getInstance().apply { timeInMillis = wall }
             cached = String.format(java.util.Locale.US, "%04d%02d%02d",
                 c.get(Calendar.YEAR), c.get(Calendar.MONTH) + 1, c.get(Calendar.DAY_OF_MONTH))

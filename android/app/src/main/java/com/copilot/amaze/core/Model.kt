@@ -198,10 +198,16 @@ data class TripRow(
     val peakBrakeG: Double? = null,
     val peakCornerG: Double? = null,
     /** False for rows saved before the driving-habit columns existed: their zeros mean "not counted". */
-    val habitsKnown: Boolean = true
+    val habitsKnown: Boolean = true,
+    /** The trip's own random name; null in rows saved before it existed. */
+    val tid: String? = null,
+    /** Which clock the start time comes from; null in rows saved before it was noted. */
+    val clock: TimeSource? = null
 ) {
     val kml: Double? get() = if (litres >= 0.05) km / litres else null
 
-    /** The same for one trip however often it is saved again. */
-    val key: String get() = startWallMs.toString()
+    /** The same for one trip however often it is saved again, even when its start time is corrected. */
+    val key: String get() = tid ?: startWallMs.toString()
+
+    val endWallMs: Long get() = startWallMs + Math.round(durationS * 1000)
 }

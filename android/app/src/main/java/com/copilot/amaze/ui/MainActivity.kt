@@ -94,7 +94,7 @@ class MainActivity : Activity(), Host, DriveView.Actions {
         engine = Hub.engine(this)
         Ui.init(this)
         Ui.setFont(this, engine.prefs.getString("font"))
-        Theme.refresh(this, engine.prefs)
+        Theme.refresh(this, engine.prefs, engine.clock.read())
         onboarding = !engine.prefs.onboarded
         current = savedInstanceState?.getInt("screen") ?: 0
         build()
@@ -141,7 +141,7 @@ class MainActivity : Activity(), Host, DriveView.Actions {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         Ui.init(this)
-        Theme.refresh(this, engine.prefs)
+        Theme.refresh(this, engine.prefs, engine.clock.read())
         build()
     }
 
@@ -253,7 +253,7 @@ class MainActivity : Activity(), Host, DriveView.Actions {
     }
 
     private fun update(force: Boolean = false) {
-        if (Theme.refresh(this, engine.prefs)) {
+        if (Theme.refresh(this, engine.prefs, engine.clock.read())) {
             build()
             return
         }
@@ -287,7 +287,7 @@ class MainActivity : Activity(), Host, DriveView.Actions {
 
     /** Theme or font changed in Settings: redraw everything in place. */
     private fun onThemeSetting() {
-        Theme.refresh(this, engine.prefs)
+        Theme.refresh(this, engine.prefs, engine.clock.read())
         build()
     }
 

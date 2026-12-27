@@ -38,7 +38,9 @@ class CarLinkHost(private val app: Context, private val engine: Engine) : CarLin
     override val huName = "Amaze Co-Pilot"
     override val version: String = BuildConfig.VERSION_NAME
 
-    override fun wall(): Long = System.currentTimeMillis()
+    override fun wall(): Long = engine.clock.now()
+
+    override fun onPhoneTime(wall: Long, zone: String?) = engine.onPhoneTime(wall, zone)
 
     override fun status() = CarLinkViews.status(engine.realSnapshot(), engine.serviceCopy(), wall(),
         engine.console.problems(wall() - 30 * 60_000L), engine.linkState.name.lowercase())
@@ -163,7 +165,8 @@ class CarLinkHost(private val app: Context, private val engine: Engine) : CarLin
         }
         val now = SystemClock.elapsedRealtime()
         val l = s.lifetime
-        if (l != null && now - lifeAt > 300_000) {
+        // Filed by date, so it waits until the date is known.
+        if (l != null && now - lifeAt > 300_000 && engine.clock.read().known) {
             val text = l.toString()
             if (text != lifeText) {
                 lifeAt = now

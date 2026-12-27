@@ -188,14 +188,14 @@ class PhoneServer(private val engine: Engine) {
         val s = engine.snapshot()
         val o = JSONObject()
         o.put("app", BuildConfig.VERSION_NAME)
-        o.put("wall", System.currentTimeMillis())
+        o.put("wall", engine.clock.now())
         o.put("esp", s.espConnected).put("obd", s.obdConnected).put("demo", s.demo).put("link", s.linkText)
         o.put("live", live(s))
         val t = s.t
         val tr = s.app.trip
         val last = s.app.lastDrive?.takeIf { t == null }
         if (last != null) o.put("trip", JSONObject()
-            .put("ended", last.startWallMs + (last.durationS * 1000).toLong()).put("start", last.startWallMs)
+            .put("ended", last.endWallMs).put("start", last.startWallMs)
             .put("km", last.km).put("l", last.litres).put("rs", last.rupees).put("cutPct", last.cutPct)
             .put("idleS", last.idleS).put("avg", last.kml).put("seconds", last.durationS)
             .put("lugging", last.lugging).put("harshAccel", last.harshAccel).put("harshBrake", last.harshBrake)

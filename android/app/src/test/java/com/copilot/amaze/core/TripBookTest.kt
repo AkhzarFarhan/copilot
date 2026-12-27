@@ -140,6 +140,108 @@ class TripBookTest {
         assertNull(book.current()!!.smooth)
     }
 
+    /** Telemetry at [now] (monotonic) and [wall], [km] into the ESP32's trip. */
+    private fun TripBook.at(now: Long, wall: Long, km: Double, source: TimeSource = TimeSource.UNIT) =
+        onTelemetry(t(km, km / 15), now, wall, "d", 105.0, null, null, source)
+
+    @Test fun aClockThatJumpsByYearsChangesNeitherTheLengthNorTheName() {
+        val reset = 1_262_304_000_000                                // 1 Jan 2010
+        val real = 1_798_365_600_000                                 // 27 Dec 2026
+        book.at(1_000, reset, 0.1, TimeSource.UNSET)
+        val name = book.current()!!.key
+        book.at(301_000, reset + 300_000, 3.0, TimeSource.UNSET)
+        assertEquals(TimeSource.UNSET, book.current()!!.clock)
+
+        book.at(601_000, real, 6.0, TimeSource.GPS)                  // GPS found: 16 years forward
+        fun check(r: TripRow, seconds: Double) {
+            assertEquals(name, r.key)
+            assertEquals(seconds, r.durationS, 0.0)
+            assertEquals(real - 600_000, r.startWallMs)
+            assertEquals(TimeSource.GPS, r.clock)
+        }
+        check(book.current()!!, 600.0)
+
+        // The app restarts and has only the reset clock for a while: the good start stays.
+        val again = TripBook().apply { load(book.toJson()) }
+        again.at(661_000, reset + 660_000, 6.5, TimeSource.UNSET)
+        check(again.current()!!, 660.0)
+        // Somebody sets the head unit's clock, still nothing moves.
+        again.at(721_000, real - 86_400_000, 7.0, TimeSource.UNIT)
+        check(again.current()!!, 720.0)
+        assertEquals(720.0, again.view(721_000, "d", 105.0).tripSeconds, 0.0)
+    }
+
+    @Test fun settingTheHeadUnitsClockMovesTheStartWithIt() {
+        book.at(0, 1_000_000_000, 0.1)
+        book.at(60_000, 1_000_060_000 - 3_600_000, 1.0)              // one hour back
+        assertEquals(1_000_000_000 - 3_600_000, book.current()!!.startWallMs)
+        assertEquals(60.0, book.current()!!.durationS, 0.0)
+        book.at(120_000, 1_000_120_000 - 3_600_000 + 5_000, 2.0)     // a few seconds are not worth a new date
+        assertEquals(1_000_000_000 - 3_600_000, book.current()!!.startWallMs)
+    }
+
+    @Test fun aHeadUnitRestartDuringTheDriveCountsItsPauseOnlyIfThatMakesSense() {
+        fun restarted(wallAfter: Long): TripRow {
+            val before = TripBook(boot = 7).apply { at(500_000, 1_000_000_000, 0.1); at(560_000, 1_000_060_000, 1.0) }
+            return TripBook(boot = 8).apply {
+                load(before.toJson())
+                at(900_000, wallAfter, 1.5)                          // a later monotonic time, but of another boot
+                at(910_000, wallAfter + 10_000, 1.6)
+            }.current()!!
+        }
+        assertEquals(60.0 + 90 + 10, restarted(1_000_150_000).durationS, 0.0)
+        assertEquals(60.0 + 10, restarted(1_000_060_000 - 500_000_000_000).durationS, 0.0)
+        assertEquals(60.0 + 10, restarted(1_000_060_000 + 500_000_000_000).durationS, 0.0)
+    }
+
+    @Test fun aDriveThatWasRunningWhenTheAppWasUpdatedKeepsItsIdentity() {
+        // As an older version saved it: no name, no length, no monotonic time.
+        val old = """{"v":1,"boots":5,"pending":false,"day":"d","last":{"km":4.0,"l":0.27,"rs":28,"cut":0,"idle":0,"clutch":0},
+            "row":{"start":1765600000000,"lastWall":1765600600000,"km":4.0,"l":0.27,"rs":28,"idle":0,"clutch":0}}"""
+        val b = TripBook { finished += it }.apply { load(old) }
+        assertEquals("1765600000000", b.current()!!.key)
+        assertEquals(600.0, b.current()!!.durationS, 0.0)
+        b.at(50_000, 1_765_600_660_000, 4.5)
+        b.at(110_000, 1_798_365_600_000, 5.0, TimeSource.GPS)
+        assertEquals("1765600000000", b.current()!!.key)             // the phone already knows it by its start
+        assertEquals(1_765_600_000_000, b.current()!!.startWallMs)
+        assertEquals(720.0, b.current()!!.durationS, 0.0)
+        assertNull(b.current()!!.clock)
+    }
+
+    @Test fun aDriveThatEndedBeforeTheTimeWasKnownIsDatedAfterwards() {
+        val real = 1_798_365_600_000
+        book.at(0, 1_262_304_000_000, 0.1, TimeSource.UNSET)
+        book.at(900_000, 1_262_304_900_000, 8.0, TimeSource.UNSET)
+        book.onBootInfo(2, tripRestored = false, again = false)      // parked for an hour, then key-on with GPS
+        book.at(4_500_000, real, 0.1, TimeSource.GPS)
+        val r = finished.single()
+        assertEquals(real - 4_500_000, r.startWallMs)
+        assertEquals(900.0, r.durationS, 0.0)
+        assertEquals(TimeSource.GPS, r.clock)
+        assertTrue(r.key != book.current()!!.key)
+    }
+
+    @Test fun linesBetweenKeyOnAndTheFirstNumbersBelongToNoDrive() {
+        book.at(0, 0, 0.1)
+        book.at(60_000, 60_000, 2.0)
+        book.onBootInfo(2, tripRestored = false, again = false)
+        val noNumbers = t(0.0, 0.0).copy(tripKm = null)
+        book.onTelemetry(noNumbers, 7_200_000, 7_200_000, "d", 105.0, 40.0, 900.0)
+        assertEquals(60.0, book.current()!!.durationS, 0.0)
+        assertEquals(7_140_000L, book.sinceLast(7_200_000, 7_200_000))
+        book.at(7_201_000, 7_201_000, 0.0)
+        assertEquals(60.0, finished.single().durationS, 0.0)
+        assertEquals(7_201_000, book.current()!!.startWallMs)
+    }
+
+    @Test fun todayIsNotResetWhileTheDateIsUnknown() {
+        repeat(6) { book.onTelemetry(t(1.0, 0.1, idle = it * 10.0, spd = 0.0), it * 200L, 0, "20261227", 100.0, null, 800.0) }
+        assertEquals(50.0, book.view(1_000, "", 100.0).todayIdleSeconds, 0.0)
+        assertEquals(50.0, book.view(1_200, "20261227", 100.0).todayIdleSeconds, 0.0)
+        assertEquals(0.0, book.view(1_400, "20261228", 100.0).todayIdleSeconds, 0.0)
+    }
+
     @Test fun fillResetsTheLedger() {
         book.onTelemetry(t(30.0, 2.0), 0, 0, "d", 105.0, null, null)
         book.onFill()
@@ -185,7 +287,7 @@ class TripGradeTest {
 
     @Test fun usualKmlSkipsTheReportedTrip() {
         val h = listOf(row(10.0, 90, l = 1.0, start = 3), row(12.0, 90, l = 1.0, start = 2), row(14.0, 90, l = 1.0, start = 1))
-        assertEquals(13.0, TripGrade.usualKml(h, exceptStart = 3)!!, 1e-9)
-        assertNull(TripGrade.usualKml(h.take(1), exceptStart = 0))
+        assertEquals(13.0, TripGrade.usualKml(h, exceptKey = "3")!!, 1e-9)
+        assertNull(TripGrade.usualKml(h.take(1), exceptKey = "0"))
     }
 }

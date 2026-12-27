@@ -5,6 +5,7 @@ import android.content.res.Configuration
 import android.graphics.Paint
 import android.graphics.Typeface
 import com.copilot.amaze.core.Sun
+import com.copilot.amaze.core.TrustedClock
 import com.copilot.amaze.engine.Prefs
 import kotlin.math.max
 import kotlin.math.min
@@ -51,7 +52,7 @@ object Theme {
         private set
 
     /** Picks the palette from the setting, the head unit's night mode and sunset. Returns true if it changed. */
-    fun refresh(context: Context, prefs: Prefs): Boolean {
+    fun refresh(context: Context, prefs: Prefs, time: TrustedClock.Reading): Boolean {
         val night = when (prefs.theme) {
             "light" -> false
             "dark" -> true
@@ -60,7 +61,7 @@ object Theme {
                 val lat = prefs.lastLat
                 val lon = prefs.lastLon
                 ui == Configuration.UI_MODE_NIGHT_YES ||
-                    (lat != null && lon != null && Sun.isNight(lat, lon, System.currentTimeMillis()))
+                    (lat != null && lon != null && time.known && Sun.isNight(lat, lon, time.wall))
             }
         }
         val next = if (night) NIGHT else DAY

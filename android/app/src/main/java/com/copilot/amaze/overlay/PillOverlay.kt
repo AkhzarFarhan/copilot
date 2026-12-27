@@ -67,7 +67,7 @@ class PillOverlay(service: Context, private val engine: Engine) {
             hide()
             return
         }
-        Theme.refresh(ctx, engine.prefs)
+        Theme.refresh(ctx, engine.prefs, engine.clock.read())
         val v = view ?: show() ?: return
         v.compact = engine.prefs.pillCompact
         v.bind(engine.snapshot())

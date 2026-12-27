@@ -48,7 +48,7 @@ object CarLink {
     fun trip(row: TripRow, demo: Boolean = false): Entry {
         fun habit(v: Any): Any = if (row.habitsKnown) v else JSONObject.NULL
         val score = TripGrade.score(row)
-        val end = row.startWallMs + Math.round(row.durationS * 1000)
+        val end = row.endWallMs
         val d = JSONObject()
             .put("startWall", row.startWallMs).put("endWall", end)
             .put("durationS", r(row.durationS, 0)).put("km", r(row.km, 2))
@@ -62,8 +62,10 @@ object CarLink {
             .put("smooth", row.smooth ?: JSONObject.NULL)
             .put("peakBrakeG", r(row.peakBrakeG, 2)).put("peakCornerG", r(row.peakCornerG, 2))
             .put("score", habit(score)).put("grade", habit(TripGrade.letter(score)))
+        row.tid?.let { d.put("tid", it) }
+        row.clock?.let { d.put("clock", it.key) }
         if (demo) d.put("demo", true)
-        return Entry("trip", "trip:${row.startWallMs}", end, d)
+        return Entry("trip", "trip:${row.key}", end, d)
     }
 
     fun fill(f: Store.Fill): Entry = Entry(

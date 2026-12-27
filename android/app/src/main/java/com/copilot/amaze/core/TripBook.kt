@@ -1,6 +1,7 @@
 package com.copilot.amaze.core
 
 import org.json.JSONObject
+import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -19,12 +20,24 @@ import kotlin.math.sqrt
  * A new drive starts when the values go down, when a key-on boot is seen, or
  * after `reset_trip`; the previous drive is then handed to [onTripFinished].
  *
+ * A drive has its own random name and its length is counted with Android's monotonic clock
+ * ([boot] tells whether that clock restarted), so a head-unit clock that jumps by years changes
+ * neither. Its start time is worked out again when a better clock becomes known.
+ *
  * Not thread-safe: call from one thread (the engine worker).
  */
-class TripBook(private val onTripFinished: (TripRow) -> Unit = {}) {
+class TripBook(
+    private val boot: Long = 0,
+    private val newId: () -> String = { UUID.randomUUID().toString().replace("-", "").take(12) },
+    private val onTripFinished: (TripRow) -> Unit = {}
+) {
 
     private class Row {
+        /** Null for a drive that was already running when this version was installed. */
+        var tid: String? = null
         var startWall = 0L
+        var clock: TimeSource? = null
+        var durMs = 0L
         var lastWall = 0L
         var km = 0.0
         var litres = 0.0
@@ -51,14 +64,15 @@ class TripBook(private val onTripFinished: (TripRow) -> Unit = {}) {
 
         fun toRow() = TripRow(
             startWallMs = startWall,
-            durationS = ((lastWall - startWall) / 1000.0).coerceAtLeast(0.0),
+            durationS = durMs / 1000.0,
             km = km, litres = litres, rupees = rupees, idleS = idleS,
             cutPct = if (movingS > 1) (cutMovingS / movingS * 100).coerceIn(0.0, 100.0) else 0.0,
             clutchKj = clutch, maxCoolant = maxEct, p1 = p1, p2 = p2, p3 = p3,
             harshAccel = harshAccel, harshBrake = harshBrake, lugging = lugging, idleLitres = idleLitres,
             smooth = smooth(),
             peakBrakeG = peakBrake.takeIf { gN > 0 },
-            peakCornerG = peakCorner.takeIf { gN > 0 && it > 0 }
+            peakCornerG = peakCorner.takeIf { gN > 0 && it > 0 },
+            tid = tid, clock = clock
         )
     }
 
@@ -71,6 +85,9 @@ class TripBook(private val onTripFinished: (TripRow) -> Unit = {}) {
     private var last: Totals? = null
     private var boots: Long? = null
     private var pendingNewTrip = false
+    /** When the last telemetry came ([boot]'s monotonic clock), and in which boot that was. */
+    private var lastEl: Long? = null
+    private var lastBoot = 0L
 
     var fuelSinceFillL = 0.0
         private set
@@ -117,8 +134,14 @@ class TripBook(private val onTripFinished: (TripRow) -> Unit = {}) {
         dirty = true
     }
 
-    fun onTelemetry(t: Telemetry, now: Long, wall: Long, day: String, price: Double, ect: Double?, rpm: Double?) {
+    /** [now] is monotonic, [wall] the time of day and [source] where that comes from. */
+    fun onTelemetry(
+        t: Telemetry, now: Long, wall: Long, day: String, price: Double, ect: Double?, rpm: Double?,
+        source: TimeSource = TimeSource.UNIT
+    ) {
         rollDay(day)
+        val gap = sinceLast(now, wall)
+        var started = false
         val dt = if (lastTeleMs >= 0) ((now - lastTeleMs) / 1000.0).coerceIn(0.0, 1.0) else 0.0
         lastTeleMs = now
 
@@ -127,7 +150,10 @@ class TripBook(private val onTripFinished: (TripRow) -> Unit = {}) {
             val cur = Totals(km, t.tripL ?: 0.0, t.tripRs ?: 0.0, t.cutKm ?: 0.0, t.idleS ?: 0.0, t.clutchKj ?: 0.0)
             val prev = last
             val reset = prev != null && (cur.km < prev.km - 0.05 || cur.l < prev.l - 0.01 || cur.idle < prev.idle - 2.0)
-            if (pendingNewTrip || prev == null || reset || row == null) startTrip(wall)
+            if (pendingNewTrip || prev == null || reset || row == null) {
+                startTrip(now, wall, source)
+                started = true
+            }
             val base = last ?: ZERO
             val r = row!!
             val dKm = (cur.km - base.km).coerceAtLeast(0.0)
@@ -143,8 +169,13 @@ class TripBook(private val onTripFinished: (TripRow) -> Unit = {}) {
             kmSinceFill += dKm
             last = cur
         }
+        if (pendingNewTrip) return          // the old drive is over, the new one has no numbers yet
+        lastEl = now
+        lastBoot = boot
         val r = row ?: return
+        if (!started) r.durMs += gap ?: 0
         r.lastWall = wall
+        stamp(r, wall, source)
         ect?.let { r.maxEct = maxOf(r.maxEct ?: it, it) }
 
         val spd = t.spd
@@ -218,7 +249,7 @@ class TripBook(private val onTripFinished: (TripRow) -> Unit = {}) {
             idleRupeesPerMin = idleRupeesPerMin(price),
             todayIdleSeconds = todayIdleS,
             todayIdleRupees = todayIdleRs + if (stopActive) stopRupees else 0.0,
-            tripSeconds = r?.let { ((it.lastWall - it.startWall) / 1000.0).coerceAtLeast(0.0) } ?: 0.0,
+            tripSeconds = (r?.durMs ?: 0) / 1000.0,
             movingSeconds = r?.movingS ?: 0.0,
             cutMovingSeconds = r?.cutMovingS ?: 0.0,
             lugging = r?.lugging ?: 0,
@@ -240,13 +271,33 @@ class TripBook(private val onTripFinished: (TripRow) -> Unit = {}) {
     /** ₹ per minute at the current idle (from the latest L/h while stopped). */
     fun idleRupeesPerMin(price: Double): Double? = stopLph?.takeIf { stopActive }?.let { it * price / 60.0 }
 
-    private fun startTrip(wall: Long) {
+    /**
+     * Ms since the last telemetry. After a restart of the head unit only the time of day is left
+     * to tell, so then it counts only when it makes sense (up to half an hour). Null: unknown.
+     */
+    fun sinceLast(now: Long, wall: Long): Long? =
+        measured(now) ?: row?.let { wall - it.lastWall }?.takeIf { it in 0..MAX_WALL_GAP_MS }
+
+    private fun measured(now: Long): Long? = lastEl?.let { now - it }?.takeIf { lastBoot == boot && it >= 0 }
+
+    /** Works out the start again when [source] is better than what it came from, or that clock was corrected. */
+    private fun stamp(r: Row, wall: Long, source: TimeSource) {
+        val old = r.clock ?: return
+        val start = wall - r.durMs
+        if (source > old || (source == old && abs(start - r.startWall) > CLOCK_MOVED_MS)) {
+            r.startWall = start
+            r.clock = source
+        }
+    }
+
+    private fun startTrip(now: Long, wall: Long, source: TimeSource) {
         row?.let { old ->
             endStop()
+            measured(now)?.let { stamp(old, wall - it, source) }     // it may have ended before the time was known
             val finished = old.toRow()
             if (finished.km >= 0.1 || finished.durationS >= 120) onTripFinished(finished)
         }
-        row = Row().apply { startWall = wall; lastWall = wall }
+        row = Row().apply { tid = newId(); startWall = wall; lastWall = wall; clock = source }
         last = null
         pendingNewTrip = false
         stopActive = false
@@ -304,8 +355,9 @@ class TripBook(private val onTripFinished: (TripRow) -> Unit = {}) {
         if (abs(s) > r.peakCorner) r.peakCorner = abs(s)
     }
 
+    /** An empty [day] means that the date isn't known. */
     private fun rollDay(day: String) {
-        if (day == dayKey) return
+        if (day.isEmpty() || day == dayKey) return
         if (dayKey.isNotEmpty()) {
             todayIdleS = 0.0
             todayIdleRs = 0.0
@@ -329,8 +381,10 @@ class TripBook(private val onTripFinished: (TripRow) -> Unit = {}) {
             o.put("last", JSONObject().put("km", it.km).put("l", it.l).put("rs", it.rs)
                 .put("cut", it.cut).put("idle", it.idle).put("clutch", it.clutch))
         }
+        lastEl?.let { o.put("lastEl", it).put("lastBoot", lastBoot) }
         row?.let {
             o.put("row", JSONObject()
+                .put("tid", it.tid ?: JSONObject.NULL).put("clock", it.clock?.key ?: JSONObject.NULL).put("durMs", it.durMs)
                 .put("start", it.startWall).put("lastWall", it.lastWall)
                 .put("km", it.km).put("l", it.litres).put("rs", it.rupees).put("idle", it.idleS)
                 .put("clutch", it.clutch).put("moving", it.movingS).put("cutMoving", it.cutMovingS)
@@ -355,10 +409,15 @@ class TripBook(private val onTripFinished: (TripRow) -> Unit = {}) {
             Totals(it.num("km") ?: 0.0, it.num("l") ?: 0.0, it.num("rs") ?: 0.0,
                 it.num("cut") ?: 0.0, it.num("idle") ?: 0.0, it.num("clutch") ?: 0.0)
         }
+        lastEl = o.long("lastEl")
+        lastBoot = o.long("lastBoot") ?: 0L
         row = o.optJSONObject("row")?.let {
             Row().apply {
+                tid = it.str("tid")
+                clock = TimeSource.of(it.str("clock"))
                 startWall = it.long("start") ?: 0L
                 lastWall = it.long("lastWall") ?: startWall
+                durMs = it.long("durMs") ?: (lastWall - startWall).coerceAtLeast(0L)
                 km = it.num("km") ?: 0.0
                 litres = it.num("l") ?: 0.0
                 rupees = it.num("rs") ?: 0.0
@@ -395,5 +454,7 @@ class TripBook(private val onTripFinished: (TripRow) -> Unit = {}) {
         private const val FY_BIAS_SAMPLES = 150.0
         /** Ignore readings beyond this (bumps, a knocked sensor). */
         private const val G_CLAMP = 1.2
+        private const val MAX_WALL_GAP_MS = 30 * 60_000L
+        private const val CLOCK_MOVED_MS = 60_000L
     }
 }

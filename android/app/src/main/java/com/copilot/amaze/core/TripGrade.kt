@@ -26,14 +26,14 @@ object TripGrade {
     }
 
     /** km/L over up to 20 earlier trips with enough fuel used, or null. */
-    fun usualKml(history: List<TripRow>, exceptStart: Long): Double? {
-        val rows = history.filter { it.startWallMs != exceptStart && it.litres >= 0.2 }.take(20)
+    fun usualKml(history: List<TripRow>, exceptKey: String): Double? {
+        val rows = history.filter { it.key != exceptKey && it.litres >= 0.2 }.take(20)
         val l = rows.sumOf { it.litres }
         return if (rows.size >= 2 && l >= 0.5) rows.sumOf { it.km } / l else null
     }
 
     fun report(row: TripRow, finished: Boolean, history: List<TripRow>): TripReport {
         val s = score(row)
-        return TripReport(row, finished, usualKml(history, row.startWallMs), s, letter(s))
+        return TripReport(row, finished, usualKml(history, row.key), s, letter(s))
     }
 }

@@ -2,6 +2,7 @@ package com.copilot.amaze.engine
 
 import android.content.Context
 import android.net.Uri
+import android.os.SystemClock
 import com.copilot.amaze.audio.AlertPlayer
 import java.io.File
 import java.io.FileOutputStream
@@ -30,11 +31,16 @@ class Welcome(private val app: Context, private val prefs: Prefs, private val pl
         get() = prefs.getLong("welcome_on") != 0L
         set(v) = prefs.putLong("welcome_on", if (v) 1 else 0)
 
+    private var playedAt = Long.MIN_VALUE / 2
+
     fun onKeyOn() {
         if (!enabled || !hasFile) return
+        val mono = SystemClock.elapsedRealtime()
         val now = System.currentTimeMillis()
         val last = prefs.getLong("welcome_last") ?: 0L
-        if (now - last in 0 until 5 * 60_000L) return
+        // The second check is for a restarted app; the first also holds when the head unit's clock is set meanwhile.
+        if (mono - playedAt < AGAIN_MS || now - last in 0 until AGAIN_MS) return
+        playedAt = mono
         prefs.putLong("welcome_last", now)
         player.playFile(file, MAX_MS)
     }
@@ -78,5 +84,6 @@ class Welcome(private val app: Context, private val prefs: Prefs, private val pl
     companion object {
         /** Long files are cut after 20 s. */
         const val MAX_MS = 20_000L
+        private const val AGAIN_MS = 5 * 60_000L
     }
 }

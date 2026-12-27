@@ -56,8 +56,8 @@ later impostor. The code is not a defence against an active attacker during the 
 
 | Dir | `t` | Fields | Reply / notes |
 | :-: | :--- | :--- | :--- |
-| P→H | `hello` | `v` (1), `app`, `ver`, `phone`, `token`? | `welcome`. `v` < 1 gets `err version` and the connection closes |
-| H→P | `welcome` | `v`, `hu` (stable id), `name`, `ver`, `wall` (head-unit clock, ms), `seqHead`, `paired`, `caps[]` | `paired:false` = no or unknown token: pair, or nothing else is allowed. `caps` lists optional features (now `"diag"`); missing on older head units = none |
+| P→H | `hello` | `v` (1), `app`, `ver`, `phone`, `token`?, `wall`?, `tz`? | `welcome`. `v` < 1 gets `err version` and the connection closes. `wall` (the phone's clock, ms) and `tz` (its time zone, such as `Asia/Kolkata`): since 27 Dec 2026, see 3.2 |
+| H→P | `welcome` | `v`, `hu` (stable id), `name`, `ver`, `wall` (the head unit's best time, ms; see 3.2), `seqHead`, `paired`, `caps[]` | `paired:false` = no or unknown token: pair, or nothing else is allowed. `caps` lists optional features (now `"diag"`); missing on older head units = none |
 | P→H | `pair` | `code`, `phoneName` | `paired` or `err` (`bad_code`, `locked` + `retryInS`, `pairing_closed`, `denied`, `hello_first`) |
 | H→P | `paired` | `token`, `phone` (id), `seqHead` | The phone is signed in on this connection from now on |
 | P→H | `pull` | `after`, `max` (1–200) | `batch` |
@@ -96,6 +96,14 @@ Report text: header lines (app, Android, device, ESP32 firmware / boot / reset, 
                   → Is the scanner plugged in and the ignition ON? …
 ```
 
+### 3.2 Whose clock
+
+A head unit's own clock can be hours or years off (battery unplugged, wrong time zone). So the head-unit
+app takes the time of day from GPS, else from a paired phone's `hello`, else from the head unit, and every
+`wall` it sends is that time. The phone's time counts only after its token was accepted. If the phone and
+the head unit agree with each other but not with GPS, the phone's time wins (some GPS chips report a wrong
+date). `tz` is only used to show times on the head unit's screen.
+
 ---
 
 ## 4. The journal (what `pull` returns)
@@ -114,7 +122,7 @@ Item: `{"seq":7,"kind":"trip","rid":"trip:1765600000000","wall":1765601520400,"d
 
 | `kind` | `rid` | `data` |
 | :--- | :--- | :--- |
-| `trip` | `trip:<startWall>` | `startWall`, `endWall`, `durationS`, `km`, `litres`, `rupees`, `idleS`, `cutPct`, `clutchKj`, `maxCoolant`, `p1`, `p2`, `p3` (alert counts by priority), `totalKmEnd` (ESP32 lifetime km at the end; `null` for trips saved before this version), `idleLitres`, `lugging`, `harshAccel`, `harshBrake`, `smooth` (0–100), `peakBrakeG`, `peakCornerG`, `score` (0–100), `grade` (`A`–`E`), `demo`? See "Trip summary" below |
+| `trip` | `trip:<tid>`, or `trip:<startWall>` for drives from before `tid` | `startWall`, `endWall`, `durationS`, `km`, `litres`, `rupees`, `idleS`, `cutPct`, `clutchKj`, `maxCoolant`, `p1`, `p2`, `p3` (alert counts by priority), `totalKmEnd` (ESP32 lifetime km at the end; `null` for trips saved before this version), `idleLitres`, `lugging`, `harshAccel`, `harshBrake`, `smooth` (0–100), `peakBrakeG`, `peakCornerG`, `score` (0–100), `grade` (`A`–`E`), `tid`? (the drive's random name), `clock`? (where `startWall` comes from: `gps`, `phone`, `unit` = the head unit's own clock, `unset` = that clock was reset), `demo`? See "Trip summary" below |
 | `fill` | `fill:<wall>` | `litres`, `price` (₹/L), `kmSinceFill`, `full`, `realKml`, `newCal`, `totalKm` |
 | `service` | `svc:<key>:<wall>` | `key` (`oil`, `air`, `brake`, `coolant`, `battery`), `title`, `km` |
 | `dtc` | `dtc:<code>:<firstSeen>` | `code`, `text`, `state` (`pending` / `stored` / `cleared`), `firstSeen` |
@@ -129,6 +137,11 @@ fuel burnt and its cost at the price set on the head unit. Average (`km / litres
 clutch heat per km are left to the phone. `lugging`, `harshAccel`, `harshBrake`, `idleLitres`, `score` and
 `grade` are `null` for trips saved before they were counted; `smooth` and the peak g values are `null` without
 the motion sensor. When a head-unit update adds trip fields, it journals the saved trips once more.
+
+**A drive's date can be corrected.** When a better clock turns up during a drive (or before the next one),
+the head unit works out `startWall` and `endWall` again and journals the drive once more under the same
+`rid`. `durationS` never depends on the time of day. So the phone must take the newest `startWall` and
+`endWall`, even when they are earlier than what it has.
 
 **`total_km` is the ESP32's counter, not the dashboard odometer.** The phone keeps its own offset
 (dashboard − `total_km`) to turn it into odometer readings.
@@ -158,7 +171,8 @@ All in the app's private storage, `files/copilot/carlink/`:
 
 The console itself is `files/copilot/console.jsonl` (the last 400 entries).
 
-`trips.csv` and `fills.csv` gained a last column, `total_km`; rows written before it still parse.
+`trips.csv` and `fills.csv` gained a last column, `total_km`; rows written before it still parse. `trips.csv`
+now ends with `trip_id` and `clock` (the record's `tid` and `clock`), empty in older rows.
 
 ---
 
@@ -175,6 +189,8 @@ The console itself is `files/copilot/console.jsonl` (the last 400 entries).
 * `{"tick":ms}` the head unit's monotonic clock moves to `ms` (pairing lock, live pushes);
 * `{"journal":{…}}` a new record is journaled on the head unit;
 * `{"expect":{…}}` checks: `journalSize`, `phones`, `closed`.
+
+After a paired `hello` with a `wall`, the head unit in the fixture shows that time.
 
 `records.ndjson` gives the exact `kind` / `rid` / `wall` / `data` the head unit produces for known inputs
 (see `CarLinkFixturesTest`).

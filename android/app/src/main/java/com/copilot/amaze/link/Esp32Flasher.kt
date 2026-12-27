@@ -112,7 +112,7 @@ object Esp32Flasher {
         image: ByteArray,
         offset: Int = BundledFirmware.DEFAULT_OFFSET,
         targetBaud: Int = DEFAULT_FLASH_BAUD,
-        clock: () -> Long = System::currentTimeMillis,
+        clock: () -> Long = { System.nanoTime() / 1_000_000 },     // not the time of day: that may be corrected while flashing
         sleep: (Long) -> Unit = Thread::sleep,
         onProgress: (Progress) -> Unit = {},
         log: (String) -> Unit = {}

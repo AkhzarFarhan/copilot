@@ -1,6 +1,7 @@
 package com.copilot.amaze.engine
 
 import com.copilot.amaze.core.Telemetry
+import com.copilot.amaze.core.TimeSource
 import com.copilot.amaze.core.TripBook
 import com.copilot.amaze.core.TripRow
 import org.json.JSONObject
@@ -164,6 +165,34 @@ class TripSaverTest {
         File(dir, "trips.csv").writeText("")
         val rows = App(dir).saver.history
         assertEquals(listOf(3.0, 2.0), rows.map { Math.round(it.km * 10) / 10.0 })
+    }
+
+    @Test fun drivesStayInDrivingOrderWhenTheClockGoesBackYears() {
+        val dir = tmp.newFolder()
+        val real = 1_798_365_600_000
+        val reset = 1_262_304_000_000
+        fun App.go(boot: Long, from: Long, wall: Long, source: TimeSource, km: Double) {
+            boot(boot)
+            for (i in 0..10) {
+                val o = JSONObject().put("trip_km", km * i / 10).put("trip_l", km * i / 180).put("spd", 40.0)
+                book.onTelemetry(Telemetry.from(o), from + i * 60_000L, wall + i * 60_000L, "d", 105.0, 90.0, 2000.0, source)
+                saver.tick(from + i * 60_000L)
+            }
+            engineOff()
+        }
+        val a = App(dir)
+        a.go(1, 0, real, TimeSource.GPS, 5.0)
+        a.go(2, 7_200_000, reset, TimeSource.UNSET, 6.0)             // the battery was changed
+        val b = App(dir)
+        assertEquals(listOf(6.0, 5.0), b.saver.history.map { it.km })
+        assertEquals(listOf(600.0, 600.0), b.saver.history.map { it.durationS })
+        assertEquals(listOf(reset, real), b.saver.history.map { it.startWallMs })
+        // Next key-on, now with GPS: the second drive gets its true date and stays one drive, second in order.
+        b.go(3, 10_800_000, real + 10_800_000, TimeSource.GPS, 7.0)
+        val rows = Store(dir).trips()
+        assertEquals(listOf(7.0, 6.0, 5.0), rows.map { it.km })
+        assertEquals(listOf(real + 10_800_000, real + 7_200_000, real), rows.map { it.startWallMs })
+        assertEquals("the phone gets the corrected drive under the same name", rows[1].key, b.sent.last { it.km == 6.0 }.key)
     }
 
     @Test fun fillsAreAppendedAndSeenAtOnce() {

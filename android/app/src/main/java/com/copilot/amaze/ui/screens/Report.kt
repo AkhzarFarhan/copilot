@@ -10,7 +10,7 @@ import com.copilot.amaze.engine.Store
 /** Plain-text mechanic report (plan 10.4). */
 object Report {
     fun build(s: Snapshot, engine: Engine): String = buildString {
-        val now = System.currentTimeMillis()
+        val now = engine.clock.now()
         appendLine("AMAZE CO-PILOT — VEHICLE REPORT")
         appendLine("Honda Amaze 1.2 i-VTEC (L12B3), petrol, manual")
         appendLine("Date: ${Store.dateTime(now)}")

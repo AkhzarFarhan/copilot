@@ -10,6 +10,8 @@ interface CarLinkBackend {
     val version: String
     /** Wall clock (ms since 1970); `welcome.wall` lets the phone see clock skew. */
     fun wall(): Long
+    /** A paired phone said what time it is and, maybe, its time zone. */
+    fun onPhoneTime(wall: Long, zone: String?) {}
     /** The `status` reply body: lifetime counters, service due, fault codes, battery, links. */
     fun status(): JSONObject
     /** The `snap` body, or null when there is nothing live to show. */
@@ -103,6 +105,9 @@ class CarLinkSession(
         }
         helloDone = true
         phone = phones.byToken(m.optString("token").takeIf { it.isNotEmpty() })
+        if (phone != null) (m.opt("wall") as? Number)?.let { w ->
+            backend.onPhoneTime(w.toLong(), (m.opt("tz") as? String)?.takeIf { it.length <= 64 })
+        }
         reply("welcome", id, JSONObject()
             .put("v", CarLink.VERSION).put("hu", backend.huId).put("name", backend.huName)
             .put("ver", backend.version).put("wall", backend.wall()).put("seqHead", journal.head())

@@ -2,6 +2,7 @@ package com.copilot.amaze.engine
 
 import android.content.Context
 import com.copilot.amaze.core.SafeFile
+import com.copilot.amaze.core.TimeSource
 import com.copilot.amaze.core.TripRow
 import java.io.File
 import java.text.SimpleDateFormat
@@ -117,7 +118,7 @@ class Store(
 
     companion object {
         private const val TRIPS_HEADER = "start_ms,duration_s,km,litres,rupees,idle_s,fuel_cut_pct,clutch_kj,max_coolant_c,p1,p2,p3,total_km," +
-            "harsh_accel,harsh_brake,lugging,idle_litres,smooth,peak_brake_g,peak_corner_g\n"
+            "harsh_accel,harsh_brake,lugging,idle_litres,smooth,peak_brake_g,peak_corner_g,trip_id,clock\n"
         private const val FILLS_HEADER = "time_ms,litres,price_per_l,km_since_fill,full,real_kml,new_fuel_cal,total_km\n"
 
         internal fun upsertTripText(existingText: String?, r: TripRow, maxRows: Int = 500): String {
@@ -138,13 +139,18 @@ class Store(
 
         private fun f(fmt: String, v: Double) = fmt.format(Locale.US, v)
 
-        /** One trips.csv line. Column 13 (totalKm) was added for Car Link; columns 14–20 (habits, smoothness, peak g) for the trip report. Older rows have fewer. */
+        /**
+         * One trips.csv line. Column 13 (totalKm) was added for Car Link; columns 14–20 (habits, smoothness,
+         * peak g) for the trip report; 21–22 (the trip's name, its clock) for units whose clock jumps.
+         * Older rows have fewer.
+         */
         fun tripLine(r: TripRow): String = listOf(
             r.startWallMs, f("%.0f", r.durationS), f("%.2f", r.km), f("%.3f", r.litres), f("%.0f", r.rupees),
             f("%.0f", r.idleS), f("%.1f", r.cutPct), f("%.0f", r.clutchKj), r.maxCoolant?.let { f("%.0f", it) } ?: "",
             r.p1, r.p2, r.p3, r.totalKm?.let { f("%.1f", it) } ?: "",
             r.harshAccel, r.harshBrake, r.lugging, f("%.3f", r.idleLitres), r.smooth ?: "",
-            r.peakBrakeG?.let { f("%.2f", it) } ?: "", r.peakCornerG?.let { f("%.2f", it) } ?: ""
+            r.peakBrakeG?.let { f("%.2f", it) } ?: "", r.peakCornerG?.let { f("%.2f", it) } ?: "",
+            r.tid ?: "", r.clock?.key ?: ""
         ).joinToString(",")
 
         fun parseTrip(line: String): TripRow? {
@@ -165,7 +171,9 @@ class Store(
                 smooth = c.getOrNull(17)?.toIntOrNull(),
                 peakBrakeG = c.getOrNull(18)?.toDoubleOrNull(),
                 peakCornerG = c.getOrNull(19)?.toDoubleOrNull(),
-                habitsKnown = c.size > 16
+                habitsKnown = c.size > 16,
+                tid = c.getOrNull(20)?.takeIf { it.isNotEmpty() },
+                clock = TimeSource.of(c.getOrNull(21))
             )
         }
 

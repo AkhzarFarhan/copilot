@@ -57,6 +57,8 @@ class LinkDoctor(private val console: Console, private val wall: () -> Long) {
                 "If Android killed it, exclude Co-Pilot from battery optimisation and add it to the head unit's auto-start / keep-alive list."),
             "app_crash" to Text("APP", 'E', "The app crashed.", "The stack trace above helps find why: send this log."),
             "app_start" to Text("APP", 'I', "The app started."),
+            "clock_wrong" to Text("APP", 'W', "The head unit's clock is wrong, so the time from GPS or the phone is used.",
+                "Set the date, time and time zone in Android's settings. Trips are dated correctly either way, but a clock that is months off blocks app updates."),
             "file_recovered" to Text("APP", 'W', "A saved file was damaged, so its previous copy is used.",
                 "The power probably went while the app was saving. At most the last few seconds are missing."),
             "file_lost" to Text("APP", 'W', "A saved file was damaged and had no copy.",

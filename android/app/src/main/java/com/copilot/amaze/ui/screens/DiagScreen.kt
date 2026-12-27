@@ -26,6 +26,7 @@ import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 
 /** Diagnostics (plan 9.9, spec 5.8): ESP32 and app counters in monospace. */
 @SuppressLint("ViewConstructor")
@@ -87,7 +88,7 @@ class DiagScreen(host: Host) : Screen(host) {
             b.done()
         }
         val save = button("Save full log") { b ->
-            val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+            val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date(host.engine.clock.now()))
             host.exportText("copilot-report-$stamp.txt", host.engine.fullLogText())
             b.done()
         }
@@ -161,6 +162,7 @@ class DiagScreen(host: Host) : Screen(host) {
         appRows += Triple("status round trip", c.lastRoundTripMs?.let { "$it ms" } ?: Fmt.DASH, false)
         appRows += Triple("audio / speech", "${if (s.app.audioReady) "ready" else "not ready"} / ${when (s.app.ttsReady) { true -> "ready"; false -> "missing"; null -> "starting" }}",
             !s.app.audioReady || s.app.ttsReady == false)
+        appRows += Triple("clock", host.engine.clock.describe(), host.engine.clockWrong)
         appRows += Triple("gps", s.app.gps?.let { "${Fmt.int(it.accuracyM)} m · ${it.ageMs / 1000} s ago" } ?: "no fix", false)
         appRows += Triple("recording", if (s.recording) "yes" else "no", false)
         table(app, appRows)
@@ -182,6 +184,7 @@ class DiagScreen(host: Host) : Screen(host) {
         val v = console.version
         if (v == consoleShown) return
         consoleShown = v
+        clock.timeZone = TimeZone.getDefault()
         val all = console.entries()
         val e = all.count { it.lvl == 'E' }
         val w = all.count { it.lvl == 'W' }

@@ -20,7 +20,7 @@ import java.util.concurrent.TimeUnit
  * asked. If the writer falls behind, whole chunks are dropped and counted;
  * appending never blocks.
  */
-class SessionLogger(context: Context, @Volatile var capMb: Int) {
+class SessionLogger(context: Context, @Volatile var capMb: Int, private val clock: () -> Long) {
     val dir: File = File(context.getExternalFilesDir(null) ?: context.filesDir, "logs").apply { mkdirs() }
 
     private class Msg(val buf: ByteArray?, val len: Int, val close: Boolean = false, val deleteAll: Boolean = false)
@@ -106,6 +106,8 @@ class SessionLogger(context: Context, @Volatile var capMb: Int) {
             }
             if (m.close) {
                 try { out?.close() } catch (_: Exception) { }
+                // The oldest files are deleted first, so a wrong head-unit clock must not make a new one look old.
+                if (out != null) currentName?.let { File(dir, it).setLastModified(clock()) }
                 out = null
                 fileOpen = false
                 currentName = null
@@ -116,7 +118,7 @@ class SessionLogger(context: Context, @Volatile var capMb: Int) {
             val buf = m.buf ?: continue
             try {
                 if (out == null) {
-                    val name = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) + ".jsonl"
+                    val name = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(clock())) + ".jsonl"
                     out = BufferedOutputStream(FileOutputStream(File(dir, name), true), 64 * 1024)
                     currentName = name
                     fileOpen = true

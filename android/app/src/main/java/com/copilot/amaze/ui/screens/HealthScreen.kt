@@ -101,7 +101,7 @@ class HealthScreen(host: Host) : Screen(host) {
         report.addView(Kit.caption(ctx, "Codes with plain-English names, freeze frame, misfires, trims, battery and recent alerts."), Kit.lp(topDp = 4))
         val share = button("Share report") { host.shareText("Amaze Co-Pilot report", Report.build(host.snapshot(), host.engine)) ; it.done() }
         val save = button("Save as file") {
-            host.exportText("amaze_report_" + Store.dayKey(System.currentTimeMillis()) + ".txt", Report.build(host.snapshot(), host.engine))
+            host.exportText("amaze_report_" + Store.dayKey(host.engine.clock.now()) + ".txt", Report.build(host.snapshot(), host.engine))
         }
         report.addView(buttonRow(share, save), Kit.lp(topDp = 16))
         parkedOnly.addView(report, Kit.lp(topDp = 16))
@@ -192,7 +192,7 @@ class HealthScreen(host: Host) : Screen(host) {
             ServiceSchedule.ITEMS.forEachIndexed { i, item ->
                 if (i > 0) box.addView(Kit.divider(ctx))
                 val rec = host.engine.service[item.key]
-                val st = ServiceSchedule.status(item, rec?.first, rec?.second, System.currentTimeMillis(), total, severe)
+                val st = ServiceSchedule.status(item, rec?.first, rec?.second, host.engine.clock.now(), total, severe)
                 val row = Kit.row(ctx).apply { minimumHeight = Ui.dp(72) }
                 val left = Kit.col(ctx)
                 left.addView(Kit.text(ctx, item.title, 20f, Theme.p.ink))
