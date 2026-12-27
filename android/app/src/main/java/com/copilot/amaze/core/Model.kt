@@ -174,6 +174,8 @@ data class TripView(
 }
 
 /** One finished (or in-progress) drive for the trip history. */
+data class Place(val lat: Double, val lon: Double)
+
 data class TripRow(
     val startWallMs: Long,
     val durationS: Double,
@@ -202,7 +204,10 @@ data class TripRow(
     /** The trip's own random name; null in rows saved before it existed. */
     val tid: String? = null,
     /** Which clock the start time comes from; null in rows saved before it was noted. */
-    val clock: TimeSource? = null
+    val clock: TimeSource? = null,
+    /** Where the trip began and ended, if GPS knew. For this app only: never sent, shared or exported. */
+    val from: Place? = null,
+    val to: Place? = null
 ) {
     val kml: Double? get() = if (litres >= 0.05) km / litres else null
 

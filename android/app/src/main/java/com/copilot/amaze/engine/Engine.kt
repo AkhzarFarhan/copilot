@@ -629,6 +629,7 @@ class Engine(private val app: Context) {
 
     private fun processFix(s: Session, f: Fix, now: Long) {
         val wall = clock.now()
+        s.book.onFix(f.lat, f.lon, f.accuracyM, now)
         val w = s.road.onFix(f.lat, f.lon, f.bearing, f.speedKmh, now, wall)
         if (w != null) {
             s.roadWarn = w.point

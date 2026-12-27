@@ -1,5 +1,6 @@
 package com.copilot.amaze.core
 
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 import kotlin.math.abs
@@ -59,6 +60,8 @@ class TripBook(
         var peakBrake = 0.0
         var peakAccel = 0.0
         var peakCorner = 0.0
+        var from: Place? = null
+        var to: Place? = null
 
         fun smooth(): Int? = if (gN >= MIN_G_SAMPLES) (gSmooth * 100.0 / gN).roundToInt() else null
 
@@ -72,7 +75,7 @@ class TripBook(
             smooth = smooth(),
             peakBrakeG = peakBrake.takeIf { gN > 0 },
             peakCornerG = peakCorner.takeIf { gN > 0 && it > 0 },
-            tid = tid, clock = clock
+            tid = tid, clock = clock, from = from, to = to
         )
     }
 
@@ -88,6 +91,8 @@ class TripBook(
     /** When the last telemetry came ([boot]'s monotonic clock), and in which boot that was. */
     private var lastEl: Long? = null
     private var lastBoot = 0L
+    /** Where the drive before this one ended: the car is still there when the next one begins. */
+    private var parkedAt: Place? = null
 
     var fuelSinceFillL = 0.0
         private set
@@ -100,6 +105,8 @@ class TripBook(
 
     // Transient (not persisted)
     private var lastTeleMs = -1L
+    private var fix: Place? = null
+    private var fixMs = 0L
     private var stopActive = false
     private var stopStartMs = 0L
     private var stopLitres = 0.0
@@ -206,6 +213,27 @@ class TripBook(
         dirty = true
     }
 
+    /**
+     * A GPS position. The drive ends at the last one while the engine runs. It begins at one from
+     * its first 300 m; if GPS wakes up later than that, where the car was parked, unless it can't
+     * have come from there. Otherwise its start stays unknown.
+     */
+    fun onFix(lat: Double, lon: Double, accuracyM: Double?, now: Long) {
+        if (accuracyM != null && accuracyM > MAX_FIX_M) return
+        val here = Place(lat, lon)
+        fix = here
+        fixMs = now
+        val r = row ?: return
+        if (pendingNewTrip || (measured(now) ?: Long.MAX_VALUE) > LIVE_MS) return
+        if (r.from == null) {
+            val parked = parkedAt
+            if (r.km <= NEAR_START_KM) r.from = here
+            else if (parked != null && RoadMemory.distance(parked.lat, parked.lon, lat, lon) / 1000 <= r.km * 1.05 + NEAR_START_KM) r.from = parked
+        }
+        r.to = here
+        dirty = true
+    }
+
     /** Telemetry stopped (ELM327 or ESP32 lost): close the current stop. */
     fun onDataLost() {
         endStop()
@@ -296,8 +324,13 @@ class TripBook(
             measured(now)?.let { stamp(old, wall - it, source) }     // it may have ended before the time was known
             val finished = old.toRow()
             if (finished.km >= 0.1 || finished.durationS >= 120) onTripFinished(finished)
+            // Without a position on the way, only a car that hardly moved is still where it was.
+            if (old.to != null || old.km > NEAR_START_KM) parkedAt = old.to
         }
-        row = Row().apply { tid = newId(); startWall = wall; lastWall = wall; clock = source }
+        row = Row().apply {
+            tid = newId(); startWall = wall; lastWall = wall; clock = source
+            from = fix?.takeIf { now - fixMs in 0..FRESH_FIX_MS }
+        }
         last = null
         pendingNewTrip = false
         stopActive = false
@@ -382,6 +415,7 @@ class TripBook(
                 .put("cut", it.cut).put("idle", it.idle).put("clutch", it.clutch))
         }
         lastEl?.let { o.put("lastEl", it).put("lastBoot", lastBoot) }
+        parkedAt?.let { o.put("parked", it.toJson()) }
         row?.let {
             o.put("row", JSONObject()
                 .put("tid", it.tid ?: JSONObject.NULL).put("clock", it.clock?.key ?: JSONObject.NULL).put("durMs", it.durMs)
@@ -391,7 +425,8 @@ class TripBook(
                 .put("idleL", it.idleLitres).put("maxEct", it.maxEct ?: JSONObject.NULL)
                 .put("p1", it.p1).put("p2", it.p2).put("p3", it.p3).put("lug", it.lugging)
                 .put("ha", it.harshAccel).put("hb", it.harshBrake)
-                .put("gN", it.gN).put("gS", it.gSmooth).put("pb", it.peakBrake).put("pa", it.peakAccel).put("pc", it.peakCorner))
+                .put("gN", it.gN).put("gS", it.gSmooth).put("pb", it.peakBrake).put("pa", it.peakAccel).put("pc", it.peakCorner)
+                .put("from", it.from?.toJson() ?: JSONObject.NULL).put("to", it.to?.toJson() ?: JSONObject.NULL))
         }
         return o.toString()
     }
@@ -411,6 +446,7 @@ class TripBook(
         }
         lastEl = o.long("lastEl")
         lastBoot = o.long("lastBoot") ?: 0L
+        parkedAt = o.place("parked")
         row = o.optJSONObject("row")?.let {
             Row().apply {
                 tid = it.str("tid")
@@ -438,6 +474,8 @@ class TripBook(
                 peakBrake = it.num("pb") ?: 0.0
                 peakAccel = it.num("pa") ?: 0.0
                 peakCorner = it.num("pc") ?: 0.0
+                from = it.place("from")
+                to = it.place("to")
             }
         }
         if (row == null) last = null
@@ -454,6 +492,20 @@ class TripBook(
         private const val FY_BIAS_SAMPLES = 150.0
         /** Ignore readings beyond this (bumps, a knocked sensor). */
         private const val G_CLAMP = 1.2
+        /** Positions worse than this could be the next street. */
+        private const val MAX_FIX_M = 50.0
+        private const val NEAR_START_KM = 0.3
+        private const val FRESH_FIX_MS = 60_000L
+        /** Telemetry comes 5 times a second; older than this, the engine is off. */
+        private const val LIVE_MS = 5_000L
+
+        private fun Place.toJson() = JSONArray().put(lat).put(lon)
+        private fun JSONObject.place(key: String): Place? = optJSONArray(key)?.let {
+            val lat = it.optDouble(0)
+            val lon = it.optDouble(1)
+            if (lat.isNaN() || lon.isNaN()) null else Place(lat, lon)
+        }
+
         private const val MAX_WALL_GAP_MS = 30 * 60_000L
         private const val CLOCK_MOVED_MS = 60_000L
     }

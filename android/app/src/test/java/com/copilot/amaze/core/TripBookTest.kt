@@ -242,6 +242,48 @@ class TripBookTest {
         assertEquals(0.0, book.view(1_400, "20261228", 100.0).todayIdleSeconds, 0.0)
     }
 
+    // About 1 km apart, along one road
+    private val home = Place(12.97000, 77.59000)
+    private val oneKm = Place(12.97905, 77.59000)
+    private val fiveKm = Place(13.01523, 77.59000)
+
+    private fun TripBook.fix(p: Place, now: Long, acc: Double? = 8.0) = onFix(p.lat, p.lon, acc, now)
+
+    @Test fun aDriveHasThePlacesWhereItBeganAndEnded() {
+        book.fix(home, 0)                                            // before the engine runs
+        book.at(20_000, 0, 0.0)
+        assertEquals(home, book.current()!!.from)
+        book.at(100_000, 0, 1.0)
+        book.fix(oneKm, 100_500)
+        book.fix(fiveKm, 101_000, acc = 120.0)                       // too vague to count
+        book.fix(fiveKm, 400_000)                                    // engine off, and carried elsewhere
+        assertEquals(home, book.current()!!.from)
+        assertEquals(oneKm, book.current()!!.to)
+        val again = TripBook().apply { load(book.toJson()) }
+        assertEquals(home, again.current()!!.from)
+        assertEquals(oneKm, again.current()!!.to)
+    }
+
+    @Test fun aLateGpsFixStillFindsTheStartWhereTheCarWasParked() {
+        fun secondDrive(firstEndsAt: Place?, kmBeforeTheFix: Double, fix: Place): TripRow {
+            val b = TripBook()
+            b.at(0, 0, 0.0)
+            b.at(60_000, 0, 2.0)
+            firstEndsAt?.let { b.fix(it, 60_500) }
+            b.onBootInfo(2, tripRestored = false, again = false)
+            val restarted = TripBook().apply { load(b.toJson()) }
+            restarted.at(9_000_000, 0, 0.0)
+            restarted.at(9_060_000, 0, kmBeforeTheFix)
+            restarted.fix(fix, 9_060_500)
+            return restarted.current()!!
+        }
+        assertEquals("early enough to be the start itself", oneKm, secondDrive(home, 0.2, oneKm).from)
+        assertEquals("1.1 km driven, 1 km away: it was parked at home", home, secondDrive(home, 1.1, oneKm).from)
+        assertNull("5 km away after 1.1 km: it was moved without the app", secondDrive(home, 1.1, fiveKm).from)
+        assertNull("nobody knows where it was parked", secondDrive(null, 1.1, oneKm).from)
+        assertEquals(fiveKm, secondDrive(home, 1.1, fiveKm).to)
+    }
+
     @Test fun fillResetsTheLedger() {
         book.onTelemetry(t(30.0, 2.0), 0, 0, "d", 105.0, null, null)
         book.onFill()

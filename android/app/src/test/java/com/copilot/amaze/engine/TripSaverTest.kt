@@ -1,5 +1,6 @@
 package com.copilot.amaze.engine
 
+import com.copilot.amaze.core.Place
 import com.copilot.amaze.core.Telemetry
 import com.copilot.amaze.core.TimeSource
 import com.copilot.amaze.core.TripBook
@@ -222,12 +223,34 @@ class TripSaverTest {
         assertTrue(tasks.isEmpty())
     }
 
-    @Test fun theExportNamesEveryColumn() {
+    private val full = TripRow(1, 60.0, 5.0, 0.3, 30.0, 0.0, 0.0, 0.0, 91.0, 0, 0, 0, smooth = 80, peakBrakeG = 0.3, peakCornerG = 0.2,
+        tid = "3f9c0b7a51de", clock = TimeSource.GPS, from = Place(12.97123, 77.59456), to = Place(-33.8688, 151.2093))
+
+    @Test fun tripsComeBackAsTheyWereSaved() {
+        val dir = tmp.newFolder()
+        Store(dir, Disk()).putTrip(full, toDisk = true)
+        assertEquals(full, Store(dir).trips().single())
+        // Rows from before each group of columns was added
+        val line = Store.tripLine(full).split(',')
+        for (columns in listOf(12, 13, 20, 22)) {
+            val old = Store.parseTrip(line.take(columns).joinToString(","))!!
+            assertEquals(5.0, old.km, 0.0)
+            assertEquals(null, old.from)
+            assertEquals(if (columns < 22) "1" else "3f9c0b7a51de", old.key)
+        }
+        assertEquals(null, Store.parseTrip(Store.tripLine(full.copy(to = null)))!!.to)
+    }
+
+    @Test fun theExportNamesEveryColumnAndNoPlace() {
         val s = Store(tmp.newFolder(), Disk())
-        s.putTrip(TripRow(1, 60.0, 5.0, 0.3, 30.0, 0.0, 0.0, 0.0, 91.0, 0, 0, 0, smooth = 80, peakBrakeG = 0.3, peakCornerG = 0.2), toDisk = false)
+        s.putTrip(full, toDisk = false)
         val lines = s.tripsExport().trim().lines()
         assertEquals(2, lines.size)
         assertEquals(lines[0].split(',').size, lines[1].split(',').size)
+        for (n in listOf("12.97", "77.59", "33.86", "151.20")) {
+            assertFalse(lines[1], lines[1].contains(n))
+            assertFalse("nor does the phone get it", com.copilot.amaze.carlink.CarLink.trip(full).data.toString().contains(n))
+        }
     }
 
     private companion object { const val T0 = 1_800_000_000_000L }

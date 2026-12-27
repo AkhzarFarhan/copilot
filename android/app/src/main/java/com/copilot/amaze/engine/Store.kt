@@ -1,6 +1,7 @@
 package com.copilot.amaze.engine
 
 import android.content.Context
+import com.copilot.amaze.core.Place
 import com.copilot.amaze.core.SafeFile
 import com.copilot.amaze.core.TimeSource
 import com.copilot.amaze.core.TripRow
@@ -89,8 +90,9 @@ class Store(
     /** Newest first. */
     fun trips(max: Int = 30): List<TripRow> = parseTrips(synchronized(rows) { tripsText() }, max)
 
-    /** For "Download all drives". */
-    fun tripsExport(): String = TRIPS_HEADER + synchronized(rows) { tripsText() }
+    /** For "Download all drives": everything but the places, which stay on the head unit. */
+    fun tripsExport(): String = TRIPS_HEADER + synchronized(rows) { tripsText() }.lines().filter { it.isNotBlank() }
+        .joinToString("") { it.split(',').take(PLACES_FROM).joinToString(",") + "\n" }
 
     // ---- Fill-ups (plan 10.3) ----
 
@@ -119,6 +121,8 @@ class Store(
     companion object {
         private const val TRIPS_HEADER = "start_ms,duration_s,km,litres,rupees,idle_s,fuel_cut_pct,clutch_kj,max_coolant_c,p1,p2,p3,total_km," +
             "harsh_accel,harsh_brake,lugging,idle_litres,smooth,peak_brake_g,peak_corner_g,trip_id,clock\n"
+        /** The first of the four columns with a drive's places, the last ones of a line. */
+        private const val PLACES_FROM = 22
         private const val FILLS_HEADER = "time_ms,litres,price_per_l,km_since_fill,full,real_kml,new_fuel_cal,total_km\n"
 
         internal fun upsertTripText(existingText: String?, r: TripRow, maxRows: Int = 500): String {
@@ -141,7 +145,8 @@ class Store(
 
         /**
          * One trips.csv line. Column 13 (totalKm) was added for Car Link; columns 14–20 (habits, smoothness,
-         * peak g) for the trip report; 21–22 (the trip's name, its clock) for units whose clock jumps.
+         * peak g) for the trip report; 21–22 (the trip's name, its clock) for units whose clock jumps;
+         * 23–26 (where it began and ended) for routes. No export has those last four.
          * Older rows have fewer.
          */
         fun tripLine(r: TripRow): String = listOf(
@@ -150,8 +155,14 @@ class Store(
             r.p1, r.p2, r.p3, r.totalKm?.let { f("%.1f", it) } ?: "",
             r.harshAccel, r.harshBrake, r.lugging, f("%.3f", r.idleLitres), r.smooth ?: "",
             r.peakBrakeG?.let { f("%.2f", it) } ?: "", r.peakCornerG?.let { f("%.2f", it) } ?: "",
-            r.tid ?: "", r.clock?.key ?: ""
+            r.tid ?: "", r.clock?.key ?: "",
+            r.from?.let { f("%.5f", it.lat) } ?: "", r.from?.let { f("%.5f", it.lon) } ?: "",
+            r.to?.let { f("%.5f", it.lat) } ?: "", r.to?.let { f("%.5f", it.lon) } ?: ""
         ).joinToString(",")
+
+        private fun place(c: List<String>, i: Int): Place? {
+            return Place(c.getOrNull(i)?.toDoubleOrNull() ?: return null, c.getOrNull(i + 1)?.toDoubleOrNull() ?: return null)
+        }
 
         fun parseTrip(line: String): TripRow? {
             val c = line.split(',')
@@ -173,7 +184,8 @@ class Store(
                 peakCornerG = c.getOrNull(19)?.toDoubleOrNull(),
                 habitsKnown = c.size > 16,
                 tid = c.getOrNull(20)?.takeIf { it.isNotEmpty() },
-                clock = TimeSource.of(c.getOrNull(21))
+                clock = TimeSource.of(c.getOrNull(21)),
+                from = place(c, PLACES_FROM), to = place(c, PLACES_FROM + 2)
             )
         }
 
