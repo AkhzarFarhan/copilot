@@ -219,7 +219,7 @@ At 70 cm, US road-safety guidance asks for at least 16 arc-minutes, even for tex
 
 ## 6. New ideas, best first
 
-**1. The trip card on the phone, the moment the car switches off.** The owner's original complaint was that the head unit dies with the engine, so the summary is never seen. Ubiverse already receives the complete trip while driving and already notices when the car's Wi-Fi disappears (`CarLinkWifiMonitor.kt`). Only the notification is missing: "₹142, 12.4 km, 18.2 km/L, 38 min, grade B". It should wait about 90 seconds after the last update, so a quick restart does not trigger it. Use Android's WorkManager, as Gemini proposes, and start the job during the drive: each trip update pushes it back, and it fires when the updates stop. The card then normally appears even if Android has closed Ubiverse by then. Size: small, phone only.
+**1. The trip card on the phone, the moment the car switches off.** The owner's original complaint was that the head unit dies with the engine, so the summary is never seen. Ubiverse already receives the complete trip while driving and already notices when the car's Wi-Fi disappears (`CarLinkWifiMonitor.kt`). Only the notification is missing: "₹142, 12.4 km, 18.2 km/L, 38 min, grade B". It should wait about 90 seconds after the last update, so a quick restart does not trigger it. Use Android's WorkManager, as Gemini proposes, and start the job during the drive: each trip update pushes it back, and it fires when the updates stop. The card then normally appears even if Android has closed Ubiverse by then. Size: small, phone only. *(As built, an exact alarm does this instead of WorkManager, which may run late while the phone sleeps. Before the card shows, the phone asks the car whether the drive is really over.)*
 
 **2. A page that shows what has never worked.** For each alert, the app tracks when it last had usable input and when it last fired: "Fuel cut: never seen in 620 km", "Brake heat: never above 0". This page would have exposed fault 1 in the first week, and it covers every future sensor too. Size: small, app only.
 
@@ -237,22 +237,26 @@ The task numbers match Gemini's section 3, except that its speech fix is 0.8 her
 
 Needs one firmware flash (1.3). Almost nothing changes on screen. Only 0.3 depends on check 1: if the throttle reads under 1 % at rest, it can wait.
 
+**Status, 27 December 2026:** the rows marked ✅ are built and tested on a computer, not yet in the car. They need no flash. 0.3 waits for check 1, and 0.7 waits for the same flash. The new page from 0.5 also measures the resting throttle by itself, on the next drives.
+
+With that flash, the firmware should also get a build stamp that changes only when the firmware does. Today every app release gives it a new one, so the app asks for a flash after each update even when nothing changed.
+
 | # | Task | Where | Size | Done when |
 |---|---|---|---|---|
-| 0.1 | Keypad: the first digit replaces the old value | `Dialogs.kt` | S | A test types 1 over 105 and gets 1 |
-| 0.2 | Power-cut-safe saving. The running trip gets its own small file and is also saved the moment USB drops | `Store.kt`, `SyncJournal.kt`, `Engine.kt` | M | An empty or broken file falls back to the previous copy. 20 test power cuts lose no finished trip. A USB drop that leaves the ESP32 running does not split the trip |
+| 0.1 ✅ | Keypad: the first digit replaces the old value | `Dialogs.kt` | S | A test types 1 over 105 and gets 1 |
+| 0.2 ✅ | Power-cut-safe saving. The running trip gets its own small file and is also saved the moment USB drops | `Store.kt`, `SyncJournal.kt`, `Engine.kt` | M | An empty or broken file falls back to the previous copy. 20 test power cuts lose no finished trip. A USB drop that leaves the ESP32 running does not split the trip |
 | 0.3 | Foot-off-the-pedal signal, and the demo drive resting at 13 % | `main.cpp`, `make_demo_drive.py` | M | On a real drive log, fuel cut appears, brake heat rises after firm braking, and idle trim is recorded. `fuel_cal` is then learned again over two full tanks |
-| 0.4 | One trusted clock | `TripBook.kt`, `Engine.kt`, `CARLINK.md` | M | A test moves the clock by years mid-trip; duration and order stay right |
-| 0.5 | "What has never worked" page (idea 2) | new `core/SelfCheck.kt`, Diag | S | With the old rules and a 13 % rest value, it lists the silent features |
-| 0.6 | Save where trips start and end, for F-05 | `Model.kt`, `TripBook.kt` | S | New trips have places; old rows still load |
+| 0.4 ✅ | One trusted clock | `TripBook.kt`, `Engine.kt`, `CARLINK.md` | M | A test moves the clock by years mid-trip; duration and order stay right |
+| 0.5 ✅ | "What has never worked" page (idea 2) | new `core/SelfCheck.kt`, Diag | S | With the old rules and a 13 % rest value, it lists the silent features |
+| 0.6 ✅ | Save where trips start and end, for F-05 | `Model.kt`, `TripBook.kt` | S | New trips have places; old rows still load |
 | 0.7 | Live headlight state in the `T` line | `main.cpp`, `PROTOCOL.md` | S | It changes within a second of the switch. Same flash as 0.3 |
-| 0.8 | Speech that never starts, and updates that go unnoticed | `AlertPlayer.kt`, `Engine.kt` | S | With no answer from the default voice in 5 seconds, the app asks for Google's engine by name, then says that speech is not working. A late answer still turns speech on. The update check also runs at key-on |
+| 0.8 ✅ | Speech that never starts, and updates that go unnoticed | `AlertPlayer.kt`, `Engine.kt` | S | With no answer from the default voice in 5 seconds, the app asks for Google's engine by name, then says that speech is not working. A late answer still turns speech on. The update check also runs at key-on |
 
 ### Sprint 1: see it clearly
 
 | # | Task | Where | Size | Done when |
 |---|---|---|---|---|
-| 1.1 | Trip card on the phone (idea 1) | Ubiverse | S | Appears within about 2 minutes of key-off, even with Ubiverse closed by Android, and not after a quick restart |
+| 1.1 ✅ | Trip card on the phone (idea 1) | Ubiverse | S | Appears within about 2 minutes of key-off, even with Ubiverse closed by Android, and not after a quick restart |
 | 1.2 | Plus Jakarta Sans for text and numbers, B612 as an optional second font, JetBrains Mono only in Diag. Arrows and ticks drawn as shapes | `Theme.kt`, `Icons.kt` | M | No borrowed symbol in any screenshot, live numbers do not jump sideways, and labels are at least 16 dp |
 | 1.3 | Day, night and repaired amber themes, plus own-window dimming | `Theme.kt` | M | A script checks that text is at least 4.5 to 1 and that no warning relies on colour alone. Amber small labels use `#AE7229` |
 | 1.4 | Day/night from the headlight wire if it is connected, otherwise from sunset as today | `Theme.kt` | S | Switches once within 2 seconds, with no flicker |
