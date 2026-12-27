@@ -56,7 +56,11 @@ class LinkDoctor(private val console: Console, private val wall: () -> Long) {
             "app_exit" to Text("APP", 'W', "The app's previous run ended unexpectedly.",
                 "If Android killed it, exclude Co-Pilot from battery optimisation and add it to the head unit's auto-start / keep-alive list."),
             "app_crash" to Text("APP", 'E', "The app crashed.", "The stack trace above helps find why: send this log."),
-            "app_start" to Text("APP", 'I', "The app started.")
+            "app_start" to Text("APP", 'I', "The app started."),
+            "file_recovered" to Text("APP", 'W', "A saved file was damaged, so its previous copy is used.",
+                "The power probably went while the app was saving. At most the last few seconds are missing."),
+            "file_lost" to Text("APP", 'W', "A saved file was damaged and had no copy.",
+                "The power probably went while an older version of the app was saving. New data is saved safely.")
         )
 
         /** Which link an ESP32 `LOG` code is about. */

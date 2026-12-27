@@ -58,6 +58,35 @@ class SyncJournalTest {
         assertEquals(4L, SyncJournal(dir).put(e("trip", "trip:4")).seq)
     }
 
+    @Test fun aTornLastLineDoesNotSpoilTheNextRecord() {
+        val dir = tmp.newFolder()
+        SyncJournal(dir).apply { (1..3).forEach { put(e("trip", "trip:$it")) } }
+        File(dir, "journal.ndjson").appendText("{\"seq\":4,\"kind\":\"tri")       // the power went here
+        assertEquals(4L, SyncJournal(dir).put(e("trip", "trip:4")).seq)
+        assertEquals(listOf("trip:1", "trip:2", "trip:3", "trip:4"), SyncJournal(dir).all().map { it.rid })
+    }
+
+    @Test fun trimmedRecordsStayAwayWhileTheirLinesAreStillInTheFile() {
+        val dir = tmp.newFolder()
+        SyncJournal(dir).apply { (1..30).forEach { put(e("trip", "trip:$it")) }; trimUpTo(29) }
+        assertEquals(30, File(dir, "journal.ndjson").readLines().size)
+        assertEquals(listOf("trip:30"), SyncJournal(dir).all().map { it.rid })
+        // Enough of them and the file is written afresh.
+        val j = SyncJournal(dir)
+        (31..100).forEach { j.put(e("trip", "trip:$it")); j.trimUpTo(it - 1L) }
+        assertTrue(File(dir, "journal.ndjson").readLines().size < 60)
+        assertEquals(101L, SyncJournal(dir).put(e("trip", "trip:101")).seq)
+    }
+
+    @Test fun aFullJournalStaysTheSameAfterARestart() {
+        val dir = tmp.newFolder()
+        SyncJournal(dir, cap = 4).apply { (1..20).forEach { put(e(if (it % 3 == 0) "alert" else "trip", "r:$it")) } }
+        val again = SyncJournal(dir, cap = 4)
+        assertEquals(4, again.size())
+        assertEquals(listOf("r:16", "r:17", "r:19", "r:20"), again.all().map { it.rid })
+        assertEquals(21L, again.put(e("trip", "r:21")).seq)
+    }
+
     @Test fun capDropsAlertsFirstThenOldest() {
         val j = SyncJournal(tmp.root, cap = 4)
         j.put(e("trip", "trip:1"))
@@ -133,6 +162,17 @@ class PhoneRegistryTest {
         assertNull(again.byToken(null))
         assertTrue(again.forget(p.id))
         assertNull(PhoneRegistry(dir).byToken(token))
+        // Not even a damaged file brings a forgotten phone back.
+        File(dir, "phones.json").writeText("")
+        assertNull(PhoneRegistry(dir).byToken(token))
+    }
+
+    @Test fun aDamagedFileKeepsThePhonePaired() {
+        val dir = tmp.newFolder()
+        val (p, token) = PhoneRegistry(dir).apply { add("Pixel 8", 1000) }.let { it.add("Tablet", 1001) }
+        PhoneRegistry(dir).noteSync(p.id, 2000, 5)
+        File(dir, "phones.json").writeText("")
+        assertEquals("Tablet", PhoneRegistry(dir).byToken(token)?.name)
     }
 
     @Test fun minAckIsTheSlowestPhone() {

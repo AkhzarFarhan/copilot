@@ -201,4 +201,7 @@ data class TripRow(
     val habitsKnown: Boolean = true
 ) {
     val kml: Double? get() = if (litres >= 0.05) km / litres else null
+
+    /** The same for one trip however often it is saved again. */
+    val key: String get() = startWallMs.toString()
 }

@@ -1,5 +1,6 @@
 package com.copilot.amaze.carlink
 
+import com.copilot.amaze.core.SafeFile
 import org.json.JSONObject
 import java.io.File
 
@@ -15,15 +16,10 @@ class DtcTracker(dir: File, private val phrase: (String) -> String) {
     private val known = LinkedHashMap<String, Known>()
 
     init {
-        try {
-            if (file.exists()) {
-                val o = JSONObject(file.readText())
-                for (k in o.keys()) {
-                    val v = o.optJSONObject(k) ?: continue
-                    known[k] = Known(v.optLong("first"), v.optString("state", "stored"))
-                }
-            }
-        } catch (_: Exception) {
+        val o = try { JSONObject(SafeFile.readText(file, SafeFile.JSON) ?: "{}") } catch (_: org.json.JSONException) { JSONObject() }
+        for (k in o.keys()) {
+            val v = o.optJSONObject(k) ?: continue
+            known[k] = Known(v.optLong("first"), v.optString("state", "stored"))
         }
     }
 
@@ -58,7 +54,7 @@ class DtcTracker(dir: File, private val phrase: (String) -> String) {
     private fun save() {
         val o = JSONObject()
         for ((k, v) in known) o.put(k, JSONObject().put("first", v.firstSeen).put("state", v.state))
-        SyncJournal.writeAtomic(file, o.toString())
+        SafeFile.writeText(file, o.toString(), SafeFile.JSON)
     }
 
     private fun norm(c: String) = c.trim().uppercase()

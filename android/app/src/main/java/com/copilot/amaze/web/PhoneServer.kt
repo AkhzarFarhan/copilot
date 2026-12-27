@@ -145,13 +145,13 @@ class PhoneServer(private val engine: Engine) {
             r.path == "/api/all" -> send(out, 200, "application/json", all().toString())
             r.path == "/report.txt" -> send(out, 200, "text/plain", Report.build(engine.snapshot(), engine),
                 mapOf("Content-Disposition" to "attachment; filename=\"amaze_report.txt\""))
-            r.path == "/trips.csv" -> sendFile(out, engine.store.tripsFile, "text/csv", "amaze_trips.csv", TRIPS_HEADER)
-            r.path == "/fills.csv" -> sendFile(out, engine.store.fillsFile, "text/csv", "amaze_fills.csv", FILLS_HEADER)
+            r.path == "/trips.csv" -> sendCsv(out, engine.store.tripsExport(), "amaze_trips.csv")
+            r.path == "/fills.csv" -> sendCsv(out, engine.store.fillsExport(), "amaze_fills.csv")
             r.path.startsWith("/logs/") -> {
                 val name = r.path.removePrefix("/logs/")
                 val f = engine.logger.files().firstOrNull { it.name == name }
                 if (f == null || !NAME_RE.matches(name)) send(out, 404, "text/plain", "Not found")
-                else sendFile(out, f, "application/x-ndjson", name, null)
+                else sendFile(out, f, "application/x-ndjson", name)
             }
             else -> send(out, 404, "text/plain", "Not found")
         }
@@ -164,13 +164,13 @@ class PhoneServer(private val engine: Engine) {
         out.flush()
     }
 
-    private fun sendFile(out: OutputStream, f: File, type: String, name: String, header: String?) {
-        if (!f.exists() && header == null) return send(out, 404, "text/plain", "Not found")
-        val pre = header?.toByteArray() ?: ByteArray(0)
-        val len = pre.size + (if (f.exists()) f.length() else 0)
-        head(out, 200, type, len, mapOf("Content-Disposition" to "attachment; filename=\"$name\""))
-        out.write(pre)
-        if (f.exists()) f.inputStream().use { it.copyTo(out, 64 * 1024) }
+    private fun sendCsv(out: OutputStream, text: String, name: String) =
+        send(out, 200, "text/csv", text, mapOf("Content-Disposition" to "attachment; filename=\"$name\""))
+
+    private fun sendFile(out: OutputStream, f: File, type: String, name: String) {
+        if (!f.exists()) return send(out, 404, "text/plain", "Not found")
+        head(out, 200, type, f.length(), mapOf("Content-Disposition" to "attachment; filename=\"$name\""))
+        f.inputStream().use { it.copyTo(out, 64 * 1024) }
         out.flush()
     }
 
@@ -253,8 +253,6 @@ class PhoneServer(private val engine: Engine) {
     companion object {
         const val PORT = 8080
         private val NAME_RE = Regex("[0-9_]+\\.jsonl")
-        private const val TRIPS_HEADER = "start_ms,duration_s,km,litres,rupees,idle_s,fuel_cut_pct,clutch_kj,max_coolant_c,p1,p2,p3,total_km\n"
-        private const val FILLS_HEADER = "time_ms,litres,price_per_l,km_since_fill,full,real_kml,new_fuel_cal,total_km\n"
 
         /** The PIN, created on first use. */
         fun pin(engine: Engine): String {

@@ -1,5 +1,6 @@
 package com.copilot.amaze.carlink
 
+import com.copilot.amaze.core.SafeFile
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.math.BigInteger
@@ -58,8 +59,8 @@ class TlsIdentity private constructor(val key: PrivateKey, val cert: X509Certifi
                 // Unreadable: make a new one (phones will need to pair again).
             }
             val id = create(commonName)
-            SyncJournal.writeAtomicBytes(keyFile, id.key.encoded)
-            SyncJournal.writeAtomicBytes(crtFile, id.cert.encoded)
+            SafeFile.write(keyFile, id.key.encoded, SafeFile.ANY)
+            SafeFile.write(crtFile, id.cert.encoded, SafeFile.ANY)
             return id
         }
 

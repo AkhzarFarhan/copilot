@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import com.copilot.amaze.audio.AlertPlayer
 import java.io.File
+import java.io.FileOutputStream
 
 /**
  * Welcome sound at key-on (ACC, the first key position).
@@ -47,7 +48,7 @@ class Welcome(private val app: Context, private val prefs: Prefs, private val pl
         val tmp = File(app.filesDir, "welcome_sound.tmp")
         var total = 0L
         app.contentResolver.openInputStream(uri)?.use { input ->
-            tmp.outputStream().use { out ->
+            FileOutputStream(tmp).use { out ->
                 val buf = ByteArray(64 * 1024)
                 while (true) {
                     val n = input.read(buf)
@@ -56,6 +57,7 @@ class Welcome(private val app: Context, private val prefs: Prefs, private val pl
                     if (total > 20L * 1024 * 1024) throw IllegalStateException("too big")
                     out.write(buf, 0, n)
                 }
+                out.fd.sync()       // or a power cut could leave an empty file under the right name
             }
         } ?: throw IllegalStateException("no stream")
         if (total == 0L || !tmp.renameTo(file)) throw IllegalStateException("empty")

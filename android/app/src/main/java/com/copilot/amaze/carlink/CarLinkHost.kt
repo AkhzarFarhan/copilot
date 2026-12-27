@@ -6,6 +6,7 @@ import android.net.nsd.NsdServiceInfo
 import android.os.SystemClock
 import com.copilot.amaze.BuildConfig
 import com.copilot.amaze.core.AlertEvent
+import com.copilot.amaze.core.SafeFile
 import com.copilot.amaze.core.TripRow
 import com.copilot.amaze.engine.Engine
 import com.copilot.amaze.engine.Store
@@ -73,9 +74,11 @@ class CarLinkHost(private val app: Context, private val engine: Engine) : CarLin
         val entries = engine.console.entries()
         val text = engine.consoleReport(entries)
         val w = wall()
-        diagDir.mkdirs()
-        File(diagDir, "$w.txt").writeText(text)
-        diagDir.listFiles()?.sortedByDescending { it.name }?.drop(CarLink.DIAG_KEEP)?.forEach { it.delete() }
+        io.execute {
+            diagDir.mkdirs()
+            SafeFile.writeText(File(diagDir, "$w.txt"), text)
+            diagDir.listFiles()?.sortedByDescending { it.name }?.drop(CarLink.DIAG_KEEP)?.forEach { it.delete() }
+        }
         val errors = entries.count { it.lvl == 'E' }
         val warnings = entries.count { it.lvl == 'W' }
         record(CarLink.diag(w, "Head-unit report", entries.size, errors, warnings, text.length))
@@ -93,7 +96,7 @@ class CarLinkHost(private val app: Context, private val engine: Engine) : CarLin
     override fun onPaired(phone: PhoneRegistry.Phone) {
         val now = wall()
         val st = engine.store
-        val entries = CarLink.backfill(Store.parseTrips(st.read(st.tripsFile)), st.fills(), engine.serviceCopy()) +
+        val entries = CarLink.backfill(st.trips(Int.MAX_VALUE), st.fills(), engine.serviceCopy()) +
             dtc.current(now) + listOfNotNull(engine.realSnapshot().lifetime?.let { CarLink.lifetime(Store.dayKey(now), now, it) })
         journal.putMissing(entries)
     }
@@ -113,7 +116,7 @@ class CarLinkHost(private val app: Context, private val engine: Engine) : CarLin
                 // No phone yet: pairing backfills every trip with all its fields anyway.
                 if (!phones.isEmpty()) {
                     val st = engine.store
-                    val n = journal.putMissing(CarLink.backfill(Store.parseTrips(st.read(st.tripsFile)), emptyList(), emptyMap()))
+                    val n = journal.putMissing(CarLink.backfill(st.trips(Int.MAX_VALUE), emptyList(), emptyMap()))
                     com.copilot.amaze.core.Trace.log("CARLINK", "$n saved trip(s) journaled again with the full summary")
                 }
                 engine.prefs.putLong("carlink_trip_fields", CarLink.TRIP_FIELDS)
@@ -125,10 +128,8 @@ class CarLinkHost(private val app: Context, private val engine: Engine) : CarLin
 
     // ---------------------------------------------------------------- records
 
-    /** Journals a record; nothing is kept while no phone is paired (backfill covers the files). */
-    fun record(e: CarLink.Entry) {
-        if (!phones.isEmpty()) journal.put(e)
-    }
+    /** Journals a record, off the caller's thread; nothing is kept while no phone is paired (backfill covers the files). */
+    fun record(e: CarLink.Entry) = io.execute { if (!phones.isEmpty()) journal.put(e) }
 
     fun onTrip(row: TripRow, demo: Boolean) {
         if (demo && !(BuildConfig.DEBUG && engine.prefs.getLong("carlink_demo") == 1L)) return

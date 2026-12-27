@@ -1,50 +1,95 @@
 package com.copilot.amaze.engine
 
 import android.content.Context
+import com.copilot.amaze.core.SafeFile
 import com.copilot.amaze.core.TripRow
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.Executor
+import java.util.concurrent.Executors
 
-/** Small app files in internal storage. Writes are atomic (temp file + rename). */
-class Store(context: Context) {
-    val dir: File = File(context.filesDir, "copilot").apply { mkdirs() }
+/**
+ * Small app files in internal storage, saved with [SafeFile] on one background thread ([disk])
+ * in the order asked for, so nobody waits for the disk. Trips and fill-ups are also kept in
+ * memory: readers on any thread see the newest rows at once.
+ */
+class Store(
+    val dir: File,
+    private val disk: Executor = Executors.newSingleThreadExecutor { r -> Thread(r, "store").apply { isDaemon = true } }
+) {
+    constructor(context: Context) : this(File(context.filesDir, "copilot"))
 
-    val tripBookFile get() = File(dir, "tripbook.json")
-    val tripsFile get() = File(dir, "trips.csv")
-    val fillsFile get() = File(dir, "fills.csv")
-    val roadFile get() = File(dir, "road.csv")
-    val serviceFile get() = File(dir, "service.json")
+    init { dir.mkdirs() }
 
-    fun read(f: File): String? = try { if (f.exists()) f.readText() else null } catch (_: Exception) { null }
+    val tripBookFile = File(dir, "tripbook.json")
+    val tripsFile = File(dir, "trips.csv")
+    val fillsFile = File(dir, "fills.csv")
+    val roadFile = File(dir, "road.csv")
+    val serviceFile = File(dir, "service.json")
 
-    fun writeAtomic(f: File, text: String) {
-        try {
-            val tmp = File(f.parentFile, f.name + ".tmp")
-            tmp.writeText(text)
-            if (!tmp.renameTo(f)) {
-                f.delete()
-                tmp.renameTo(f)
-            }
-        } catch (_: Exception) {
+    fun read(f: File): String? = SafeFile.readText(f, check(f))
+
+    /** Saves [text] soon; a newer text for the same file replaces one that is still waiting. */
+    fun save(f: File, text: String) = enqueue(f) { SafeFile.writeText(f, text, check(f)) }
+
+    private fun check(f: File) = if (f.name.endsWith(".json")) SafeFile.JSON else SafeFile.TEXT
+
+    /** What still has to reach the disk. */
+    private val waiting = LinkedHashMap<Any, () -> Unit>()
+
+    /**
+     * Writes happen strictly in the order asked for. That is what makes a power cut harmless:
+     * a finished trip reaches trips.csv before the trip book forgets it.
+     */
+    private fun enqueue(key: Any, write: () -> Unit) {
+        synchronized(waiting) {
+            waiting.remove(key)
+            waiting[key] = write
         }
-    }
-
-    fun append(f: File, line: String) {
-        try { f.appendText(line.trimEnd('\n') + "\n") } catch (_: Exception) { }
+        disk.execute {
+            val next = synchronized(waiting) {
+                val i = waiting.values.iterator()
+                if (i.hasNext()) i.next().also { i.remove() } else null
+            }
+            next?.invoke()
+        }
     }
 
     // ---- Trip history (plan 10.1): keep the last 500 rows ----
 
-    fun upsertTrip(r: TripRow) {
-        writeAtomic(tripsFile, upsertTripText(read(tripsFile), r))
+    private val rows = Any()
+    private var tripsText: String? = null
+    private var tripsUnsaved = false
+
+    private fun tripsText(): String = tripsText ?: loadTrips().also { tripsText = it }
+
+    private fun loadTrips(): String {
+        val text = read(tripsFile)
+        // Never empty on purpose: before saves were forced to the disk, a power cut could do that.
+        if (text == null && tripsFile.exists() && tripsFile.length() == 0L) SafeFile.onDamage(tripsFile.name, false)
+        return text ?: ""
     }
 
-    fun appendTrip(r: TripRow) = upsertTrip(r)
+    /** Adds or updates a trip. The file is rewritten now ([toDisk]) or with the next such call. */
+    fun putTrip(r: TripRow, toDisk: Boolean) = synchronized(rows) {
+        val new = upsertTripText(tripsText(), r)
+        if (new != tripsText) {
+            tripsText = new
+            tripsUnsaved = true
+        }
+        if (toDisk && tripsUnsaved) {
+            tripsUnsaved = false
+            save(tripsFile, new)
+        }
+    }
 
     /** Newest first. */
-    fun trips(max: Int = 30): List<TripRow> = parseTrips(read(tripsFile), max)
+    fun trips(max: Int = 30): List<TripRow> = parseTrips(synchronized(rows) { tripsText() }, max)
+
+    /** For "Download all drives". */
+    fun tripsExport(): String = TRIPS_HEADER + synchronized(rows) { tripsText() }
 
     // ---- Fill-ups (plan 10.3) ----
 
@@ -55,17 +100,32 @@ class Store(context: Context) {
         val totalKm: Double? = null
     )
 
-    fun appendFill(f: Fill) = append(fillsFile, fillLine(f))
+    private var fillLines: List<String>? = null
 
-    fun fills(): List<Fill> = parseFills(read(fillsFile))
+    private fun fillLines(): List<String> = fillLines ?: SafeFile.lines(fillsFile).also { fillLines = it }
+
+    fun appendFill(f: Fill) = synchronized(rows) {
+        val line = fillLine(f)
+        fillLines = fillLines() + line
+        enqueue(Any()) { SafeFile.append(fillsFile, line) }
+    }
+
+    /** Oldest first. */
+    fun fills(): List<Fill> = synchronized(rows) { fillLines() }.mapNotNull { parseFill(it) }
+
+    fun fillsExport(): String = FILLS_HEADER + synchronized(rows) { fillLines() }.joinToString("") { it + "\n" }
 
     companion object {
+        private const val TRIPS_HEADER = "start_ms,duration_s,km,litres,rupees,idle_s,fuel_cut_pct,clutch_kj,max_coolant_c,p1,p2,p3,total_km," +
+            "harsh_accel,harsh_brake,lugging,idle_litres,smooth,peak_brake_g,peak_corner_g\n"
+        private const val FILLS_HEADER = "time_ms,litres,price_per_l,km_since_fill,full,real_kml,new_fuel_cal,total_km\n"
+
         internal fun upsertTripText(existingText: String?, r: TripRow, maxRows: Int = 500): String {
             val existing = existingText?.lines()?.filter { it.isNotBlank() }.orEmpty()
             val newLine = tripLine(r)
             var replaced = false
             val updated = existing.map { line ->
-                if (parseTrip(line)?.startWallMs == r.startWallMs) {
+                if (parseTrip(line)?.key == r.key) {
                     replaced = true
                     newLine
                 } else {

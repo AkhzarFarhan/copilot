@@ -1,5 +1,6 @@
 package com.copilot.amaze.carlink
 
+import com.copilot.amaze.core.SafeFile
 import org.json.JSONObject
 import java.io.File
 
@@ -8,9 +9,10 @@ import java.io.File
  * sequence number that only grows. Pure (files only), thread-safe.
  *
  * - `journal.ndjson` is append-only; a later line with the same `rid` replaces
- *   the earlier one (the phone upserts by `rid` too).
- * - `journal_meta.json` keeps the next sequence number and how far it was trimmed,
- *   so numbers never repeat after a trim or a restart.
+ *   the earlier one (the phone upserts by `rid` too). A record is on the disk
+ *   before the phone can see its number, so a power cut never gives a number twice.
+ * - `journal_meta.json` keeps the next sequence number and how far it was trimmed.
+ *   Lines of trimmed and replaced records stay until enough of them have gathered.
  * - Above [cap] records, alerts go first, then the oldest records.
  */
 class SyncJournal(private val dir: File, private val cap: Int = CarLink.JOURNAL_CAP) {
@@ -53,12 +55,11 @@ class SyncJournal(private val dir: File, private val cap: Int = CarLink.JOURNAL_
 
     /** Adds a record; one already waiting with the same rid is replaced (the new one gets a new number). */
     @Synchronized fun put(e: CarLink.Entry): Item {
-        val removed = items.removeAll { it.rid == e.rid }
+        items.removeAll { it.rid == e.rid }
         val item = Item(nextSeq++, e.kind, e.rid, e.wall, e.data)
         items += item
-        appendLine(item)
-        writeMeta()
-        if (items.size > cap) evict() else if (removed && fileLines > 2 * items.size + 50) rewrite()
+        evict()
+        if (crowded()) rewrite() else if (SafeFile.append(file, item.toJson().toString())) fileLines++
         return item
     }
 
@@ -73,8 +74,8 @@ class SyncJournal(private val dir: File, private val cap: Int = CarLink.JOURNAL_
             n++
         }
         if (n > 0) {
-            if (items.size > cap) evict() else rewrite()
-            writeMeta()
+            evict()
+            rewrite()
         }
         return n
     }
@@ -96,8 +97,7 @@ class SyncJournal(private val dir: File, private val cap: Int = CarLink.JOURNAL_
         if (s <= trimmedUpTo) return
         trimmedUpTo = s
         items.removeAll { it.seq <= s }
-        rewrite()
-        writeMeta()
+        if (crowded()) rewrite() else writeMeta()
     }
 
     /** Empties the journal (the last phone was forgotten). Numbers keep growing. */
@@ -105,7 +105,6 @@ class SyncJournal(private val dir: File, private val cap: Int = CarLink.JOURNAL_
         items.clear()
         trimmedUpTo = head()
         rewrite()
-        writeMeta()
     }
 
     // ---------------------------------------------------------------- storage
@@ -117,80 +116,42 @@ class SyncJournal(private val dir: File, private val cap: Int = CarLink.JOURNAL_
         items.removeAll(alerts.toSet())
         over -= alerts.size
         repeat(over) { items.removeAt(0) }
-        rewrite()
     }
 
-    private fun appendLine(i: Item) {
-        try {
-            file.appendText(i.toJson().toString() + "\n")
-            fileLines++
-        } catch (_: Exception) {
-        }
-    }
+    /** Most lines of the file are of records that are no longer waiting. */
+    private fun crowded() = fileLines > 2 * items.size + 50
 
+    /** The numbers first: they must be on the disk before the lines they came from are gone. */
     private fun rewrite() {
-        val text = items.joinToString("") { it.toJson().toString() + "\n" }
-        writeAtomic(file, text)
+        writeMeta()
+        SafeFile.writeText(file, items.joinToString("") { it.toJson().toString() + "\n" })
         fileLines = items.size
     }
 
-    private fun writeMeta() = writeAtomic(metaFile, JSONObject().put("next", nextSeq).put("trimmed", trimmedUpTo).toString())
-
-    private fun load() {
-        try {
-            if (metaFile.exists()) {
-                val m = JSONObject(metaFile.readText())
-                nextSeq = m.optLong("next", 1).coerceAtLeast(1)
-                trimmedUpTo = m.optLong("trimmed", 0).coerceAtLeast(0)
-            }
-        } catch (_: Exception) {
-        }
-        val byRid = LinkedHashMap<String, Item>()
-        var lines = 0
-        try {
-            if (file.exists()) file.forEachLine { line ->
-                if (line.isBlank()) return@forEachLine
-                lines++
-                val item = try { Item.from(JSONObject(line)) } catch (_: Exception) { null } ?: return@forEachLine
-                val old = byRid[item.rid]
-                if (old == null || item.seq > old.seq) {
-                    byRid.remove(item.rid)
-                    byRid[item.rid] = item
-                }
-            }
-        } catch (_: Exception) {
-        }
-        items.clear()
-        byRid.values.filter { it.seq > trimmedUpTo }.sortedBy { it.seq }.forEach { items += it }
-        val maxSeq = items.maxOfOrNull { it.seq } ?: 0L
-        // A crash between the journal line and the meta write must never reuse a number.
-        nextSeq = maxOf(nextSeq, maxSeq + 1, trimmedUpTo + 1)
-        fileLines = lines
+    private fun writeMeta() {
+        SafeFile.writeText(metaFile, JSONObject().put("next", nextSeq).put("trimmed", trimmedUpTo).toString(), SafeFile.JSON)
     }
 
-    companion object {
-        internal fun writeAtomic(f: File, text: String) {
-            try {
-                val tmp = File(f.parentFile, f.name + ".tmp")
-                tmp.writeText(text)
-                if (!tmp.renameTo(f)) {
-                    f.delete()
-                    tmp.renameTo(f)
-                }
-            } catch (_: Exception) {
+    private fun load() {
+        SafeFile.readText(metaFile, SafeFile.JSON)?.let {
+            val m = JSONObject(it)
+            nextSeq = m.optLong("next", 1).coerceAtLeast(1)
+            trimmedUpTo = m.optLong("trimmed", 0).coerceAtLeast(0)
+        }
+        val byRid = LinkedHashMap<String, Item>()
+        val lines = SafeFile.lines(file)
+        for (line in lines) {
+            val item = try { Item.from(JSONObject(line)) } catch (_: org.json.JSONException) { null } ?: continue
+            val old = byRid[item.rid]
+            if (old == null || item.seq > old.seq) {
+                byRid.remove(item.rid)
+                byRid[item.rid] = item
             }
         }
-
-        internal fun writeAtomicBytes(f: File, bytes: ByteArray) {
-            try {
-                val tmp = File(f.parentFile, f.name + ".tmp")
-                tmp.writeBytes(bytes)
-                if (!tmp.renameTo(f)) {
-                    f.delete()
-                    tmp.renameTo(f)
-                }
-            } catch (_: Exception) {
-            }
-        }
+        byRid.values.filter { it.seq > trimmedUpTo }.sortedBy { it.seq }.forEach { items += it }
+        evict()
+        // Appended lines carry their own numbers; the meta file is only written now and then.
+        nextSeq = maxOf(nextSeq, (byRid.values.maxOfOrNull { it.seq } ?: 0L) + 1, trimmedUpTo + 1)
+        fileLines = lines.size
     }
 }

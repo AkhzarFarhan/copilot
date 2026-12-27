@@ -28,11 +28,13 @@ import com.copilot.amaze.core.LinkDoctor
 import com.copilot.amaze.core.LinkChain
 import com.copilot.amaze.core.Trace
 import com.copilot.amaze.core.LinkState
+import com.copilot.amaze.core.MountInfo
 import com.copilot.amaze.core.Obd
 import com.copilot.amaze.core.Parser
 import com.copilot.amaze.core.ParserSink
 import com.copilot.amaze.core.RoadAhead
 import com.copilot.amaze.core.RoadMemory
+import com.copilot.amaze.core.SafeFile
 import com.copilot.amaze.core.Snapshot
 import com.copilot.amaze.core.SpeedCal
 import com.copilot.amaze.core.Telemetry
@@ -141,6 +143,7 @@ class Engine(private val app: Context) {
         val speedCal = SpeedCal()
         val book = TripBook { row -> onTripFinished(this, row) }
         val pendingHits = ArrayList<AlertEvent>()
+        /** Newest first, with the running trip. */
         var history: List<TripRow> = emptyList()
         var roadWarn: RoadMemory.Point? = null
         var roadWarnDist: Double? = null
@@ -151,7 +154,6 @@ class Engine(private val app: Context) {
         var teleLost = true
         var curNow = 0L
         var curWall = 0L
-        var lastPersist = 0L
         var lastRoadPersist = 0L
         var nearest: List<RoadNear> = emptyList()
         var nearestAt = 0L
@@ -165,9 +167,8 @@ class Engine(private val app: Context) {
         var offSince = 0L
         /** Moved faster than walking pace since the last report. */
         var drove = false
-        var lastCheckpointedTrip: TripRow? = null
-        var lastCheckpointAt = 0L
-        var wasMovingForCheckpoint = false
+        /** Moving since the last stop that was saved. */
+        var moving = false
 
         override fun onEspTime(espT: Long) {
             clock.note(espT, curNow)
@@ -220,6 +221,7 @@ class Engine(private val app: Context) {
     data class RoadNear(val type: String, val distanceM: Double, val hits: Int, val passes: Int)
 
     private val real = Session(demo = false)
+    private val trips = TripSaver(store, real.book, ::lifetimeKm) { carLink.onTrip(it, demo = false) }
     @Volatile private var demo: Session? = null
     private var demoPlayer: DemoPlayer? = null
 
@@ -375,8 +377,8 @@ class Engine(private val app: Context) {
     private fun onLinkClosed() {
         logger.close()
         real.book.onDataLost()
-        checkpointRealTrip(SystemClock.elapsedRealtime(), force = true)
         real.teleLost = true
+        flushTrip()
         persist(force = true)
     }
 
@@ -457,34 +459,20 @@ class Engine(private val app: Context) {
             s.history = listOf(row) + s.history
             carLink.onTrip(row, demo = true)
         } else {
-            val r = if (row.totalKm == null) row.copy(totalKm = lifetimeKm()) else row
-            store.upsertTrip(r)
-            s.history = store.trips()
-            s.lastCheckpointedTrip = null
-            s.wasMovingForCheckpoint = false
-            carLink.onTrip(r, demo = false)
+            trips.finished(row)
+            s.history = trips.history
+            s.moving = false
         }
         offerReport(s, row, finished = true)
     }
 
-    private fun checkpointRealTrip(now: Long, force: Boolean) {
-        val row = real.book.current() ?: return
-        if (row.km < 0.1) return
-        if (!force && now - real.lastCheckpointAt < 15_000L) return
-        val r = if (row.totalKm == null) row.copy(totalKm = lifetimeKm()) else row
-        if (r == real.lastCheckpointedTrip) return
-        real.lastCheckpointedTrip = r
-        real.lastCheckpointAt = now
-        store.upsertTrip(r)
-        real.history = store.trips()
-        carLink.onTrip(r, demo = false)
+    /** Saves the trip so far and sends it to the phone (engine off, USB closed, Trip Summary opened). */
+    private fun flushTrip() {
+        trips.flush()
+        real.history = trips.history
     }
 
-    /** Flushes the current in-progress trip to disk and Car Link journal (e.g. when Trip Summary opens). */
-    fun flushCurrentTrip() = h.post {
-        checkpointRealTrip(SystemClock.elapsedRealtime(), force = true)
-        persist(force = true)
-    }
+    fun flushCurrentTrip() = h.post { flushTrip() }
 
     // ---------------------------------------------------------------- trip report
 
@@ -720,8 +708,8 @@ class Engine(private val app: Context) {
         if (t == null && !s.teleLost) {
             s.book.onDataLost()
             s.teleLost = true
-            // Engine off: send the phone the final numbers while the hotspot is still up.
-            if (!s.demo) checkpointRealTrip(now, force = true)
+            // Engine off: save, and send the phone the final numbers while the hotspot is still up.
+            if (!s.demo) flushTrip()
         }
         if (s.roadWarn != null && now > s.roadWarnUntil) clearRoadWarn(s)
         resolveHits(s, now)
@@ -732,12 +720,12 @@ class Engine(private val app: Context) {
         val wall = System.currentTimeMillis()
         val price = s.state.price()
         val ended = if (t == null) endedDrive(s, now, wall, minKm = 0.1) else null
-        if (!s.demo && t != null) {
-            val spd = t.spd ?: 0.0
-            val justStopped = s.wasMovingForCheckpoint && spd < 1.0
-            if (spd >= 5.0) s.wasMovingForCheckpoint = true
-            else if (justStopped) s.wasMovingForCheckpoint = false
-            checkpointRealTrip(now, force = justStopped)
+        if (!s.demo) {
+            val spd = t?.spd
+            val stopped = s.moving && spd != null && spd < 1.0
+            if (stopped) s.moving = false else if (spd != null && spd >= 5.0) s.moving = true
+            trips.tick(now, stopped)
+            s.history = trips.history
         }
         val loc = s.gps
         s.side = AppSide(
@@ -791,19 +779,15 @@ class Engine(private val app: Context) {
         if (!force && now - consoleSavedAt < 10_000) return
         consoleSaved = v
         consoleSavedAt = now
-        store.writeAtomic(consoleFile, console.save())
+        store.save(consoleFile, console.save())
     }
 
     private fun persist(force: Boolean) {
         val now = SystemClock.elapsedRealtime()
-        if (real.book.dirty && (force || now - real.lastPersist >= 30_000)) {
-            real.lastPersist = now
-            store.writeAtomic(store.tripBookFile, real.book.toJson())
-        }
         if (force) saveConsole(force = true)
         if (real.road.dirty && (force || now - real.lastRoadPersist >= 60_000)) {
             real.lastRoadPersist = now
-            store.writeAtomic(store.roadFile, real.road.toCsv())
+            store.save(store.roadFile, real.road.toCsv())
         }
     }
 
@@ -961,8 +945,8 @@ class Engine(private val app: Context) {
         val ready = updater.state as? com.copilot.amaze.update.AppUpdater.State.ReadyToInstall
             ?: return "Download the update first"
         h.post {
+            flushTrip()
             persist(force = true)
-            saveConsole(force = true)
         }
         return com.copilot.amaze.update.AppUpdater.install(ctx, ready.apkFile)
     }
@@ -1080,6 +1064,9 @@ class Engine(private val app: Context) {
             }
         } catch (_: Exception) { }
         try {
+            out += "Storage: ${MountInfo.describe(java.io.File("/proc/mounts").readText(), store.dir.path) ?: "?"}, renames forced ${SafeFile.renamesForced ?: "not yet"}"
+        } catch (_: Exception) { }
+        try {
             val am = app.getSystemService(android.app.ActivityManager::class.java)
             val mi = android.app.ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
             val rt = Runtime.getRuntime()
@@ -1190,7 +1177,7 @@ class Engine(private val app: Context) {
             carLink.record(com.copilot.amaze.carlink.CarLink.fill(f))
             prefs.putLong("prev_fill_full", if (fill.full) 1 else 0)
             real.book.onFill()
-            persist(force = true)
+            flushTrip()
         }
         newCal?.let { setLater("fuel_cal", it) }
         setLater("price", price)
@@ -1241,7 +1228,7 @@ class Engine(private val app: Context) {
             service[key] = wall to totalKm
             for ((k, v) in service) o.put(k, JSONObject().put("wall", v.first).put("km", v.second ?: JSONObject.NULL))
         }
-        store.writeAtomic(store.serviceFile, o.toString())
+        store.save(store.serviceFile, o.toString())
         carLink.record(com.copilot.amaze.carlink.CarLink.service(key, wall, totalKm))
     }
 
@@ -1297,10 +1284,11 @@ class Engine(private val app: Context) {
         Trace.log("LIFE", "engine start: app ${com.copilot.amaze.BuildConfig.VERSION_NAME} (${com.copilot.amaze.BuildConfig.VERSION_CODE}), Android ${android.os.Build.VERSION.RELEASE} (SDK ${android.os.Build.VERSION.SDK_INT})")
         Trace.log("CFG", prefs.dump().entries.joinToString(", ") { "${it.key}=${it.value}" })
         h.post {
+            SafeFile.onDamage = { name, recovered -> h.post { doctor.log(if (recovered) "file_recovered" else "file_lost", name) } }
             loadConsole()
-            store.read(store.tripBookFile)?.let { real.book.load(it) }
+            trips.load()
+            real.history = trips.history
             store.read(store.roadFile)?.let { real.road.loadCsv(it) }
-            real.history = store.trips()
             // The head unit switched off with the engine: show that drive now, before the engine starts again.
             endedDrive(real, SystemClock.elapsedRealtime(), System.currentTimeMillis())?.let { offerReport(real, it, finished = true) }
         }
