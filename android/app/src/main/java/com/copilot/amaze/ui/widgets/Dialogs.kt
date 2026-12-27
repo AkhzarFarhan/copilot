@@ -4,6 +4,9 @@ import android.app.Activity
 import android.app.Dialog
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.BackgroundColorSpan
 import android.view.Gravity
 import android.view.ViewGroup
 import android.view.Window
@@ -13,6 +16,7 @@ import android.widget.GridLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import com.copilot.amaze.core.Commands
+import com.copilot.amaze.core.KeypadEntry
 import com.copilot.amaze.ui.Theme
 import com.copilot.amaze.ui.Ui
 import kotlin.math.min
@@ -61,8 +65,8 @@ object Dialogs {
     }
 
     /**
-     * Number entry sheet on the right. [initial] pre-fills the field; OK is
-     * accepted only inside [min]..[max].
+     * Number entry sheet on the right. [initial] pre-fills the field and the first
+     * digit replaces it; OK is accepted only inside [min]..[max].
      */
     fun keypad(
         a: Activity, title: String, initial: Double?, min: Double, max: Double, unit: String,
@@ -76,9 +80,8 @@ object Dialogs {
             setPadding(pad, pad, pad, pad)
         }
         sheet.addView(Kit.title(a, title))
-        var entry = initial?.let { Commands.plain(it) } ?: ""
-        var fresh = initial != null   // the first digit replaces the pre-filled value
-        val field = Kit.text(a, entry.ifEmpty { "0" }, 48f, p.ink, Ui.bold, 1).apply {
+        val entry = KeypadEntry(initial)
+        val field = Kit.text(a, "", 48f, p.ink, Ui.bold, 1).apply {
             background = Kit.rounded(p.surfaceSunken, 12f, p.lineStrong)
             val ph = Ui.dp(16)
             setPadding(ph, Ui.dp(8), ph, Ui.dp(8))
@@ -87,21 +90,21 @@ object Dialogs {
         val range = Kit.caption(a, "Min ${Commands.plain(min)} · Max ${Commands.plain(max)} $unit")
         sheet.addView(range, Kit.lp(topDp = 8))
 
+        // A pre-filled value looks selected, because the first digit replaces it.
         fun refresh() {
-            Kit.setIfChanged(field, entry.ifEmpty { "0" }, if (entry.isEmpty()) p.stale else p.ink)
+            field.text = SpannableString(entry.text.ifEmpty { "0" }).apply {
+                if (entry.fresh) setSpan(BackgroundColorSpan(p.accentTint), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+            field.setTextColor(if (entry.text.isEmpty()) p.stale else p.ink)
         }
+        refresh()
 
         val grid = GridLayout(a).apply { columnCount = 3 }
-        val keys = listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", if (decimals > 0) "." else "", "0", "⌫")
+        val keys = listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", if (decimals > 0) "." else "", "0", KeypadEntry.BACKSPACE)
         for (k in keys) {
             val b = ActionButton(a, k, ActionButton.Style.SECONDARY, heightDp = 64)
             b.onTap = {
-                when (k) {
-                    "⌫" -> entry = entry.dropLast(1)
-                    "." -> if (!entry.contains('.')) entry = if (entry.isEmpty()) "0." else "$entry."
-                    "" -> {}
-                    else -> if (entry.length < 9) entry += k
-                }
+                entry.press(k)
                 refresh()
             }
             if (k.isEmpty()) b.visibility = android.view.View.INVISIBLE
@@ -118,7 +121,7 @@ object Dialogs {
         val ok = ActionButton(a, "OK", ActionButton.Style.PRIMARY)
         cancel.onTap = { d.dismiss() }
         ok.onTap = {
-            val v = entry.toDoubleOrNull()
+            val v = entry.value
             if (v == null || v < min || v > max) {
                 range.setTextColor(p.critText)
             } else {
