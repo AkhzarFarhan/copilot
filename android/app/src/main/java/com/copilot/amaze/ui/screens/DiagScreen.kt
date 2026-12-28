@@ -177,9 +177,10 @@ class DiagScreen(host: Host) : Screen(host) {
         appRows += Triple("log chunks dropped", c.logDrops.toString(), c.logDrops > 0)
         appRows += Triple("heartbeats sent", c.heartbeats.toString(), false)
         appRows += Triple("status round trip", c.lastRoundTripMs?.let { "$it ms" } ?: Fmt.DASH, false)
-        appRows += Triple("audio / speech", "${if (s.app.audioReady) "ready" else "not ready"} / ${when (s.app.ttsReady) { true -> "ready"; false -> "off"; null -> "starting" }}",
-            !s.app.audioReady || s.app.ttsReady == false)
-        appRows += Triple("voice", s.app.ttsText, s.app.ttsReady == false)
+        appRows += Triple("audio / voice", "${if (s.app.audioReady) "ready" else "not ready"} / ${when (s.app.voiceReady) { true -> "ready"; false -> "off"; null -> "starting" }}",
+            !s.app.audioReady || s.app.voiceReady == false)
+        appRows += Triple("own voice files", host.engine.player.clips.own.size.toString(), false)
+        appRows += Triple("text-to-speech", "${when (s.app.ttsReady) { true -> "ready"; false -> "off"; null -> "starting" }} · ${s.app.ttsText}", false)
         appRows += Triple("clock", host.engine.clock.describe(), host.engine.clockWrong)
         appRows += Triple("gps", s.app.gps?.let { "${Fmt.int(it.accuracyM)} m · ${it.ageMs / 1000} s ago" } ?: "no fix", false)
         appRows += Triple("recording", if (s.recording) "yes" else "no", false)

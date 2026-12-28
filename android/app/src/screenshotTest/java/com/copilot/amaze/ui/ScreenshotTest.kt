@@ -180,6 +180,9 @@ class Shots(private val tag: String, private val dir: File, val engine: Engine, 
         settings("settings_display", SettingsScreen.DISPLAY)
         scrollTo("Dashboard"); capture("settings_display2")
         scrollTo("Floating pill"); capture("settings_display3")
+        settings("settings_sounds", SettingsScreen.SOUNDS)
+        scrollTo("Speed volume"); capture("settings_sounds2")
+        dialog("voice_lines") { com.copilot.amaze.ui.widgets.Dialogs.voiceLines(a, engine.player.clips, {}) { _, _ -> } }
         settings("settings_car", SettingsScreen.CAR)
         dialog("keypad") { row("Fuel price").performClick() }
         dialog("keypad_quick") { com.copilot.amaze.ui.widgets.Dialogs.keypad(a, "Litres added", null, 0.5, 60.0, "L", quick = listOf(10.0, 20.0, 30.0)) {} }
@@ -245,14 +248,26 @@ class Shots(private val tag: String, private val dir: File, val engine: Engine, 
     }
 
     private fun pills() {
-        for ((name, s) in listOf("cruise" to replay.at(CRUISE), "p1" to replay.at(HOT), "nodata" to DemoReplay.empty())) {
+        fun with(s: Snapshot, side: (com.copilot.amaze.core.AppSide) -> com.copilot.amaze.core.AppSide) = s.copy(app = side(s.app))
+        val cruise = replay.at(CRUISE)
+        for ((name, s) in listOf("cruise" to cruise, "p1" to replay.at(HOT), "nodata" to DemoReplay.empty(), "road" to replay.at(203.0),
+            "muted" to with(cruise) { it.copy(muteLeftMs = 250_000) },
+            "shiftup" to cruise.copy(t = cruise.t!!.copy(gear = 3, shift = "UP", recGear = 4)),
+            "shiftdown" to cruise.copy(t = cruise.t!!.copy(gear = 5, shift = "DOWN", recGear = 4)), "saved" to cruise)) {
             val v = PillView(a)
+            if (name == "saved") v.say("Breaker saved", s.now)
             v.bind(s)
             v.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
             v.layout(0, 0, v.measuredWidth, v.measuredHeight)
             val bmp = Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888)
             v.draw(Canvas(bmp))
             save(bmp, "pill_$name")
+        }
+        for (muted in listOf(false, true)) {
+            val v = com.copilot.amaze.overlay.StripView(a, muted) {}
+            v.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
+            v.layout(0, 0, v.measuredWidth, v.measuredHeight)
+            save(Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888).also { v.draw(Canvas(it)) }, if (muted) "strip_muted" else "strip")
         }
     }
 

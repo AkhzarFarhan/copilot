@@ -17,17 +17,19 @@ class RoadMemory(private val cap: Int = 20_000) {
         var lat: Double,
         var lon: Double,
         var heading: Double?,
-        val type: String,
+        var type: String,
         var hits: Int,
         var passes: Int,
         var maxPeakG: Double,
         var scrape: Boolean,
         var minHitSpeed: Double?,
-        var lastSeenWall: Long
+        var lastSeenWall: Long,
+        /** Marked by the driver: always warned of, and only the driver forgets it. */
+        var manual: Boolean = false
     ) {
         internal var lastPassMs = Long.MIN_VALUE / 4
         internal var lastWarnMs = Long.MIN_VALUE / 4
-        val confidence: Double get() = hits.toDouble() / maxOf(passes, hits, 1)
+        val confidence: Double get() = if (manual) 1.0 else hits.toDouble() / maxOf(passes, hits, 1)
     }
 
     data class Warning(val point: Point, val distanceM: Double, val etaS: Double)
@@ -88,6 +90,31 @@ class RoadMemory(private val cap: Int = 20_000) {
     }
 
     /**
+     * The driver says there is a breaker here. A point the car just felt ([felt]) or knows within
+     * [MARK_M] becomes that breaker, because its place is better than that of a tap; else a new one.
+     */
+    fun mark(lat: Double, lon: Double, heading: Double?, felt: Point?, now: Long, wall: Long): Point {
+        var best: Point? = felt?.takeIf { grid[cell(it.lat, it.lon)]?.contains(it) == true }
+        var bestD = MARK_M
+        if (best == null) forNear(lat, lon, 1) { p ->
+            val d = distance(lat, lon, p.lat, p.lon)
+            if (d <= bestD && headingDiff(p.heading, heading) < 30.0) {
+                best = p
+                bestD = d
+            }
+        }
+        val p = best ?: Point(lat, lon, heading, "BREAKER", 1, 1, 0.0, false, null, wall).also { insert(it) }
+        p.type = "BREAKER"
+        p.manual = true
+        p.lastPassMs = now
+        p.lastWarnMs = now          // no warning about the breaker under the car
+        p.lastSeenWall = wall
+        dirty = true
+        trim()
+        return p
+    }
+
+    /**
      * Call on every GPS fix: counts passes over known points and returns a
      * warning for the nearest confident point ahead (at most once per point
      * every 2 minutes), or null.
@@ -112,10 +139,10 @@ class RoadMemory(private val cap: Int = 20_000) {
         if (heading == null || speedKmh == null) return null
         var best: Warning? = null
         forNear(lat, lon, 3) { p ->
-            if (p.hits < 2 || p.confidence < 0.5) return@forNear
+            if (!p.manual && (p.hits < 2 || p.confidence < 0.5)) return@forNear
             if (now - p.lastWarnMs < WARN_GAP_MS) return@forNear
             if (headingDiff(p.heading, heading) > 30.0) return@forNear
-            if (speedKmh <= maxOf(15.0, p.minHitSpeed ?: 15.0)) return@forNear
+            if (speedKmh <= if (p.manual) 15.0 else maxOf(15.0, p.minHitSpeed ?: 15.0)) return@forNear
             val (along, cross) = alongCross(lat, lon, heading, p.lat, p.lon)
             if (along <= 0 || along > LOOK_M || abs(cross) > 12.0) return@forNear
             val eta = along / (speedKmh / 3.6)
@@ -155,7 +182,7 @@ class RoadMemory(private val cap: Int = 20_000) {
                 .append("%.3f".format(java.util.Locale.US, p.maxPeakG)).append(',')
                 .append(if (p.scrape) 1 else 0).append(',')
                 .append(p.minHitSpeed?.let { "%.1f".format(java.util.Locale.US, it) } ?: "").append(',')
-                .append(p.lastSeenWall).append('\n')
+                .append(p.lastSeenWall).append(if (p.manual) ",1" else "").append('\n')
         }
         return sb.toString()
     }
@@ -172,7 +199,8 @@ class RoadMemory(private val cap: Int = 20_000) {
                 Point(
                     lat, lon, f[2].toDoubleOrNull(), f[3].ifBlank { "BUMP" },
                     f[4].toIntOrNull() ?: 1, f[5].toIntOrNull() ?: 1, f[6].toDoubleOrNull() ?: 0.0,
-                    f[7] == "1" || f[7] == "true", f[8].toDoubleOrNull(), f[9].toLongOrNull() ?: 0L
+                    f[7] == "1" || f[7] == "true", f[8].toDoubleOrNull(), f[9].toLongOrNull() ?: 0L,
+                    f.getOrNull(10) == "1"
                 )
             )
         }
@@ -195,7 +223,7 @@ class RoadMemory(private val cap: Int = 20_000) {
 
     private fun trim() {
         if (size <= cap) return
-        all().sortedWith(compareBy<Point> { it.confidence }.thenBy { it.lastSeenWall })
+        all().sortedWith(compareBy<Point> { it.manual }.thenBy { it.confidence }.thenBy { it.lastSeenWall })
             .take(size - cap)
             .forEach { remove(it) }
     }
@@ -213,6 +241,7 @@ class RoadMemory(private val cap: Int = 20_000) {
         const val CELL = 0.0005
         const val MERGE_M = 15.0
         const val PASS_M = 10.0
+        const val MARK_M = 25.0
         const val LOOK_M = 150.0
         const val WARN_ETA_S = 6.0
         const val PASS_GAP_MS = 60_000L

@@ -237,7 +237,7 @@ The task numbers match Gemini's section 3, except that its speech fix is 0.8 her
 
 Needs one firmware flash (1.3). Almost nothing changes on screen. Only 0.3 depends on check 1: if the throttle reads under 1 % at rest, it can wait.
 
-**Status, 27 December 2026:** the rows marked ✅ are built and tested on a computer, not yet in the car. They need no flash. 0.3 waits for check 1, and 0.7 waits for the same flash. The new page from 0.5 also measures the resting throttle by itself, on the next drives.
+**Status, 28 December 2026:** the rows marked ✅ are built and tested on a computer, not yet in the car. They need no flash. 0.3 waits for check 1, and 0.7 waits for the same flash. The new page from 0.5 also measures the resting throttle by itself, on the next drives.
 
 With that flash, the firmware should also get a build stamp that changes only when the firmware does. Today every app release gives it a new one, so the app asks for a flash after each update even when nothing changed.
 
@@ -267,9 +267,9 @@ With that flash, the firmware should also get a build stamp that changes only wh
 
 | # | Task | Where | Size | Done when |
 |---|---|---|---|---|
-| 2.1 | Pill: breaker distance, shift arrow, quick strip | `PillOverlay.kt`, `PillView.kt` | M | Never takes focus from Maps, and no added delay on a tap. "Mute 5 min" never silences a P1 safety alert |
-| 2.2 | Built-in voice, with the owner's own files used first (idea 3). Quiet trial and tip limit (idea 4) | `AlertPlayer.kt`, `AlertPolicy.kt`, `assets/voice/` | M | With text-to-speech removed, all 24 fixed sentences play, each from its own file. Tests cover the limit |
-| 2.3 | Speed volume, only if the head unit has none and passes the knob test (question 6) | new file in `audio/` | S | A manual change always wins; the volume never moves during an alert |
+| 2.1 ✅ | Pill: breaker distance, shift arrow, quick strip | `PillOverlay.kt`, `PillView.kt` | M | Never takes focus from Maps, and no added delay on a tap. "Mute 5 min" never silences a P1 safety alert (`PillTest`, `AlertVoiceTest`) |
+| 2.2 ✅ | Built-in voice, with the owner's own files used first (idea 3). Quiet trial and tip limit (idea 4) | `AlertPlayer.kt`, `AlertPolicy.kt`, `assets/voice/` | M | With text-to-speech removed, all 24 fixed sentences play, each from its own file (`AlertVoiceTest`). Tests cover the limit (`TipLimitTest`): road warnings may use two of the three, so one is left for the car. No alert is on trial yet; clutch riding (3.1) is the first |
+| 2.3 ✅ | Speed volume, only if the head unit has none and passes the knob test (question 6) | new file in `audio/` | S | A manual change always wins; the volume never moves during an alert (`SpeedVolumeTest`). Built but off: the owner has to do the knob test first, in Settings → Sounds. If it fails, F-02 is dropped |
 
 ### Sprint 3: clutch and AC
 

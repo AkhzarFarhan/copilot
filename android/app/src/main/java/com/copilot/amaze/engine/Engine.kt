@@ -37,14 +37,17 @@ import com.copilot.amaze.core.RoadMemory
 import com.copilot.amaze.core.SelfCheck
 import com.copilot.amaze.core.SafeFile
 import com.copilot.amaze.core.Snapshot
+import com.copilot.amaze.core.QuietTrial
 import com.copilot.amaze.core.SpeedCal
 import com.copilot.amaze.core.Telemetry
 import com.copilot.amaze.core.TimeSource
+import com.copilot.amaze.core.TipLimit
 import com.copilot.amaze.core.TripBook
 import com.copilot.amaze.core.TripGrade
 import com.copilot.amaze.core.TripReport
 import com.copilot.amaze.core.TripRow
 import com.copilot.amaze.core.TrustedClock
+import com.copilot.amaze.core.VoiceLines
 import com.copilot.amaze.core.bool
 import com.copilot.amaze.core.long
 import com.copilot.amaze.core.num
@@ -98,6 +101,14 @@ class Engine(private val app: Context) {
         },
         alertBusy = { player.busy }
     )
+
+    /** Louder music with speed; off until switched on in Settings. */
+    val speedVolume = com.copilot.amaze.audio.SpeedVolumeControl(app, prefs) { player.busy }
+
+    /** New alerts that run silently first. Engine thread only; the UI reads [trialViews]. */
+    private val trial = QuietTrial()
+    @Volatile var trialViews: List<QuietTrial.View> = trial.views(); private set
+
     val dtc: Dtc by lazy {
         try { Dtc.parse(app.assets.open("dtc_en.json").bufferedReader().readText()) } catch (_: Exception) { Dtc.EMPTY }
     }
@@ -146,6 +157,10 @@ class Engine(private val app: Context) {
         val focus = FocusSelector()
         val banner = BannerSlot()
         val debounce = Debouncer()
+        val tips = TipLimit()
+        /** The newest bump the car felt, for "+ Breaker". */
+        var felt: RoadMemory.Point? = null
+        var feltAt = 0L
         val road = RoadMemory()
         val track = GpsTrack()
         val speedCal = SpeedCal()
@@ -192,7 +207,7 @@ class Engine(private val app: Context) {
             teleLost = false
             book.onTelemetry(t, curNow, curTime.wall, day.key(curTime), state.price(),
                 state.obd(Obd.ECT, curNow), state.obd(Obd.RPM, curNow), curTime.source)
-            check.onTelemetry(t, curNow, curTime, gps = gps != null && curNow - gpsAtMs < 5_000, speech = player.speaks) {
+            check.onTelemetry(t, curNow, curTime, gps = gps != null && curNow - gpsAtMs < 5_000, speech = player.warns) {
                 state.obd(it, curNow)
             }
         }
@@ -464,12 +479,64 @@ class Engine(private val app: Context) {
     private fun alert(s: Session, e: AlertEvent) {
         val text = AlertPolicy.text(e, dtc::phrase)
         s.check.onEvent(e.id, s.curTime)
+        if (trial.holds(e.id, text, clock.now())) { saveTrial(); return }
         if (!s.demo && e.id != "ROAD_AHEAD") carLink.onAlert(e, text)
         val d = AlertPolicy.decide(e, prefs.voice, text)
         if (d.banner && text != null) s.banner.offer(e.prio, text, e.id, e.rxMs)
         if (!d.sound || !s.debounce.allow(e.id, e.prio, e.rxMs)) return
-        if (e.id == "REDLINE_BEEP") player.beep(d.chime ?: "redline_beep")
-        else player.play(e.prio, d.chime, d.speech, d.preempt)
+        if (e.id == "REDLINE_BEEP") { player.beep(d.chime ?: "redline_beep"); return }
+        if (AlertPolicy.muted(e.prio, SystemClock.elapsedRealtime(), muteUntil)) {
+            Trace.log("ALERT", "${e.id} not sounded: muted by the driver")
+            return
+        }
+        val speech = d.speech?.takeIf { s.tips.allow(e.id, e.prio, e.rxMs) }
+        if (speech == null && d.speech != null) Trace.log("ALERT", "${e.id} not spoken: three warnings in ten minutes")
+        player.play(e.prio, d.chime, speech, d.preempt, spare = if (e.id == "DTC_PENDING" && speech != null) VoiceLines.NEW_CODE else null)
+    }
+
+    private fun saveTrial() {
+        trialViews = trial.views()
+        store.save(trialFile, trial.toJson())
+    }
+
+    private val trialFile get() = java.io.File(store.dir, "trials.json")
+
+    /** The owner decides about an alert on trial (Settings). */
+    fun chooseTrial(id: String, c: QuietTrial.Choice) = h.post { trial.choose(id, c); saveTrial() }
+
+    // ---------------------------------------------------------------- the pill's quick strip
+
+    /** Warnings and tips make no sound until then (elapsedRealtime); P1 alerts and the redline beep still do. */
+    @Volatile private var muteUntil = Long.MIN_VALUE
+
+    /** Milliseconds of "Mute 5 min" left; 0 when not muted. */
+    val muteLeftMs: Long get() = (muteUntil - SystemClock.elapsedRealtime()).takeIf { muteUntil != Long.MIN_VALUE && it > 0 } ?: 0L
+
+    fun mute(on: Boolean) {
+        muteUntil = if (on) SystemClock.elapsedRealtime() + MUTE_MS else Long.MIN_VALUE
+        Trace.log("ALERT", if (on) "muted for 5 minutes by the driver" else "mute ended by the driver")
+    }
+
+    /** Where the car is at this moment, for a "+ Breaker" that is tapped a little later. */
+    fun here(): Place? {
+        val s = shown()
+        val now = SystemClock.elapsedRealtime()
+        val g = s.gps ?: return null
+        if (now - s.gpsAtMs > 3_000 || (g.hasAccuracy() && g.accuracy > 30)) return null
+        return Place(g.latitude, g.longitude, if (g.hasBearing()) g.bearing.toDouble() else null, now)
+    }
+
+    class Place(val lat: Double, val lon: Double, val heading: Double?, val atMs: Long)
+
+    /** The driver marks a speed breaker at [p]; the car warns of it from the next time on. */
+    fun markBreaker(p: Place) = h.post {
+        val s = shown()
+        val felt = s.felt?.takeIf { p.atMs - s.feltAt in -4_000..12_000 }
+        s.road.mark(p.lat, p.lon, p.heading, felt, SystemClock.elapsedRealtime(), clock.now())
+        s.nearestAt = 0
+        s.countsAt = 0
+        Trace.log("ROAD", if (felt != null) "breaker marked by hand at the bump just felt" else "breaker marked by hand")
+        if (!s.demo) persist(force = true)
     }
 
     private fun onTripFinished(s: Session, row: TripRow) {
@@ -480,6 +547,7 @@ class Engine(private val app: Context) {
             trips.finished(row)
             s.history = trips.history
             s.moving = false
+            if (row.km >= REPORT_MIN_KM && trialViews.isNotEmpty()) { trial.onDrive(); saveTrial() }
         }
         offerReport(s, row, finished = true)
     }
@@ -693,8 +761,9 @@ class Engine(private val app: Context) {
             if (!hasAfter && now - e.rxMs < 2_500) continue
             iter.remove()
             val pos = s.track.at(tHit) ?: continue
-            s.road.addHit(pos.lat, pos.lon, pos.bearing, x?.str("type") ?: "BUMP", x?.num("peak_g"),
+            s.felt = s.road.addHit(pos.lat, pos.lon, pos.bearing, x?.str("type") ?: "BUMP", x?.num("peak_g"),
                 x?.num("spd"), x?.bool("scrape") ?: false, now, clock.now())
+            s.feltAt = e.rxMs
         }
     }
 
@@ -707,6 +776,7 @@ class Engine(private val app: Context) {
             demo?.let { tickSession(it, now) }
             heartbeat(now)
             engineSound.poke()
+            speedVolume.tick(now, real.state.telemetry(now)?.spd)
             persist(force = false)
             if (now - lastRateAt >= 1_000) {
                 rates = HashMap(kindCounts)
@@ -882,6 +952,8 @@ class Engine(private val app: Context) {
             ),
             audioReady = player.ready,
             ttsReady = player.speaks,
+            voiceReady = player.warns,
+            muteLeftMs = muteLeftMs,
             ttsText = player.voiceText,
             phonePaired = carLink.pairedCount,
             phoneConnected = carLink.connectedCount,
@@ -1270,6 +1342,8 @@ class Engine(private val app: Context) {
 
     fun testChimes() = player.testChimes()
     fun testVoice() = player.testVoice()
+    fun testReader() = player.testReader()
+    fun startKnobTest() = h.post { speedVolume.startKnobTest(SystemClock.elapsedRealtime()) }
 
     fun onAudioSettingsChanged() = player.reconfigure(prefs.alertChannel, prefs.boost)
 
@@ -1399,6 +1473,8 @@ class Engine(private val app: Context) {
             real.history = trips.history
             store.read(store.roadFile)?.let { real.road.loadCsv(it) }
             real.check.load(store.read(store.checkFile))
+            trial.load(store.read(trialFile))
+            trialViews = trial.views()
             // The head unit switched off with the engine: show that drive now, before the engine starts again.
             endedDrive(real, SystemClock.elapsedRealtime(), clock.now())?.let { offerReport(real, it, finished = true) }
         }
@@ -1412,6 +1488,8 @@ class Engine(private val app: Context) {
 
         /** Lines recorded raw after each USB open. */
         const val RAW_TRACE_LINES = 30
+        /** The pill's "Mute 5 min". */
+        const val MUTE_MS = 5 * 60_000L
         /** Trace lines in Copy / Share / Send to phone (the saved file has all). */
         const val REPORT_TRACE_LINES = 800
 

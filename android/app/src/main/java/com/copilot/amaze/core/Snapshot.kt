@@ -43,7 +43,12 @@ data class AppSide(
     val tripHistory: List<TripRow> = emptyList(),
     val roadCounts: Map<String, Int> = emptyMap(),
     val audioReady: Boolean = false,
+    /** Text-to-speech, for the sentences with changing words. */
     val ttsReady: Boolean? = null,
+    /** The fixed warnings can be spoken, by sound file or text-to-speech. */
+    val voiceReady: Boolean? = null,
+    /** "Mute 5 min": milliseconds left, 0 when not muted. */
+    val muteLeftMs: Long = 0,
     /** The voice in use, or why there is none. */
     val ttsText: String = "",
     val calMount: Boolean = false,
@@ -56,7 +61,7 @@ data class AppSide(
 )
 
 /** Immutable view of everything, built a few times per second for the UI. */
-class Snapshot(
+data class Snapshot(
     val now: Long,
     val demo: Boolean,
     val link: LinkState,

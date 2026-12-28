@@ -33,6 +33,8 @@ interface Host {
     fun exportLog()
     /** Opens the file picker for the welcome sound; [done] gets true when it was saved. */
     fun pickWelcomeSound(done: (Boolean) -> Unit)
+    /** Opens the file picker for sounds; [done] gets each picked file with its name, or nothing. */
+    fun pickSounds(many: Boolean, done: (List<Pair<android.net.Uri, String>>) -> Unit)
     /** Opens the file picker for an ESP32 firmware `.bin` image. */
     fun pickFirmwareFile(onPicked: (name: String, bytes: ByteArray) -> Unit)
     fun snapshot(): Snapshot

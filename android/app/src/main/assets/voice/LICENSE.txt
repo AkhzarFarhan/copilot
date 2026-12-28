@@ -1,0 +1,5 @@
+The spoken sentences in this folder were made for this app with Kokoro-82M v1.0,
+an open text-to-speech model published under the Apache License 2.0
+(https://www.apache.org/licenses/LICENSE-2.0). The voice is an even blend of its
+voices "hm_psi" and "am_fenrir", not a copy of a real person's voice.
+android/tools/make_voice.py makes them again.

@@ -82,10 +82,9 @@ class OnboardingScreen(host: Host, private val onDone: () -> Unit) : Screen(host
                     else -> St.INFO
                 }
             }) { host.engine.askUsbPermission() },
-            Item("Speech engine for spoken alerts", "Test voice", { s ->
-                when (s.app.ttsReady) { true -> St.OK; false -> St.TODO; null -> St.INFO }
+            Item("Spoken warnings", "Test voice", { s ->
+                when (s.app.voiceReady) { true -> St.OK; false -> St.TODO; null -> St.INFO }
             }) {
-                if (host.engine.player.speaks == false) host.toast("If you hear only a beep, install “Speech Services by Google” or RHVoice and choose it in Android's Text-to-speech settings")
                 host.engine.testVoice()
             },
             Item("ESP32 connected and sending data", "Demo", { s -> if (s.espConnected) St.OK else St.INFO }) {

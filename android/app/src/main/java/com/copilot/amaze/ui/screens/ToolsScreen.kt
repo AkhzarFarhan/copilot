@@ -173,7 +173,7 @@ class ToolsScreen(host: Host) : Screen(host) {
 
         // Road memory
         val roadCard = cardWithTitle("Road memory")
-        roadCard.addView(Kit.body(ctx, "Speed breakers and potholes the car has felt. After two hits at the same place you are warned before reaching it."), Kit.lp(topDp = 4))
+        roadCard.addView(Kit.body(ctx, "Speed breakers and potholes the car has felt. After two hits at the same place you are warned before reaching it. “+ Breaker” on the floating pill adds one at once."), Kit.lp(topDp = 4))
         roadCard.addView(road, Kit.lp(topDp = 8))
         val forget = button("Forget nearest", lock = true) { b ->
             Dialogs.confirm(ctx, "Forget the nearest point?", "It will be learnt again if the car hits it again.", "Forget") {

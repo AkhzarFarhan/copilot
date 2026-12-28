@@ -132,7 +132,7 @@ class SelfCheckTest {
     @Test fun aHeadUnitWithoutAVoiceIsListed() {
         val c = Car().apply { speech = false }
         repeat(1_600) { c.line(13.3) }
-        assertEquals("No voice answers on this head unit, so alerts only beep.", c.report().silent.first { it.id == "speech" }.note)
+        assertEquals("Neither the built-in voice nor text-to-speech works on this head unit, so alerts only beep.", c.report().silent.first { it.id == "speech" }.note)
     }
 
     @Test fun itSurvivesARestartAndStartsAgainWithNewFirmware() {

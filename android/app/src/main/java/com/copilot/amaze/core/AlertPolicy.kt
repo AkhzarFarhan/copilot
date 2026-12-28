@@ -43,6 +43,9 @@ object AlertPolicy {
         )
     }
 
+    /** "Mute 5 min" on the pill silences warnings and tips, never a P1 safety alert. */
+    fun muted(prio: Int, now: Long, muteUntil: Long): Boolean = prio != 1 && now < muteUntil
+
     /** Spoken/banner text for an event. */
     fun text(e: AlertEvent, dtcPhrase: (String) -> String): String? {
         if (e.id == "DTC_PENDING") {

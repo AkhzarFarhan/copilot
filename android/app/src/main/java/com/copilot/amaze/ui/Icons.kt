@@ -13,7 +13,9 @@ import android.graphics.RectF
 enum class Icon {
     DRIVE, TRIP, HEALTH, TOOLS, SETTINGS, DIAG, CHECK, ALERT, INFO, UP, DOWN, REC, LOCK, CLOSE, CHEVRON, THEME, PLAY,
     /** Solid arrows for the shift hint: they read at a glance where a thin chevron doesn't. */
-    SHIFT_UP, SHIFT_DOWN, BACKSPACE, DASH, QUESTION
+    SHIFT_UP, SHIFT_DOWN, BACKSPACE, DASH, QUESTION,
+    /** The road rising or dropping: a speed breaker, a pothole. */
+    BREAKER, POTHOLE, SOUND, MUTE
 }
 
 object Icons {
@@ -142,6 +144,26 @@ object Icons {
                 path.lineTo(2.5f, 12f); path.close()
                 c.drawPath(path, stroke)
                 line(12f, 9f, 18f, 15f); line(18f, 9f, 12f, 15f)
+            }
+            Icon.BREAKER -> {
+                path.moveTo(1.5f, 17.5f); path.lineTo(5f, 17.5f)
+                path.cubicTo(8f, 17.5f, 8f, 8f, 12f, 8f)
+                path.cubicTo(16f, 8f, 16f, 17.5f, 19f, 17.5f)
+                path.close()
+                c.drawPath(path, fill)
+                line(1.5f, 17.5f, 22.5f, 17.5f)
+            }
+            Icon.POTHOLE -> {
+                path.moveTo(1.5f, 9f); path.lineTo(6f, 9f); path.lineTo(8.5f, 16.5f); path.lineTo(11.5f, 14f)
+                path.lineTo(15f, 17f); path.lineTo(18f, 9f); path.lineTo(22.5f, 9f)
+                c.drawPath(path, stroke)
+            }
+            Icon.SOUND, Icon.MUTE -> {
+                path.moveTo(3f, 9.5f); path.lineTo(7f, 9.5f); path.lineTo(12f, 5f); path.lineTo(12f, 19f)
+                path.lineTo(7f, 14.5f); path.lineTo(3f, 14.5f); path.close()
+                c.drawPath(path, fill)
+                if (icon == Icon.MUTE) { line(15.5f, 9f, 21.5f, 15f); line(21.5f, 9f, 15.5f, 15f) }
+                else { oval.set(10f, 7f, 18f, 17f); c.drawArc(oval, -50f, 100f, false, stroke) }
             }
             Icon.DASH -> line(6f, 12f, 18f, 12f)
             Icon.QUESTION -> {

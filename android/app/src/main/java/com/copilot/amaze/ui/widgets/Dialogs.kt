@@ -19,9 +19,11 @@ import android.view.WindowManager
 import android.widget.GridLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import com.copilot.amaze.audio.VoiceClips
 import com.copilot.amaze.core.Commands
 import com.copilot.amaze.core.KeypadEntry
 import com.copilot.amaze.core.TripReport
+import com.copilot.amaze.core.VoiceLines
 import com.copilot.amaze.ui.Icon
 import com.copilot.amaze.ui.Theme
 import com.copilot.amaze.ui.Ui
@@ -70,6 +72,46 @@ object Dialogs {
         d.show()
         val dm = a.resources.displayMetrics
         d.window?.setLayout(min(Ui.dp(560), dm.widthPixels - Ui.dp(48)), ViewGroup.LayoutParams.WRAP_CONTENT)
+    }
+
+    /**
+     * The spoken sentences, each with play and "Use my file" or "Remove mine". [choose] gets the key and a
+     * function to call when the file is in place.
+     */
+    fun voiceLines(a: Activity, clips: VoiceClips, play: (String) -> Unit, choose: (String, () -> Unit) -> Unit) {
+        val p = Theme.p
+        val d = base(a)
+        val card = Kit.card(a, padDp = 20)
+        val head = Kit.row(a)
+        head.addView(Kit.title(a, "Sentences"), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        head.addView(ActionButton(a, "Close", ActionButton.Style.PRIMARY, heightDp = 64).apply { onTap = { d.dismiss() } })
+        card.addView(head)
+        val list = Kit.col(a).apply { setPadding(0, 0, Ui.dp(12), 0) }      // clear of the scroll bar
+        fun fill() {
+            list.removeAllViews()
+            for (line in VoiceLines.ALL) {
+                if (line.key == VoiceLines.TEST) continue
+                if (list.childCount > 0) list.addView(Kit.divider(a))
+                val mine = line.key in clips.own
+                val row = Kit.row(a).apply { setPadding(0, Ui.dp(8), 0, Ui.dp(8)) }
+                val words = Kit.col(a)
+                words.addView(Kit.text(a, line.text, 18f, p.ink))
+                words.addView(Kit.text(a, if (mine) "Your own file" else line.key, 16f, if (mine) p.good else p.ink3), Kit.lp(topDp = 2))
+                row.addView(words, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                row.addView(ActionButton(a, "Play", heightDp = 64, textDp = 18f).apply { icon = Icon.PLAY; onTap = { play(line.key) } },
+                    Kit.lp(ViewGroup.LayoutParams.WRAP_CONTENT, startDp = 12))
+                row.addView(ActionButton(a, if (mine) "Remove mine" else "Use my file", heightDp = 64, textDp = 18f).apply {
+                    onTap = { if (mine) { clips.remove(line.key); fill() } else choose(line.key) { fill() } }
+                }, LinearLayout.LayoutParams(Ui.dp(172), ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = Ui.dp(12) })
+                list.addView(row)
+            }
+        }
+        fill()
+        card.addView(ScrollView(a).apply { addView(list) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f).apply { topMargin = Ui.dp(12) })
+        d.setContentView(card)
+        d.show()
+        val dm = a.resources.displayMetrics
+        d.window?.setLayout(min(Ui.dp(880), dm.widthPixels - Ui.dp(48)), dm.heightPixels - Ui.dp(48))
     }
 
     /**

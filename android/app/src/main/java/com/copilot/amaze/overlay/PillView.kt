@@ -13,10 +13,15 @@ import com.copilot.amaze.ui.Levels
 import com.copilot.amaze.ui.Theme
 import com.copilot.amaze.ui.Tone
 import com.copilot.amaze.ui.Ui
+import kotlin.math.roundToInt
 
 /** The floating pill (ANDROID_UI_SPEC 5.3), drawn on a Canvas. */
 class PillView(context: Context) : View(context) {
-    private class Group(val text: String, val paint: Paint, val unit: String? = null, val alert: Boolean = false)
+    /** [icon] stands before the text; [sign] after it, with [next] (the gear to shift to). */
+    private class Group(
+        val text: String, val paint: Paint, val unit: String? = null, val icon: Icon? = null,
+        val sign: Icon? = null, val next: String = "", val signColor: Int = 0
+    )
 
     var compact = false
 
@@ -25,6 +30,8 @@ class PillView(context: Context) : View(context) {
     private val kmlP = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Ui.num; fontFeatureSettings = "tnum" }
     private val unitP = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Ui.medium }
     private val gradeP = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Ui.medium; fontFeatureSettings = "tnum" }
+    private val roadP = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Ui.num; fontFeatureSettings = "tnum" }
+    private val nextP = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Ui.num; fontFeatureSettings = "tnum" }
     private val msgP = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Ui.bold }
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
@@ -33,13 +40,20 @@ class PillView(context: Context) : View(context) {
     private var groups: List<Group> = emptyList()
     private var message: String? = null
     private var mode = 0          // 0 normal, 1 P1 red, 2 P2 amber border
+    private var lead = 0f
+    private var note: String? = null
+    private var noteUntil = 0L
     private var key = ""
 
     private val h get() = Ui.raw(64f)
     private val pad get() = Ui.raw(16f)
     private val gap get() = Ui.raw(12f)
-    /** Room for the triangle in front while an alert shows. */
-    private val lead get() = if (mode == 0) 0f else Ui.raw(34f)
+
+    /** Shows [text] instead of the values for a moment, e.g. "Breaker saved". A P1 alert goes first. */
+    fun say(text: String, now: Long) {
+        note = text
+        noteUntil = now + 2_500
+    }
 
     /** Returns true when what is drawn changed. */
     fun bind(s: Snapshot): Boolean {
@@ -49,7 +63,8 @@ class PillView(context: Context) : View(context) {
         kmlP.textSize = Ui.raw(24f); kmlP.color = pal.ink
         unitP.textSize = Ui.raw(16f); unitP.color = pal.ink3
         gradeP.textSize = Ui.raw(20f); gradeP.color = pal.ink2
-        msgP.textSize = Ui.raw(22f); msgP.color = pal.onCrit
+        roadP.textSize = Ui.raw(28f); roadP.color = pal.ink
+        nextP.textSize = Ui.raw(22f)
 
         val banner = s.app.banner
         val now = s.now
@@ -58,9 +73,15 @@ class PillView(context: Context) : View(context) {
             banner != null && banner.prio == 2 && now - banner.shownMs < 6_000 -> 2
             else -> 0
         }
-        message = if (mode == 1) shortText(banner!!.id, banner.text) else null
+        if (now >= noteUntil) note = null
+        message = if (mode == 1) shortText(banner!!.id, banner.text) else note
+        msgP.textSize = Ui.raw(22f); msgP.color = if (mode == 1) pal.onCrit else pal.ink
+        val road = s.app.roadAhead
+        // Room for the triangle in front while an alert shows; the road sign is its own
+        lead = if (mode == 0 || (mode == 2 && road != null)) 0f else Ui.raw(34f)
 
         val g = ArrayList<Group>()
+        if (road != null) g += Group(metres(road.distanceM), roadP, "m", icon = if (road.type == "POTHOLE") Icon.POTHOLE else Icon.BREAKER)
         if (!s.espConnected) {
             g += Group("No ESP32", unitP.also { it.textSize = Ui.raw(20f) })
         } else if (!s.obdConnected) {
@@ -69,22 +90,28 @@ class PillView(context: Context) : View(context) {
         } else {
             val t = s.t
             gearP.color = if (t?.gear == null || t.gear == 0) pal.stale else pal.ink
-            g += Group(Fmt.gear(t?.gear), gearP)
+            val up = t?.shift == "UP" && t.recGear != null
+            g += if (up || t?.shift == "DOWN") {
+                Group(Fmt.gear(t?.gear), gearP, sign = if (up) Icon.SHIFT_UP else Icon.SHIFT_DOWN, next = t?.recGear?.toString() ?: "",
+                    signColor = if (up) pal.good else pal.warnText)
+            } else Group(Fmt.gear(t?.gear), gearP)
             val ect = s.ect
             val hot = Levels.coolant(ect)
             valP.color = if (ect == null) pal.stale else pal.text(hot)
-            g += Group(Fmt.celsius(ect) + "°", valP, alert = hot == Tone.WARN || hot == Tone.CRIT)
-            if (!compact) {
+            g += Group(Fmt.celsius(ect) + "°", valP, icon = if (hot == Tone.WARN || hot == Tone.CRIT) Icon.ALERT else null)
+            // The road ahead takes their place, so the pill doesn't grow over the map
+            if (!compact && road == null) {
                 kmlP.color = if (t?.kml == null) pal.stale else pal.ink
                 g += if (t?.cut == true) Group("CUT", kmlP) else Group(Fmt.one(t?.kml), kmlP, "km/L")
                 gradeP.color = if (t?.grade == null) pal.stale else pal.ink2
                 g += Group(Fmt.grade(t?.grade), gradeP)
             }
         }
+        if (s.app.muteLeftMs > 0) g += Group("${(s.app.muteLeftMs + 59_999) / 60_000}", gradeP.also { it.color = pal.ink2 }, "min", icon = Icon.MUTE)
         groups = g
         val newKey = buildString {
             append(mode); append(message); append(pal.name); append(compact)
-            g.forEach { append('|').append(it.text).append(it.paint.color).append(it.alert) }
+            g.forEach { append('|').append(it.text).append(it.paint.color).append(it.icon).append(it.sign).append(it.next) }
         }
         val changed = newKey != key
         if (changed) {
@@ -106,13 +133,18 @@ class PillView(context: Context) : View(context) {
         else -> text.uppercase().let { if (it.length > 22) it.take(21) + "\u2026" else it }
     }
 
+    /** Tens of metres: the car moves on between two GPS positions. */
+    private fun metres(m: Double) = ((m / 10).roundToInt() * 10).coerceAtLeast(0).toString()
+
+    private fun signWidth(gr: Group) = if (gr.sign == null) 0f else Ui.raw(34f) + nextP.measureText(gr.next)
+
     private fun contentWidth(): Float {
         val m = message
         if (m != null) return lead + msgP.measureText(m)
         var w = lead
         groups.forEachIndexed { i, gr ->
             if (i > 0) w += gap * 2 + Ui.raw(1f)
-            w += gr.paint.measureText(gr.text) + if (gr.alert) Ui.raw(28f) else 0f
+            w += gr.paint.measureText(gr.text) + signWidth(gr) + if (gr.icon != null) Ui.raw(ICON) else 0f
             if (gr.unit != null) w += Ui.raw(4f) + unitP.measureText(gr.unit)
         }
         return w
@@ -142,7 +174,7 @@ class PillView(context: Context) : View(context) {
 
         val cy = rect.centerY()
         // An alert is never told by the colour alone
-        if (mode != 0) Icons.draw(canvas, Icon.ALERT, rect.left + pad + Ui.raw(12f), cy, Ui.raw(26f), if (mode == 1) pal.onCrit else pal.warnText)
+        if (lead > 0) Icons.draw(canvas, Icon.ALERT, rect.left + pad + Ui.raw(12f), cy, Ui.raw(26f), if (mode == 1) pal.onCrit else pal.warnText)
         val m = message
         if (m != null) {
             canvas.drawText(m, rect.left + pad + lead, baseline(msgP, cy), msgP)
@@ -157,9 +189,9 @@ class PillView(context: Context) : View(context) {
                 canvas.drawLine(x, cy - Ui.raw(16f), x, cy + Ui.raw(16f), stroke)
                 x += gap + Ui.raw(1f)
             }
-            if (gr.alert) {
-                Icons.draw(canvas, Icon.ALERT, x + Ui.raw(11f), cy, Ui.raw(24f), gr.paint.color)
-                x += Ui.raw(28f)
+            if (gr.icon != null) {
+                Icons.draw(canvas, gr.icon, x + Ui.raw(12f), cy, Ui.raw(26f), gr.paint.color)
+                x += Ui.raw(ICON)
             }
             canvas.drawText(gr.text, x, baseline(gr.paint, cy), gr.paint)
             x += gr.paint.measureText(gr.text)
@@ -168,6 +200,12 @@ class PillView(context: Context) : View(context) {
                 canvas.drawText(gr.unit, x, baseline(gr.paint, cy), unitP)
                 x += unitP.measureText(gr.unit)
             }
+            if (gr.sign != null) {
+                Icons.draw(canvas, gr.sign, x + Ui.raw(19f), cy, Ui.raw(26f), gr.signColor)
+                nextP.color = gr.signColor
+                canvas.drawText(gr.next, x + Ui.raw(34f), baseline(nextP, cy), nextP)
+                x += signWidth(gr)
+            }
         }
     }
 
@@ -175,4 +213,6 @@ class PillView(context: Context) : View(context) {
         val fm = p.fontMetrics
         return cy - (fm.ascent + fm.descent) / 2
     }
+
+    private companion object { const val ICON = 31f }
 }

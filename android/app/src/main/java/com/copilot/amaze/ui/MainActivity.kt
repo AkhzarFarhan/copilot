@@ -102,6 +102,15 @@ class MainActivity : Activity(), Host, DriveView.Actions {
         current = savedInstanceState?.getInt("screen") ?: 0
         build()
         CopilotService.start(this)
+        if (savedInstanceState == null) summaryWanted = intent?.getBooleanExtra(EXTRA_SUMMARY, false) == true
+    }
+
+    /** "Summary" on the pill: shown once the window is there. */
+    private var summaryWanted = false
+
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        summaryWanted = intent?.getBooleanExtra(EXTRA_SUMMARY, false) == true
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -118,6 +127,8 @@ class MainActivity : Activity(), Host, DriveView.Actions {
         CopilotService.start(this, CopilotService.ACTION_REFRESH)
         main.removeCallbacks(refresh)
         main.post(refresh)
+        if (summaryWanted && !onboarding) main.post { if (resumed) openTripSummary() }
+        summaryWanted = false
     }
 
     override fun onPause() {
@@ -423,20 +434,35 @@ class MainActivity : Activity(), Host, DriveView.Actions {
 
     override fun pickWelcomeSound(done: (Boolean) -> Unit) {
         welcomeDone = done
-        val open = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("audio/*")
-        val get = Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE).setType("audio/*")
-        for (i in listOf(open, get)) {
+        if (!pickAudio(REQ_WELCOME, many = false)) { welcomeDone = null; done(false) }
+    }
+
+    private var soundsDone: ((List<Pair<android.net.Uri, String>>) -> Unit)? = null
+
+    override fun pickSounds(many: Boolean, done: (List<Pair<android.net.Uri, String>>) -> Unit) {
+        soundsDone = done
+        if (!pickAudio(REQ_SOUNDS, many)) { soundsDone = null; done(emptyList()) }
+    }
+
+    private fun pickAudio(request: Int, many: Boolean): Boolean {
+        for (action in listOf(Intent.ACTION_OPEN_DOCUMENT, Intent.ACTION_GET_CONTENT)) {
             try {
                 @Suppress("DEPRECATION")
-                startActivityForResult(i, REQ_WELCOME)
-                return
+                startActivityForResult(Intent(action).addCategory(Intent.CATEGORY_OPENABLE).setType("audio/*")
+                    .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, many), request)
+                return true
             } catch (_: Exception) {
             }
         }
-        welcomeDone = null
         toast("This head unit has no file picker")
-        done(false)
+        return false
     }
+
+    private fun nameOf(uri: android.net.Uri): String? = try {
+        contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        }
+    } catch (_: Exception) { null }
 
     override fun pickFirmwareFile(onPicked: (name: String, bytes: ByteArray) -> Unit) {
         firmwarePicked = onPicked
@@ -479,16 +505,22 @@ class MainActivity : Activity(), Host, DriveView.Actions {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_SOUNDS) {
+            val cb = soundsDone
+            soundsDone = null
+            val clip = data?.clipData
+            val uris = if (resultCode != RESULT_OK) emptyList()
+                else if (clip != null) (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri }
+                else listOfNotNull(data?.data)
+            cb?.invoke(uris.map { it to (nameOf(it) ?: "") })
+            return
+        }
         if (requestCode == REQ_WELCOME) {
             val cb = welcomeDone
             welcomeDone = null
             val uri = data?.data
             if (resultCode != RESULT_OK || uri == null) { cb?.invoke(false); return }
-            val name = try {
-                contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                    if (c.moveToFirst()) c.getString(0) else null
-                }
-            } catch (_: Exception) { null }
+            val name = nameOf(uri)
             Thread {
                 val ok = engine.welcome.import(uri, name)
                 main.post {
@@ -503,11 +535,7 @@ class MainActivity : Activity(), Host, DriveView.Actions {
             firmwarePicked = null
             val uri = data?.data
             if (resultCode != RESULT_OK || uri == null || cb == null) return
-            val name = try {
-                contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                    if (c.moveToFirst()) c.getString(0) else null
-                }
-            } catch (_: Exception) { null } ?: "firmware.bin"
+            val name = nameOf(uri) ?: "firmware.bin"
             Thread {
                 val cap = com.copilot.amaze.link.BundledFirmware.MAX_APP_SIZE + 1
                 val bytes = try {
@@ -775,9 +803,13 @@ class MainActivity : Activity(), Host, DriveView.Actions {
         main.postDelayed(refresher, 1000)
     }
 
-    private companion object {
-        const val REQ_EXPORT = 5001
-        const val REQ_WELCOME = 5002
-        const val REQ_FIRMWARE = 5003
+    companion object {
+        /** Intent extra: open the trip summary ("Summary" on the pill). */
+        const val EXTRA_SUMMARY = "summary"
+
+        private const val REQ_EXPORT = 5001
+        private const val REQ_WELCOME = 5002
+        private const val REQ_FIRMWARE = 5003
+        private const val REQ_SOUNDS = 5004
     }
 }

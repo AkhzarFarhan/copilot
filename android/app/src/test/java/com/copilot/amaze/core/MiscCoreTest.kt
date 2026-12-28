@@ -54,6 +54,47 @@ class RoadMemoryTest {
         assertEquals("1 hit in 6 passes is under 0.2: forgotten", 0, r.size)
     }
 
+    @Test fun aMarkedBreakerWarnsFromTheNextPassOn() {
+        val r = RoadMemory()
+        r.mark(north(80.0), lon, 0.0, null, 0, 0)
+        assertNull("not about the one under the car", r.onFix(lat, lon, 0.0, 60.0, 60_000, 0))
+        assertNotNull(r.onFix(lat, lon, 0.0, 60.0, 200_000, 0))
+        var now = 200_000L
+        repeat(20) {                                   // crossed so gently that the ESP32 never feels it
+            now += 200_000
+            r.onFix(north(80.0), lon, 0.0, 12.0, now, 0)
+        }
+        assertEquals("only the driver forgets it", 1, r.size)
+        assertNotNull(r.onFix(lat, lon, 0.0, 60.0, now + 200_000, 0))
+        assertNull("the other direction has none", r.onFix(north(160.0), lon, 180.0, 60.0, now + 400_000, 0))
+    }
+
+    @Test fun markingUsesTheBumpThatWasFelt() {
+        val r = RoadMemory()
+        val felt = r.addHit(lat, lon, 0.0, "BUMP", 0.4, 45.0, false, 0, 0)
+        val p = r.mark(north(40.0), lon, 0.0, felt, 4_000, 0)
+        assertTrue("the bump itself becomes the breaker", p === felt)
+        assertEquals("BREAKER", p.type)
+        assertEquals(lat, p.lat, 1e-9)
+        assertEquals(1, r.size)
+        assertTrue("a known point nearby is used too", r.mark(north(12.0), lon, 0.0, null, 300_000, 0) === felt)
+        assertFalse("but not one of the other direction", r.mark(north(12.0), lon, 180.0, null, 600_000, 0) === felt)
+        assertEquals(2, r.size)
+        r.forgetNearest(lat, lon)
+        assertFalse("a forgotten bump isn't brought back", r.mark(north(40.0), lon, 0.0, felt, 700_000, 0) === felt)
+    }
+
+    @Test fun marksAreSaved() {
+        val r = RoadMemory()
+        r.mark(lat, lon, 90.0, null, 0, 7)
+        r.addHit(north(500.0), lon, 0.0, "BUMP", 0.4, 45.0, false, 0, 0)
+        val copy = RoadMemory()
+        copy.loadCsv(r.toCsv())
+        assertEquals(listOf(true, false), copy.all().sortedByDescending { it.manual }.map { it.manual })
+        copy.loadCsv("$lat,$lon,0.0,BREAKER,2,2,0.4,0,20.0,5")
+        assertFalse("a file from before", copy.all().single().manual)
+    }
+
     @Test fun csvRoundTrip() {
         val r = RoadMemory()
         r.addHit(lat, lon, 45.0, "POTHOLE", 0.8, 33.0, true, 0, 1_700_000_000_000)

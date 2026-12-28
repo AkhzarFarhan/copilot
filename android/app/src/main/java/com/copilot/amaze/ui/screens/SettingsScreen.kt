@@ -22,10 +22,15 @@ import com.copilot.amaze.BuildConfig
 import com.copilot.amaze.core.Commands
 import com.copilot.amaze.core.Fmt
 import com.copilot.amaze.core.Snapshot
+import com.copilot.amaze.core.KnobTest
+import com.copilot.amaze.core.QuietTrial
+import com.copilot.amaze.core.SpeedVolume
 import com.copilot.amaze.core.Voice
+import com.copilot.amaze.core.VoiceLines
 import com.copilot.amaze.core.int
 import com.copilot.amaze.core.num
 import com.copilot.amaze.engine.Prefs
+import com.copilot.amaze.engine.Store
 import com.copilot.amaze.service.CopilotService
 import com.copilot.amaze.ui.DriveView
 import com.copilot.amaze.ui.Theme
@@ -52,6 +57,9 @@ class SettingsScreen(host: Host, private val onThemeChanged: () -> Unit) : Scree
     private val logUsed = Kit.caption(ctx, "")
     private val welcomeName = Kit.body(ctx, "")
     private val voiceInfo = Kit.caption(ctx, "")
+    private val voiceFiles = Kit.body(ctx, "")
+    private val knobInfo = Kit.body(ctx, "")
+    private var speedToggle: LockRow? = null
     private val phoneInfo = Kit.body(ctx, "")
     private var phoneAt = 0L
     private var welcomeToggle: LockRow? = null
@@ -155,10 +163,22 @@ class SettingsScreen(host: Host, private val onThemeChanged: () -> Unit) : Scree
         }, Kit.lp(topDp = 8))
         val testChimes = button("Test chimes") { host.engine.testChimes(); it.done() }
         val testVoice = button("Test voice") { host.engine.testVoice(); it.done() }
-        alerts.addView(buttonRow(testChimes, testVoice), Kit.lp(topDp = 16))
+        val testReader = button("Test reading") { host.engine.testReader(); it.done() }
+        alerts.addView(buttonRow(testChimes, testVoice, testReader), Kit.lp(topDp = 16))
         alerts.addView(voiceInfo, Kit.lp(topDp = 12))
 
+        alerts.addView(Kit.caption(ctx, "At most three warnings in ten minutes are spoken; the rest only chime and show their banner. Critical alerts are always spoken."), Kit.lp(topDp = 8))
         add(ALERTS, alerts)
+
+        // New alerts that still run silently; nothing to see while there are none
+        if (host.engine.trialViews.isNotEmpty()) {
+            val trials = cardWithTitle("New alerts on trial")
+            trials.addView(Kit.caption(ctx, "A new alert stays silent for ${QuietTrial.DRIVES} drives and only notes when it would have spoken. Then you decide."), Kit.lp(topDp = 4))
+            val rows = Kit.col(ctx)
+            trials.addView(rows, Kit.lp(topDp = 4))
+            dynamic(rows, { host.engine.trialViews }) { _, box -> host.engine.trialViews.forEach { trialRow(box, it) } }
+            add(ALERTS, trials)
+        }
 
         // ---- Display: colours, dashboard, text, pill
         val colours = cardWithTitle("Colours")
@@ -204,9 +224,9 @@ class SettingsScreen(host: Host, private val onThemeChanged: () -> Unit) : Scree
         add(DISPLAY, dash)
 
         val pill = cardWithTitle("Floating pill")
-        pill.addView(toggleRow("Show the pill", "Over Android Auto and other apps", false, prefs.pillOn) { prefs.setPillOn(it) }, Kit.lp(topDp = 4))
+        pill.addView(toggleRow("Show the pill", "Over Android Auto and other apps. Tap it for Summary, + Breaker, Mute 5 min and Open app", false, prefs.pillOn) { prefs.setPillOn(it) }, Kit.lp(topDp = 4))
         pill.addView(Kit.divider(ctx))
-        pill.addView(toggleRow("Compact pill", "Gear and coolant only", false, prefs.pillCompact) { prefs.setPillCompact(it) })
+        pill.addView(toggleRow("Compact pill", "Gear, coolant and a breaker ahead only", false, prefs.pillCompact) { prefs.setPillCompact(it) })
         val resetPill = button("Reset position") { prefs.pillX = null; prefs.pillY = null; it.done() }
         val overlay = button("Allow over other apps") {
             try {
@@ -236,6 +256,26 @@ class SettingsScreen(host: Host, private val onThemeChanged: () -> Unit) : Scree
             }
         }
         logs.addView(buttonRow(export, lockable(del)), Kit.lp(topDp = 12))
+
+        // ---- The voice of the warnings
+        val voice = cardWithTitle("Voice of the warnings")
+        voice.addView(Kit.caption(ctx, "A built-in voice says them, so no voice app is needed. If you add your own sound file for a sentence, in any language or voice, that one is played instead."), Kit.lp(topDp = 4))
+        voice.addView(voiceFiles, Kit.lp(topDp = 12))
+        val sentences = button("Sentences") {
+            Dialogs.voiceLines(ctx, host.engine.player.clips, play = { k -> host.engine.player.playLine(k) }) { key, done ->
+                if (driving) host.toast("Available when parked")
+                else host.pickSounds(many = false) { files -> files.firstOrNull()?.let { importVoice(listOf(key to it.first), 0, done) } }
+            }
+        }
+        val addFiles = button("Add files by name", lock = true) {
+            host.pickSounds(many = true) { files ->
+                val known = files.mapNotNull { (uri, name) -> VoiceLines.keyOfFile(name)?.let { it to uri } }
+                if (files.isNotEmpty()) importVoice(known, files.size - known.size) {}
+            }
+        }
+        voice.addView(buttonRow(sentences, lockable(addFiles)), Kit.lp(topDp = 12))
+        voice.addView(Kit.caption(ctx, "By name: speed_breaker_ahead.mp3 is the file for “Speed breaker ahead”. “Sentences” shows every name."), Kit.lp(topDp = 8))
+        add(SOUNDS, voice)
 
         // ---- Welcome sound
         val welcome = cardWithTitle("Welcome sound")
@@ -276,6 +316,21 @@ class SettingsScreen(host: Host, private val onThemeChanged: () -> Unit) : Scree
         val pv = button("Preview", icon = com.copilot.amaze.ui.Icon.PLAY) { host.engine.engineSound.preview(); it.done() }
         es.addView(pv, Kit.lp(android.view.ViewGroup.LayoutParams.WRAP_CONTENT, topDp = 12))
         add(SOUNDS, es)
+
+        // ---- Speed volume
+        val sv = host.engine.speedVolume
+        val speedCard = cardWithTitle("Speed volume")
+        speedCard.addView(Kit.caption(ctx, "Turns the music up a little from ${SpeedVolume.FROM_KMH.toInt()} km/h on, and down again. Look in the head unit's own sound menu first: if it has a speed volume, use that one and leave this off."), Kit.lp(topDp = 4))
+        speedCard.addView(knobInfo, Kit.lp(topDp = 12))
+        speedToggle = toggleRow("Louder with speed", "Your own turn of the knob always wins, and nothing moves during an alert", false, sv.enabled) { on ->
+            if (!sv.enable(on)) { host.toast("Do the knob test first"); speedToggle?.checked = false }
+        }
+        speedCard.addView(speedToggle, Kit.lp(topDp = 4))
+        speedCard.addView(Kit.heading(ctx, "How much"), Kit.lp(topDp = 12))
+        speedCard.addView(Segmented(ctx, listOf("A little", "Medium", "More"), sv.strength - 1) { i -> sv.strength = i + 1 }, Kit.lp(topDp = 8))
+        val knob = button("Test the knob") { host.engine.startKnobTest(); it.done() }
+        speedCard.addView(knob, Kit.lp(ViewGroup.LayoutParams.WRAP_CONTENT, topDp = 12))
+        add(SOUNDS, speedCard)
 
         // ---- Phone access (web page on the hotspot)
         val phone = cardWithTitle("Phone access")
@@ -485,6 +540,36 @@ class SettingsScreen(host: Host, private val onThemeChanged: () -> Unit) : Scree
         return r
     }
 
+    /** Copies the picked files off the main thread and says how it went. */
+    private fun importVoice(files: List<Pair<String, Uri>>, unknown: Int, done: () -> Unit) {
+        val clips = host.engine.player.clips
+        Thread {
+            val bad = files.mapNotNull { (key, uri) -> clips.import(uri, key)?.let { "${VoiceLines.line(key)?.text}: $it" } }
+            post {
+                val ok = files.size - bad.size
+                host.toast(listOfNotNull(
+                    if (ok > 0) "$ok saved" else null,
+                    if (unknown > 0) "$unknown not known by name" else null,
+                    bad.firstOrNull()
+                ).joinToString(" · "))
+                done()
+            }
+        }.start()
+    }
+
+    private fun trialRow(box: LinearLayout, v: QuietTrial.View) {
+        val state = when (v.choice) {
+            QuietTrial.Choice.ON -> "On"
+            QuietTrial.Choice.OFF -> "Off"
+            QuietTrial.Choice.QUIET -> if (v.done) "Trial done" else "Drive ${v.drives} of ${QuietTrial.DRIVES}"
+        }
+        box.addView(listRow(v.name, state, "It would have spoken ${v.times} times" +
+            v.last.take(3).joinToString("") { "\n${Store.dateTime(it.wall)} · ${it.text}" }).first)
+        val on = button("Switch on") { host.engine.chooseTrial(v.id, QuietTrial.Choice.ON) }
+        val off = button("Leave off") { host.engine.chooseTrial(v.id, QuietTrial.Choice.OFF) }
+        box.addView(buttonRow(on, off), Kit.lp(topDp = 4))
+    }
+
     override fun bind(s: Snapshot) {
         super.bind(s)
         for ((k, tv) in valueViews) {
@@ -503,11 +588,22 @@ class SettingsScreen(host: Host, private val onThemeChanged: () -> Unit) : Scree
             val v = s.config?.num(k) ?: continue
             row.checked = v != 0.0
         }
-        Kit.setIfChanged(voiceInfo, when (s.app.ttsReady) {
-            true -> "Speech works."
-            false -> "Speech isn't working, so alerts only beep (${s.app.ttsText}). Install “Speech Services by Google” or RHVoice, choose it in Android's Text-to-speech settings, then press Test voice."
-            null -> "Asking for a voice, this can take a few seconds…"
-        }, if (s.app.ttsReady == false) Theme.p.critText else Theme.p.ink3)
+        Kit.setIfChanged(voiceInfo, when {
+            s.app.voiceReady == false -> "No voice works, so alerts only beep (${s.app.ttsText})."
+            s.app.ttsReady == true -> "Warnings are spoken. New engine codes and the last drive are read out by text-to-speech."
+            s.app.ttsReady == false -> "Warnings are spoken. New engine codes and the last drive aren't read out, because this head unit has no working text-to-speech (${s.app.ttsText}). To add it, install “Speech Services by Google” or RHVoice, choose it in Android's Text-to-speech settings, then press Test reading."
+            else -> "Warnings are spoken. Asking for text-to-speech, this can take a few seconds…"
+        }, if (s.app.voiceReady == false) Theme.p.critText else Theme.p.ink3)
+        Kit.setIfChanged(voiceFiles, host.engine.player.clips.own.size.let { if (it == 0) "All with the built-in voice" else "$it with your own files" })
+        val sv = host.engine.speedVolume
+        val test = sv.knob
+        Kit.setIfChanged(knobInfo, when {
+            test?.result == KnobTest.Result.WAITING -> "Turn the volume knob now… ${test.secondsLeft(SystemClock.elapsedRealtime())} s"
+            sv.knobWorks == null -> "Not tested yet: press Test the knob, then turn the volume knob."
+            sv.knobWorks == true -> "✓ The knob moves Android's music volume, so this works here."
+            else -> "✗ The volume stood still: the loudness is set outside Android, so this app can't change it."
+        }.let { Kit.marked(it) })
+        if (speedToggle?.checked != sv.enabled) speedToggle?.checked = sv.enabled
         Kit.setIfChanged(welcomeName, host.engine.welcome.name?.let { "Sound: $it" } ?: "No sound chosen")
         if (SystemClock.elapsedRealtime() - phoneAt > 5_000) {
             phoneAt = SystemClock.elapsedRealtime()
