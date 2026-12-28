@@ -99,6 +99,7 @@ Only the fields that arrived in that reply are present. Values are rounded to 0.
 | `idle_s` | s | Engine running at 0 km/h this trip |
 | `clutch_kj` | kJ | Clutch slip heat this trip |
 | `vent_c`, `amb_c`, `cabin_c` | °C | DS18B20 probes, present only if fitted and assigned |
+| `ill_on` | bool | Headlights on now. **Reserved: comes with firmware 1.3**, and only while `ill_dim` = 1. Until then it is absent, and the app switches its night colours at sunset |
 | `vbat` | V | INA226 battery voltage, present only if fitted |
 | `hb` | bool | Handbrake pin reads engaged (raw), present only if `handbrake` is enabled |
 | `hb_fault` | bool | Handbrake input judged broken (alarm muted); present with `hb` |

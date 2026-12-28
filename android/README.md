@@ -50,17 +50,24 @@ key-on.
 
 ## Dashboard and font
 
-* **Telemetry** (default) fills the Drive screen with bar meters instead of dials:
-  gear, speed and a segmented rev bar on top (with the ESP32 / OBD / IMU / REC
-  lights; tap them for Diagnostics), then 15 meters in three columns — engine
-  (throttle, load, manifold, intake air, fuel trim), economy and motion (km/L,
-  L/h, trip average, acceleration, grade) and health (coolant, battery, brake
-  heat, outside, cabin). Each bar shows a faint band of its last 60 s range.
-  The other styles (Cockpit, Sport, Cluster, Calm, Eco, Classic) are in
-  Settings → Display or a swipe away.
-* **Font:** Barlow Semi Condensed (bundled, SIL Open Font License,
-  `app/src/main/assets/fonts/`) with tabular digits so numbers don't jump;
-  Settings → Display → Font switches back to the system font.
+* **Telemetry** (default) fills the Drive screen with bar meters: revs, gear and
+  speed on top (gear and speed in the middle), then throttle, load, manifold,
+  intake air and fuel trim on the left, economy and motion in the middle, and
+  everything about heat together on the right (coolant, brakes, clutch, AC vent,
+  outside, cabin). The pale band on a bar is its range over the last minute.
+* **Tap a meter** to see its last 60 seconds as a chart.
+* **Other styles:** Cockpit, Sport, Cluster, Calm, Eco, Classic. Swipe left or
+  right while the car stands, or choose in Settings → Display. The "In swipe"
+  switches there pick the favourites a swipe goes through.
+* **Bottom bar:** one status in words ("All connected", "OBD lost"; tap for
+  Diagnostics), the trip so far, Summary and the OLED page.
+* **Colours:** a day look and two night looks (slate blue, amber). Auto switches at
+  sunset, or with the headlights once the ESP32 reports them. "Dim the screen at
+  night" works only where the head unit lets an app change its own brightness.
+* **Fonts** (bundled, SIL Open Font License, `app/src/main/assets/fonts/`, cut down
+  to the characters used): Plus Jakarta Sans for everything, B612 as an option for
+  the numbers, JetBrains Mono in Diagnostics. Writing a new character in the app
+  that is not in the files makes `FontTest` fail.
 
 ## Welcome sound, last drive and phone access
 
@@ -114,7 +121,9 @@ runs the JVM tests for the core logic. Screenshots of every screen (head unit
 ./gradlew :app:testDebugUnitTest -Pscreenshots --tests '*ScreenshotTest*'
 ```
 
-They land in `app/build/screenshots/`. With `-Pscreenshots` but without `--tests`,
+They land in `app/build/screenshots/` (about 140 pictures, four classes in
+parallel). `DriveViewTest` checks touches on the real views: the swipe lock,
+favourites, the bar, the last-minute chart, the keypad and Settings. With `-Pscreenshots` but without `--tests`,
 `EngineDriveTest` runs too: whole drives through the real engine on Android 10, with
 a dead clock, a restart, a silent speech engine and an internet that comes up late.
 

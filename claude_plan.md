@@ -257,11 +257,11 @@ With that flash, the firmware should also get a build stamp that changes only wh
 | # | Task | Where | Size | Done when |
 |---|---|---|---|---|
 | 1.1 ✅ | Trip card on the phone (idea 1) | Ubiverse | S | Appears within about 2 minutes of key-off, even with Ubiverse closed by Android, and not after a quick restart |
-| 1.2 | Plus Jakarta Sans for text and numbers, B612 as an optional second font, JetBrains Mono only in Diag. Arrows and ticks drawn as shapes | `Theme.kt`, `Icons.kt` | M | No borrowed symbol in any screenshot, live numbers do not jump sideways, and labels are at least 16 dp |
-| 1.3 | Day, night and repaired amber themes, plus own-window dimming | `Theme.kt` | M | A script checks that text is at least 4.5 to 1 and that no warning relies on colour alone. Amber small labels use `#AE7229` |
-| 1.4 | Day/night from the headlight wire if it is connected, otherwise from sunset as today | `Theme.kt` | S | Switches once within 2 seconds, with no flicker |
-| 1.5 | Full height for all styles, status lights in the bottom bar, favourite styles, no swipe above 5 km/h, tap a meter for its last 60 seconds | `MainActivity.kt`, `DriveView.kt` | M | Screenshots at 1024×600. Telemetry stays the default and keeps its grouping, with gear and speed in the middle |
-| 1.6 | Two-pane Settings, two-column keypad with 64 dp keys, report card for any past drive | `SettingsScreen.kt`, `Dialogs.kt`, `TripScreen.kt` | L | Every setting is within two taps; OK is always visible |
+| 1.2 ✅ | Plus Jakarta Sans for text and numbers, B612 as an optional second font, JetBrains Mono only in Diag. Arrows and ticks drawn as shapes | `Theme.kt`, `Icons.kt` | M | No borrowed symbol in any screenshot (`FontTest` checks every character in the code), live numbers do not jump sideways, and labels are at least 16 dp |
+| 1.3 ✅ | Day, night and repaired amber themes, plus own-window dimming | `Theme.kt` | M | `PaletteTest` checks that text is at least 4.5 to 1 and that no warning relies on colour alone. Amber small labels use `#AE7229`. Still to see in the car: whether this head unit lets an app dim its own window |
+| 1.4 ✅ | Day/night from the headlight wire if it is connected, otherwise from sunset as today | `Theme.kt` | S | Switches once within 2 seconds, with no flicker (`NightChooserTest`). The headlight part waits for 0.7 (firmware 1.3); until then sunset decides, as today |
+| 1.5 ✅ | Full height for all styles, status lights in the bottom bar, favourite styles, no swipe above 5 km/h, tap a meter for its last 60 seconds | `MainActivity.kt`, `DriveView.kt` | M | Screenshots at 1024×600, and `DriveViewTest` for the swipe lock and the 60-second chart. Telemetry stays the default and keeps its grouping, with gear and speed in the middle |
+| 1.6 ✅ | Two-pane Settings, two-column keypad with 64 dp keys, report card for any past drive | `SettingsScreen.kt`, `Dialogs.kt`, `TripScreen.kt` | L | Every setting is within two taps; OK is always visible (`DriveViewTest` measures the keypad) |
 
 ### Sprint 2: useful on every drive
 

@@ -1,8 +1,8 @@
-# Android Head-Unit App — UI / UX Specification (light theme)
+# Android Head-Unit App — UI / UX Specification
 
 **Status: mandatory.** This file is the authority for everything visual in the app described in [ANDROID_APP_PLAN.md](ANDROID_APP_PLAN.md). Content (which values, which buttons, which commands) comes from that plan's §9; **how it looks and behaves comes from here.** Where they disagree on visuals, this file wins. Message fields come from [PROTOCOL.md](PROTOCOL.md).
 
-**Visual target:** [`diagrams/app_ui_mockup.svg`](diagrams/app_ui_mockup.svg) — the Drive screen at 1024×600 (Focus panel in Efficiency mode), thumbnails of the other Focus panel modes, the overlay pill, banners and core components. Match it.
+**Visual target:** the screenshots the tests render (see [android/README.md](android/README.md), "Tests and screenshots"). The mockup below is the first design from before the new look; its structure still explains the Classic style, but its colours, fonts and sizes are out of date.
 
 ![App UI mockup](diagrams/app_ui_mockup.svg)
 
@@ -10,12 +10,12 @@
 
 ## 1. Design direction
 
-**"Instrument, not app."** A calm, precise, light cockpit: white surfaces on a cool grey canvas, near-black numerals, hairline borders, one teal accent, and colour used **only** to signal state. It should look like a premium car's instrument cluster rendered in paper-white, never like a generic settings app.
+**"Instrument, not app."** A calm, precise, light cockpit: white surfaces on a cool grey canvas, near-black numerals, thin borders, one blue accent, and colour used **only** to signal state. It should look like a premium car's instrument cluster rendered in paper-white by day and in slate blue or amber by night, never like a generic settings app.
 
 Five rules that define the style:
 1. **Numbers are the heroes.** Values are big, bold and tabular; labels and units are small, grey and quiet.
 2. **Flat and crisp.** No shadows (one exception: the pill), no gradients, no glass, no blur. Depth comes from 1 dp borders and spacing.
-3. **One accent.** Teal marks *selection and primary actions only*. Green / amber / red / blue mean *state* and nothing else.
+3. **One accent.** The accent marks bars, *selection and primary actions*. Green / amber / red / teal mean *state* and nothing else, and **a warning is never only another colour**: the card itself changes, gets a frame and shows a triangle.
 4. **Generous, rigid grid.** Everything sits on an 8 dp grid with fixed gutters. Nothing floats, nothing is centred "by eye".
 5. **Silence by default.** No decoration, no illustrations, no emoji, no animation. When nothing is wrong, the screen is calm and nearly monochrome.
 
@@ -23,78 +23,56 @@ Five rules that define the style:
 
 ## 2. Design tokens (the only allowed values)
 
-All colours, sizes and radii live in `res/values/colors.xml`, `res/values/dimens.xml` and a Kotlin `object Ui` (pre-built `Paint`s for Canvas views). **No literal colour or size anywhere else in the code.** Reviewers reject any hex value outside these files.
+All colours live in `ui/Theme.kt` (three `Palette`s: `DAY`, `SLATE`, `AMBER`), fonts and the dp scale in `object Ui` in the same file. **No literal colour anywhere else in the code.** `PaletteTest` checks every text/background pair the app draws: 4.5 : 1 or more for text, 3 : 1 for bars.
 
-### 2.1 Colour — Day (default, light theme)
+### 2.1 Colour
 
-| Token | Hex | Use | Contrast on white |
-| :--- | :--- | :--- | :---: |
-| `bg` | `#F2F4F7` | Screen canvas behind cards | — |
-| `surface` | `#FFFFFF` | Cards, rail, tiles, dialogs | — |
-| `surfaceSunken` | `#F8F9FB` | Inputs, segmented-control track, gauge track fill | — |
-| `line` | `#E4E7EC` | 1 dp borders and dividers | — |
-| `lineStrong` | `#D0D5DD` | Outlined buttons, pill border, focused input | — |
-| `ink` | `#0B1220` | Primary numbers and text | 18.7 : 1 |
-| `ink2` | `#475467` | Secondary text, units under big values | 7.7 : 1 |
-| `ink3` | `#667085` | Labels, captions (minimum for any readable text) | 5.0 : 1 |
-| `stale` | `#98A2B3` | **Only** for `--` placeholders and disabled icons | 2.6 : 1 (placeholder) |
-| `accent` | `#0F766E` | Selected nav item, primary buttons, toggles on, links | 5.5 : 1 |
-| `accentTint` | `#E6F4F2` | Selected nav item background, accent chip background | — |
-| `good` | `#067647` | Healthy state text / icon | 5.7 : 1 |
-| `goodTint` | `#E7F6EC` | Healthy chip background, eco-shift badge | — |
-| `warn` | `#F79009` | **Fill only** (bars, banner, badge) — never text on white | text on it: `ink` 8.0 : 1 |
-| `warnText` | `#93370D` | Amber-state text on white or `warnTint` | 7.5 : 1 |
-| `warnTint` | `#FFF6E5` | Amber chip / banner background | — |
-| `crit` | `#D92D20` | Critical fills (P1 banner, pill, gauge zone) | white on it 4.8 : 1 |
-| `critText` | `#C4320A` | Critical text on white | 5.5 : 1 |
-| `critTint` | `#FEECEB` | Critical chip background | — |
-| `info` | `#175CD3` | P3 info, "cold" coolant zone | 6.0 : 1 |
-| `infoTint` | `#EAF2FF` | Info chip / banner background | — |
+| Token | Day | Slate blue (night) | Amber (night) | Use |
+| :--- | :--- | :--- | :--- | :--- |
+| `bg` | `#E3E8F0` | `#080C11` | `#040405` | Screen behind the cards |
+| `surface` | `#FFFFFF` | `#111722` | `#0D0A09` | Cards, rail, dialogs |
+| `surfaceSunken` | `#EDF1F7` | `#0B1018` | `#070606` | Inputs, segmented tracks, quiet chips |
+| `line` / `lineStrong` | `#C5CEDB` / `#9AA7BA` | `#1F2A3C` / `#34465F` | `#2A1D14` / `#51371F` | Card outlines, button outlines |
+| `track` | `#DCE3EC` | `#222D40` | `#2A1D14` | The empty part of a bar |
+| `ink` / `ink2` / `ink3` | `#0A0F17` / `#334054` / `#56647A` | `#F2F6FC` / `#A9B6C9` / `#8494AC` | `#FFB04A` / `#D18E38` / `#AE7229` | Values / text / labels |
+| `stale` | `#7F8CA0` | `#5D6C82` | `#7D521F` | **Only** `--` and disabled icons |
+| `accent` | `#0057CC` | `#4DA3FF` | `#FFB04A` | Bars, selection, primary buttons |
+| `good` | `#0B6B39` | `#4AE396` | `#A9C24F` | Healthy |
+| `info` | `#0B6A80` | `#3FD2E8` | `#C9A98A` | Cold, AC cooling, hints |
+| `warn` / `warnText` | `#B85C00` / `#8F4700` | `#F5A524` / `#FFC04D` | `#FFB04A` | Bars / text of a warning |
+| `crit` / `critText` | `#C91D22` / `#B0161B` | `#FF4D4F` / `#FF8583` | `#FF3B2F` / `#FF6A5C` | Bars / text of a critical state |
 
-### 2.2 Colour — Night (automatic)
+**Warning cards** (`warnCard`, `critCard`) are complete looks: fill, text, track, bar and frame. By day and in slate a warning is a tinted card with a coloured frame; in amber, where normal numbers are already amber, it is a **solid amber block with dark text**. A critical card is always a solid block. Each shows the triangle icon.
 
-A white screen at night dazzles the driver. Night palette switches **automatically**: when the head unit reports night mode (`Configuration.uiMode` night flag — most units set it from the headlight wire), otherwise between local sunset and sunrise (computed from the last GPS fix with the standard NOAA formula). Setting: **Theme: Auto (default) / Light / Dark.**
+### 2.2 Day or night
 
-| Token | Night hex |
-| :--- | :--- |
-| `bg` | `#0C1117` |
-| `surface` | `#141B24` |
-| `surfaceSunken` | `#10161E` |
-| `line` / `lineStrong` | `#222C38` / `#2E3A48` |
-| `ink` / `ink2` / `ink3` | `#E6EAF0` / `#A9B4C2` / `#8592A3` |
-| `stale` | `#556170` |
-| `accent` / `accentTint` | `#2DD4BF` / `#0F2E2B` |
-| `good` / `goodTint` | `#47CD89` / `#0F2A1D` |
-| `warn` / `warnText` / `warnTint` | `#FDB022` / `#FDB022` / `#2E2410` |
-| `crit` / `critText` / `critTint` | `#F04438` / `#F97066` / `#331716` |
-| `info` / `infoTint` | `#53B1FD` / `#0F2238` |
+Setting **Theme: Auto (default) / Light / Dark**, and **Night colours: Slate blue (default) / Amber**. Auto goes dark when the ESP32 reports the headlights on (`T.ill_on`, coming with firmware 1.3 and only with the headlight wire fitted), when the head unit itself is in night mode, or between sunset and sunrise (last GPS fix). The headlight signal must hold for 1.5 s, so the switch comes once, within 2 seconds, and flashing the lights does nothing (`NightChooserTest`). Speed is never an input.
 
-Theme switching = swap the token set and redraw; no activity recreation, no fade. This requires `android:configChanges="uiMode|…"` on `MainActivity` and handling the swap in `onConfigurationChanged()` (see ANDROID_APP_PLAN §3) — otherwise Android recreates the activity every time the head unit toggles night mode.
+**Dim the screen at night** (off by default; 50, 30 or 15 %) sets the brightness of Co-Pilot's own window only. Some head units ignore it.
+
+Switching swaps the palette and redraws; the activity is not recreated.
 
 ### 2.3 Typography
 
-System sans-serif (Roboto on most units); **no bundled fonts**. All numerals use **tabular figures** (`fontFeatureSettings = "tnum"`) so values never jitter. Sizes in sp; line height = 1.15× for numbers, 1.3× for text.
+Bundled fonts (SIL Open Font License), cut down to the characters the app uses; `FontTest` fails when the app writes a character that is not in them.
 
-| Token | Size / weight | Use |
-| :--- | :--- | :--- |
-| `display` | 168 sp / Bold | Gear digit only |
-| `valueXL` | 72 sp / Bold | Focus panel hero number (km/L, grade, ₹, distance, coolant when warning) |
-| `valueL` | 48 sp / Bold | Tile primary values |
-| `valueM` | 32 sp / Bold | Secondary values, speed under the gauge |
-| `title` | 24 sp / Medium | Screen titles, card titles |
-| `body` | 20 sp / Regular | Sentences, list rows, banner text uses 22 sp Medium |
-| `label` | 15 sp / Medium, UPPERCASE, letter-spacing 0.08 em, `ink3` | Labels above values ("COOLANT", "NOW") |
-| `unit` | 40 % of its value size, Medium, `ink2`, baseline-aligned, 4 dp gap | "km/L", "°C", "V" |
-| `mono` | 15 sp / Regular, monospace | Diag screen only |
+| Font | Use |
+| :--- | :--- |
+| **Plus Jakarta Sans** (regular, medium, bold) | Everything, with tabular digits (`tnum`) so numbers never jump sideways |
+| **B612 bold** (optional, Settings → Display → Font) | The numbers only; drawn for aircraft displays |
+| **JetBrains Mono** | Diagnostics tables only |
+| System font (optional) | For head units where the owner prefers it |
 
-Minimum anywhere: **15 sp** (labels), **20 sp** for anything a driver should read while moving. Test at system font scale 1.3: nothing may clip or overlap (values shrink to fit using a measured `textSize`, never wrap).
+Sizes in dp. Labels are **16 dp** at least, on every screen. Meter values on Drive are 34 dp or more; gear and speed 60 to 190 dp depending on the style; tiles on other screens 34 to 48 dp; titles 24 dp; body 18 to 20 dp. The Diagnostics tables are 15 dp. Values shrink to fit, they never wrap.
+
+**Arrows, ticks, crosses, triangles and the backspace key are drawn** (`ui/Icons.kt`), never typed: many head units have no such letters.
 
 ### 2.4 Spacing, shape, borders
 
 * **Grid:** 8 dp. Allowed spacings: 4, 8, 12, 16, 24, 32, 48.
 * **Screen padding:** 24 dp. **Gutter** between cards/tiles: 16 dp.
 * **Radii:** cards 20 dp, tiles 16 dp, buttons 14 dp, chips/pill fully rounded (height/2), inputs 12 dp.
-* **Borders:** every card, tile and the rail have a 1 dp `line` border. No shadows anywhere **except the floating pill** (one soft shadow so it separates from the map).
+* **Borders:** every card, tile and the rail have a `line` border: 1.5 dp by day (sunlight eats hairlines), 1 dp at night. No shadows anywhere **except the floating pill** (one soft shadow so it separates from the map).
 * **Icons:** line icons on a 24 dp grid, 2 dp stroke, round caps/joins, drawn at 28 dp in the rail and 24 dp elsewhere; colour `ink2`, `accent` when selected. Hand-written vector drawables: `ic_drive` (speedometer arc + needle), `ic_trip` (route with two dots), `ic_health` (heart with pulse line), `ic_tools` (wrench), `ic_settings` (three sliders), `ic_diag` (chip with pins), `ic_check`, `ic_alert` (triangle), `ic_info` (circle i), `ic_up`, `ic_down`, `ic_rec` (filled circle). No icon fonts, no PNGs.
 
 ### 2.5 Number formatting (consistent everywhere)
@@ -136,14 +114,14 @@ Never show more decimals than listed; never show `NaN`, `null`, `0` for unknown.
 | **Danger button** | Secondary style with `critText` text and `crit` 1.5 dp border; used only for Clear codes, Delete, Quit. Always followed by a confirm dialog. |
 | **Disabled (driving lock)** | 40 % opacity + one helper line under the control: "Available when parked" (15 sp `ink3`, lock icon). Tapping shows the same text in a 2 s toast-style snackbar at the bottom. |
 | **Toggle** | Custom Canvas switch 64×36 dp, track `lineStrong` (off) / `accent` (on), white 28 dp knob. Whole row (≥ 72 dp) is the touch target. |
-| **Segmented control** | Track `surfaceSunken`, radius 14, height 56 dp; selected segment `surface` with 1 dp `lineStrong` border and `ink` text; others `ink2`. Used for Voice level, Theme, Log mode, OLED page. |
-| **Chip** | Height 36 dp, radius full, 12 dp horizontal padding, 15 sp Medium. Variants: neutral (`surfaceSunken`/`ink2`), good (`goodTint`/`good`), warn (`warnTint`/`warnText`), crit (`critTint`/`critText`), info (`infoTint`/`info`). |
+| **Segmented control** | Track `surfaceSunken`, radius 14, height 64 dp, segments at least 76 dp wide; selected segment `accentTint` with an `accent` border and text; others `ink2`. Used for Voice level, Theme, Log mode, OLED page. |
+| **Chip** | Height 36 dp, radius full, 12 dp horizontal padding, 15 sp Medium. Variants: neutral, good, info, and warn / crit, which use the warning looks of 2.1 with a triangle. |
 | **List row** | Height ≥ 72 dp, 20 sp text, optional 15 sp `ink3` secondary line, value or chevron right-aligned, 1 dp `line` divider inset 24 dp. |
-| **Numeric keypad dialog** | Full-height sheet from the right (no animation), 3×4 keys of 88×72 dp, big 48 sp entry field, min/max shown under it, OK = primary button, Cancel = secondary. Never the system keyboard. |
+| **Numeric keypad dialog** | Two columns: left the title, the entry field, the limits, up to three quick values (10 / 20 / 30 L for a fill-up), Cancel and OK; right 3×4 keys of 96×80 dp. Everything is visible at 1024×600 without scrolling; on a phone the keys shrink with the scale. The first digit replaces the old value. Never the system keyboard. |
 | **Confirm dialog** | Centered card 560 dp wide, `title`, one sentence of consequence, buttons right-aligned: Cancel (secondary) then the action (primary or danger). |
 | **Feedback state** (every command button) | Idle → **pending**: 20 dp spinner (thin `accent` arc rotating, the only continuous animation allowed) replaces the icon → **done**: `ic_check` in `good` for 1.5 s → idle; or **failed**: label becomes "No reply" in `critText` for 3 s. |
 | **Sparkline** | Canvas, 2 dp `ink2` line, no axes, last point as a 6 dp dot; optional band (e.g. ±5 % trims) as a `goodTint` rectangle behind. Max 60 points. |
-| **Bar** (brake heat, misfire) | Track `surfaceSunken` radius full, height 16 dp; fill `good`/`warn`/`crit` by thresholds; value text right of the bar. |
+| **Bar** (brake heat, misfire) | Track `surfaceSunken` radius full, height 16 dp; fill `good`/`warn`/`crit` by thresholds; value text right of the bar, with a triangle when bad. |
 | **Gauge arc** (coolant) | See §5.1. |
 
 ---
@@ -152,25 +130,30 @@ Never show more decimals than listed; never show `NaN`, `null`, `0` for unknown.
 
 Content lists are in ANDROID_APP_PLAN §9.3–§9.10; this section fixes the visual structure.
 
-### 5.1 Drive (default screen) — see the mockup
-```
-┌──────┬───────────────────────────────────────────────────────────────────────┐
-│ rail │ [ESP32●] [OBD 7.4 Hz●] [IMU●] [REC●]                    (status, 40dp) │
-│      │ [ALERT BANNER — 88 dp, only when an alert is active]                  │
-│ Drive├──────────────┬───────────────────────────────┬───────────────────────┤
-│ Trip │ GEAR card    │ FOCUS PANEL (adaptive)        │ COOLANT  88 °C Normal │
-│ Health│   3         │ EFFICIENCY                    │ ●───────────|──▬▬     │
-│ Tools│  (168sp)     │   17.2 km/L    ₹6.1 per km    │ TRIP AVG 15.9 km/L    │
-│ Settings│ ▲ 4 eco   │   ▓▓▓▓▓▓▓▓▓|░░░░  (vs avg)    │ GRADE    +1.2°        │
-│ Diag │              │   42 km/h · 2,450 rpm         │ BATTERY  13.9 V       │
-│      ├──────────────┴───────────────────────────────┴───────────────────────┤
-│      │ TRIP ₹24 · 4.1 km · 0:18               [brake bar]       [OLED ▸ 2] │
-└──────┴───────────────────────────────────────────────────────────────────────┘
-```
-* **Column weights:** gear 26 % · Focus panel 40 % · tiles 34 % of the content width. Main row fills the height between the status row and the bottom strip.
-* **Gear card:** digit 168 sp `ink`, centred horizontally, upper two-thirds. `N` for neutral, `–` (en dash, `stale`) for unknown. Shift advice below as a chip: eco `▲ 4` = good chip; lugging `▼ 2` = warn chip. Nothing else in this card.
+### 5.1 Drive (default screen)
 
-#### Focus panel (centre card) — shows the one thing that matters right now
+**Full height.** Drive has no title and no top row: the dashboard starts 14 dp from the top and ends at the bottom bar.
+
+```
+┌──────┬────────────────────────────────────────────────────────────────┐
+│ rail │ RPM ▮▮▮▮▯▯▯▯▯▯      │ gear │ speed │  BATTERY                  │
+│      │ THROTTLE            │ ECONOMY       │  COOLANT                  │
+│      │ ENGINE LOAD         │ FUEL FLOW     │  BRAKE HEAT               │
+│      │ MANIFOLD            │ TRIP AVERAGE  │  CLUTCH HEAT              │
+│      │ INTAKE AIR          │ ACCELERATION  │  AC VENT                  │
+│      │ FUEL TRIM           │ GRADE         │  OUTSIDE │ CABIN          │
+│      │ [● All connected]  ₹24 · 4.1 km · 0:18     [Summary] [OLED 2 ›] │
+└──────┴────────────────────────────────────────────────────────────────┘
+```
+
+* **Styles:** Telemetry (default, above), Cockpit, Sport, Cluster, Calm, Eco, Classic. In Telemetry gear and speed stay in the middle, and everything about heat stays together on the right.
+* **Bottom bar:** one status chip **in words** ("All connected", "OBD lost", "Motion lost", "Demo") with a triangle when something is wrong; the trip line, shortened to what fits; Summary; OLED page. Touch targets are 64 dp and reach the screen edge.
+* **A meter:** label, value, bar. On the bar: a pale band for the range of the last minute, thin marks for the warning and critical zones, a tick for the trip average (Economy) or the learned fan temperature (Coolant).
+* **Tap a meter** (also in Cluster and on the tiles of the other styles): its last 60 seconds as a chart with lowest and highest, for 8 seconds, until the next tap, or until a new alert arrives.
+* **Swipe** left or right changes the style, only while the car stands (≤ 5 km/h; otherwise a short note says so). It goes through the favourites ticked in Settings → Display; with none ticked, through all.
+* The app counts the driving time per style (shown in Settings → Display), so unused ones are easy to see. No style is ever removed by itself.
+
+#### Focus panel (Cockpit, Calm and Classic) — shows the one thing that matters right now
 Coolant is steady at ~90 °C almost all the time, so it lives in a small tile and only takes the centre when it's going wrong. The centre card instead adapts to the driving situation. Exactly **one** mode is shown; the mode name is the card's label (top-left, `label` style). Modes in **priority order** (a higher one replaces a lower one as soon as its entry condition holds):
 
 | # | Mode (label) | Enter when | Leave when | Hero (`valueXL` 72 sp) | Supporting content |
@@ -185,27 +168,21 @@ Coolant is steady at ~90 °C almost all the time, so it lives in a small tile an
 * **Efficiency bar:** 16 dp track `line`, scale 0–30 km/L (values above 30 fill the bar), fill `good` when `kml ≥ trip average` else `ink2`; a 2.5 dp `ink` tick at the trip average (`trip_km ÷ trip_l`, shown once `trip_l ≥ 0.05`) with "trip avg 15.9" above it in 15 sp `ink3`; scale ends `0` / `30` in 15 sp `ink3`.
 * **Fuel cut** (`T.cut = true`) inside Efficiency: the hero becomes `FUEL CUT` (48 sp Bold `good`) with "0.0 L/h" below; the bar hides. The zero-fuel distance comes from the firmware: `T.cut_km` (this trip; survives ESP32 restarts) — the app does not integrate it.
 * **Idle money and time:** the cost of the current stop is integrated in the app from `T.lph × price × Δt` while stopped. Today's idle time = sum of each finished session's last `T.idle_s` + the current `T.idle_s`; today's idle cost = sum of per-stop costs. Both persist across app restarts and reset at local midnight.
-* **Footer** (all modes except COOLANT): speed (`valueM`) + `km/h` + `· 2,450 rpm` (`body`, `ink2`) on the card's bottom line.
+* **Last minute:** where the panel has room to spare, it draws the last minute of the value it shows.
+* **Footer** (Classic, all modes except COOLANT): speed (`valueM`) + `km/h` + `· 2,450 rpm` (`body`, `ink2`) on the card's bottom line.
 * **Stability rules:** a mode must hold for 8 s before a *lower-priority* mode may replace it (prevents flicker on rolling roads); a *higher-priority* mode replaces immediately. No animation on change — the label and content just switch. Missing data → that mode's hero shows `--`, never a stale value.
 * **Setting:** Focus panel **Auto** (default) / **Always efficiency**. COOLANT still takes over in both (safety).
 * **Coolant gauge** (mode 1 only): 240° arc, 40→120 °C, stroke 18 dp, round caps; track `line`; zone ticks 4 dp just **outside** the arc: `info` 40–60, `warn` 100–103, `crit` 103–120; value arc and number in the zone colour; learned fan peak (`CONFIG.fan_peak`) as a small `ink3` tick on the outer edge.
 
-#### Tiles column
-* **COOLANT tile** (tall, ≈ 31 % of the column): label `COOLANT` with a right-aligned state word — `Cold` (`info`, < 60), `Normal` (`good`), `Hot` (`warnText`, 100–102), `Overheat` (`critText`, ≥ 103); value `valueL` 48 sp + `°C`; below it a **mini band**: 8 dp track `line` for 40–120 °C with the 100–103 segment `warn` and 103–120 `crit` painted on the track, a 16 dp `ink` marker dot (2.5 dp white ring) at the current value (dot takes the zone colour outside normal), and the learned fan peak as a 2 dp `ink3` tick.
-* `TRIP AVG` km/L, `GRADE` (signed; `--` when absent) and `BATTERY` (V; `warnText` < 12.4 V running, `critText` < 12.0 V) share the rest equally with `valueM` 32 sp.
-
-#### Bottom strip
-Card, height 104 dp (so its 72 dp button fits with 16 dp padding): trip summary text 22 sp (`₹24 · 4.1 km · 0:18`), then right-aligned: brake-heat bar 200 dp (only when `brake_idx ≥ 20` **and** the Focus panel is not in DESCENT, which already shows it) and a secondary button `OLED ▸ 2` (cycles pages; label shows the next page number). No fuel-cut chip here — the Focus panel shows it.
-
-* **Empty states** (centre of the content area, replacing the three cards): large `ic_drive` in `stale`, 24 sp `ink2` sentence: "Waiting for ESP32…" or "ESP32 connected — waiting for engine data", plus the ELM status in 15 sp `ink3` ("Connecting to OBDII…", "Car's computer not answering").
+* **Empty states** (centre of the content area, replacing the three cards): large `ic_drive` in `stale`, a 24 dp sentence ("Waiting for the ESP32", "Waiting for engine data") with one line on what to do or what is happening, and a button where one helps. After a lost scanner the bar keeps showing the trip so far.
 
 ### 5.2 Alert banner
-Full content width, height 88 dp, radius 16, sits directly under the status row and pushes nothing — it **overlays** the top of the cards (cards don't reflow).
+Full content width. On Drive 74 dp high over the **bottom bar**, so no meter is covered; on the other screens 88 dp high under the title. It overlays; nothing reflows.
 
 | Priority | Background | Text | Left icon | Lifetime |
 | :--- | :--- | :--- | :--- | :--- |
 | P1 | `crit` | white 24 sp Bold | `ic_alert` white | until tapped or 15 s; border pulses (2 dp white inner stroke on/off at 1 Hz) |
-| P2 | `warnTint`, 2 dp `warn` left bar (8 dp wide) | `ink` 22 sp Medium | `ic_alert` `warnText` | 6 s |
+| P2 | `warnCard` with its frame | `warnCard` ink, 22 dp Medium | triangle | 6 s |
 | P3 | `infoTint`, 2 dp `info` left bar | `ink` 22 sp Medium | `ic_info` `info` | 6 s |
 
 Text = the event `msg` (or the app's phrase for `DTC_PENDING` / road warnings). One line, ellipsised; a small `✕` at the right (48 dp target). Only one banner at a time; a higher priority replaces a lower one immediately.
@@ -219,7 +196,7 @@ Maps is light in the day, so the pill must stand out without being loud.
 * Default position: top-right, 16 dp from the edges. Drag anywhere; on release snaps to the nearest left/right edge. Tap → open app; long-press (600 ms) → compact/full.
 
 ### 5.4 Trip
-Title "Trip". Grid of tiles, 3 columns × 3 rows (each tile `label` + `valueL`): Distance, Fuel used, Cost (with `₹/km` caption), Average km/L, Duration, Idle (time + litres caption), Fuel cut % of moving time, Clutch heat (kJ + kJ/km caption), Max coolant. Under the grid, a chip row: `Lugging 3`, `Harsh accel 1`, `Harsh braking 0` (neutral chips; warn variant when > 0). Bottom-right: secondary button **Reset trip** (driving-locked). Phase C: the trip history card below (list rows: date · km · ₹ · km/L).
+Title "Trip". Grid of tiles, 3 columns × 3 rows (each tile `label` + `valueL`): Distance, Fuel used, Cost (with `₹/km` caption), Average km/L, Duration, Idle (time + litres caption), Fuel cut % of moving time, Clutch heat (kJ + kJ/km caption), Max coolant. Under the grid, a chip row: `Lugging 3`, `Harsh accel 1`, `Harsh braking 0` (neutral chips; warn variant when > 0). Bottom-right: secondary button **Reset trip** (driving-locked). Below: past drives (date · km · ₹ · km/L). **Tap one for its report card**: grade, cost, distance, time, mileage and how it compares with the earlier drives.
 
 ### 5.5 Health
 Title "Health". **While moving:** one summary card only — "Engine: 0 codes · Battery 13.9 V · AC cooling" with state chips. **When parked:** a vertical stack of cards (scroll allowed only when parked), each card 24 dp padding:
@@ -235,7 +212,7 @@ Title "Health". **While moving:** one summary card only — "Engine: 0 codes · 
 Title "Tools". 2-column grid of **action cards** (each: `title`, one 20 sp `ink2` sentence, then its buttons at the bottom): OLED page (segmented control 0/1/2), Mount calibration (Start/Stop primary/secondary + live distance), Gear calibration (Start/Stop + band list after), Speed calibration (live GPS vs OBD numbers in `valueM`, **Use this value** primary button enabled only when steady), Temperature probes (list rows with live °C and a 3-segment role control), Restart ESP32 (secondary). Parked-only items show the driving-lock state.
 
 ### 5.7 Settings
-Title "Settings". Two-pane on ≥ 1024 dp width: left = section list (Car, Inputs fitted, Alerts, Overlay, Logging, Display, Advanced, App) as list rows with the selected one in `accentTint`; right = that section's rows. Rows: label 20 sp + current value right-aligned in `ink2` + chevron; toggles inline; numbers open the keypad dialog. Advanced section header shows a warn chip "For tuning from logs". Every ESP32-backed row shows the feedback state after a change. **Display** section: Theme (Auto/Light/Dark segmented), Pill on/off, Compact by default.
+Title "Settings". Two panes at every size: left the sections (Car, Sensors, Alerts, Display, Sounds, Phone, App, Advanced), right the rows of the selected one. Every setting is within two taps: the section, then the row. Rows: label 20 sp + current value right-aligned in `ink2` + chevron; toggles inline; numbers open the keypad dialog. Advanced section header shows a warn chip "For tuning from logs". Every ESP32-backed row shows the feedback state after a change. **Display** section: theme, night colours, night dimming, dashboard style (with "In swipe" switches), font, pill.
 
 ### 5.8 Diag
 Title "Diagnostics". Two cards side by side: **ESP32** (DIAG + BOOT fields) and **App** (counters), each a 2-column table in `mono`; values that indicate a problem (`drop > 0`, `i2c_rec > 0`, `hb_fault`, `imu_ok:false`…) in `critText`. Below: DISCOVERY card. Button **Send status** (secondary, with feedback state).
@@ -247,8 +224,8 @@ Single card, centered, max 760 dp wide. Title "Set up Co-Pilot" + one sentence. 
 
 ## 6. Interaction rules
 
-1. **Touch targets** ≥ 72 dp tall (rail items 88 dp, primary actions 88 dp), ≥ 16 dp apart. Hit area may exceed the visual (e.g. `✕` icon 24 dp, target 48 dp).
-2. **One tap does one thing.** No double-tap, no swipe gestures, no long-press except on the pill. No pull-to-refresh.
+1. **Touch targets** ≥ 64 dp tall (rail items 80 dp or more). Hit area may exceed the visual (e.g. `✕` icon 24 dp, target 48 dp).
+2. **One tap does one thing.** No double-tap and no long-press except on the pill. The only swipe is the style change on Drive, and it is locked above 5 km/h. No pull-to-refresh.
 3. **Driving lock** (corrected speed > 5 km/h): keypad, dialogs with text, probe roles, thresholds, Clear codes, Reset trip, Delete logs are disabled (§4 Disabled style). One-tap controls stay live.
 4. **Feedback within 100 ms** for every press (pressed colour), and the §4 feedback state for anything that talks to the ESP32.
 5. **Scrolling:** Drive never scrolls. Other screens fit at 1024×600 when moving; vertical scroll is allowed only when parked, with a plain 4 dp `lineStrong` scrollbar, no overscroll glow.
@@ -272,9 +249,9 @@ Single card, centered, max 760 dp wide. Title "Set up Co-Pilot" + one sentence. 
 | :--- | :--- |
 | Big tabular numerals, small grey units | Mixed font sizes inside one value, proportional digits |
 | 1 dp hairline borders, flat white cards | Drop shadows on cards, gradients, glassmorphism, blur |
-| Colour only for state (good/warn/crit/info) | Coloured headers, coloured card backgrounds for decoration |
+| State as colour **and** icon, word or block | Coloured headers, coloured card backgrounds for decoration |
 | `--` in `stale` for unknown values | `0`, `NaN`, `null`, blank space, or a frozen last value |
-| Teal accent for selection & primary action | Teal for warnings; several accent colours |
+| One accent for bars, selection & primary action | The accent for warnings; several accent colours |
 | Line icons from the listed set | Emoji, clip-art, PNG icons, icon fonts |
 | Consistent 8 dp grid, 24 dp padding, 16 dp gutters | Ad-hoc margins, centred-by-eye layouts |
 | Instant, still screens | Material ripples, transitions, bouncing, shimmer, skeleton loaders |
@@ -283,15 +260,14 @@ Single card, centered, max 760 dp wide. Title "Set up Co-Pilot" + one sentence. 
 
 ---
 
-## 9. Acceptance checklist (attach screenshots to the commit)
+## 9. Acceptance checklist
 
-1. Screenshots of every screen at **1024×600**, plus Drive at **1280×720** and **1920×720**, in **Light and Dark**, and the pill over Google Maps (day and night).
-2. Drive side-by-side with `diagrams/app_ui_mockup.svg`: same structure, proportions within ±10 %, same tokens.
-3. Focus panel: replay `sample_drive.jsonl` (ANDROID_APP_PLAN §11.2 — it contains a segment for every mode plus stale-IMU and ELM-drop stretches); screenshot each mode (coolant ≥ 100 °C, descent, climb, idle stop, fuel cut, cruising) and confirm the mode order, the 8 s hold rule and `--` for missing data. The same rules are unit-tested in `FocusModeTest` (ANDROID_APP_PLAN §11.1); both must pass.
-4. No colour or dimension literals outside the token files (grep the source for `#[0-9A-Fa-f]{6}` and `Color.rgb` outside `res/values` and `Ui.kt`).
-5. Font scale 1.3: no clipping or overlap on any screen.
-6. Every touch target ≥ 72 dp (rail 88 dp) — verify with layout bounds (`Developer options → Show layout bounds`).
-7. Every unknown value renders as `--` (test with Replay: unplug-ESP32 and stale-IMU segments).
-8. Driving lock: Replay a moving segment; all locked controls show the disabled style and helper text.
-9. Night switch: toggling system night mode (or Theme = Dark) swaps palettes without recreating the activity and without a flash.
-10. `adb shell dumpsys gfxinfo com.copilot.amaze`: no frame > 32 ms on Drive with the banner showing.
+Checked by tests on every build: contrast and warning looks (`PaletteTest`), characters and digit widths of the fonts (`FontTest`), the day/night switch (`NightChooserTest`), meters and their last minute (`SignalsTest`), Focus panel rules (`FocusModeTest`). With `-Pscreenshots`, also the swipe lock, favourites, touch areas, keypad size and Settings (`DriveViewTest`), and pictures of every screen at 1024×600, 1280×720 and phone size, in all three palettes.
+
+To look at by eye, on the pictures and then on the head unit:
+
+1. No borrowed symbol, nothing clipped, nothing overlapping.
+2. Every unknown value is `--`.
+3. A warning is seen without colour (look at the picture in greyscale).
+4. While moving, locked controls are disabled and say why.
+5. On the head unit: the night switch does not flash, and `adb shell dumpsys gfxinfo com.copilot.amaze` shows no frame over 32 ms on Drive.
