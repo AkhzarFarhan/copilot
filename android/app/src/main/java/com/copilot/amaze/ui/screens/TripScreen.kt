@@ -7,8 +7,14 @@ import com.copilot.amaze.core.Commands
 import com.copilot.amaze.core.Fmt
 import com.copilot.amaze.core.FuelLedger
 import com.copilot.amaze.core.Snapshot
+import com.copilot.amaze.core.TripGrade
+import com.copilot.amaze.core.TripRow
 import com.copilot.amaze.engine.Store
+import com.copilot.amaze.ui.Icon
+import com.copilot.amaze.ui.Icons
+import com.copilot.amaze.ui.Levels
 import com.copilot.amaze.ui.Theme
+import com.copilot.amaze.ui.Ui
 import com.copilot.amaze.ui.widgets.ActionButton
 import com.copilot.amaze.ui.widgets.Chip
 import com.copilot.amaze.ui.widgets.Dialogs
@@ -40,7 +46,7 @@ class TripScreen(host: Host) : Screen(host) {
 
     init {
         val top = Kit.col(ctx)
-        lastNote.setPadding(0, 0, 0, com.copilot.amaze.ui.Ui.dp(12))
+        lastNote.setPadding(0, 0, 0, Ui.dp(12))
         top.addView(lastNote, Kit.lp())
         top.addView(grid(listOf(distance, fuel, cost, average, duration, idle, cut, clutch, maxEct), 3))
         addCard(top)
@@ -64,6 +70,7 @@ class TripScreen(host: Host) : Screen(host) {
         fill.addView(lockable(start), Kit.lp(topDp = 16))
 
         val hist = cardWithTitle("Recent drives")
+        hist.addView(Kit.caption(ctx, "Tap a drive for its report card."), Kit.lp(topDp = 4))
         hist.addView(history, Kit.lp(topDp = 8))
         addCard(twoColumns(fill, hist))
 
@@ -80,14 +87,28 @@ class TripScreen(host: Host) : Screen(host) {
                     "${Fmt.duration(r.durationS)} · idle ${Fmt.duration(r.idleS)}" +
                         (if (r.p1 + r.p2 > 0) " · ${r.p1 + r.p2} alerts" else "")
                 )
+                row.addView(Chevron(ctx), Kit.lp(ViewGroup.LayoutParams.WRAP_CONTENT, startDp = 8))
+                row.minimumHeight = Ui.dp(72)
+                row.setOnClickListener { showReport(r) }
                 box.addView(row)
             }
         }
     }
 
+    /** The report card of a past drive, compared with the drives before it. */
+    private fun showReport(r: TripRow) {
+        val before = host.snapshot().app.tripHistory.filter { it.startWallMs < r.startWallMs }
+        Dialogs.report(ctx, TripGrade.report(r, true, before), "Drive report")
+    }
+
+    @SuppressLint("ViewConstructor")
+    private class Chevron(ctx: android.content.Context) : android.view.View(ctx) {
+        override fun onMeasure(w: Int, h: Int) = setMeasuredDimension(Ui.dp(24), Ui.dp(24))
+        override fun onDraw(c: android.graphics.Canvas) = Icons.draw(c, Icon.CHEVRON, width / 2f, height / 2f, Ui.dp(22f), Theme.p.ink3)
+    }
+
     override fun bind(s: Snapshot) {
         super.bind(s)
-        val p = Theme.p
         val last = s.app.lastDrive?.takeIf { s.t == null }
         lastNote.visibility = if (last != null) android.view.View.VISIBLE else android.view.View.GONE
         if (last != null) {
@@ -115,12 +136,7 @@ class TripScreen(host: Host) : Screen(host) {
         clutch.set(Fmt.int(t?.clutchKj), "kJ",
             if (km != null && km > 0.5 && t.clutchKj != null) "${Fmt.one(t.clutchKj / km)} kJ/km" else "")
         val max = tr.maxCoolant
-        maxEct.set(Fmt.celsius(max), "°C", "", when {
-            max == null -> null
-            max >= 103 -> p.critText
-            max >= 100 -> p.warnText
-            else -> null
-        })
+        maxEct.set(Fmt.celsius(max), "°C", "", Levels.coolantMax(max))
         lug.set("Lugging ${tr.lugging}", if (tr.lugging > 0) Chip.Kind.WARN else Chip.Kind.NEUTRAL)
         accel.set("Harsh accel ${tr.harshAccel}", if (tr.harshAccel > 0) Chip.Kind.WARN else Chip.Kind.NEUTRAL)
         brake.set("Harsh braking ${tr.harshBrake}", if (tr.harshBrake > 0) Chip.Kind.WARN else Chip.Kind.NEUTRAL)
@@ -128,8 +144,7 @@ class TripScreen(host: Host) : Screen(host) {
     }
 
     /** The drive that ended (head unit restarted with the engine off). */
-    private fun bindLast(r: com.copilot.amaze.core.TripRow) {
-        val p = Theme.p
+    private fun bindLast(r: TripRow) {
         distance.set(Fmt.km(r.km), "km")
         fuel.set(String.format(java.util.Locale.US, "%.2f", r.litres), "L")
         cost.set(Fmt.RUPEE + Fmt.money(r.rupees).removePrefix(Fmt.RUPEE), "",
@@ -140,12 +155,7 @@ class TripScreen(host: Host) : Screen(host) {
         cut.set(Fmt.int(r.cutPct), "%")
         clutch.set(Fmt.int(r.clutchKj), "kJ", if (r.km > 0.5) "${Fmt.one(r.clutchKj / r.km)} kJ/km" else "")
         val max = r.maxCoolant
-        maxEct.set(Fmt.celsius(max), "°C", "", when {
-            max == null -> null
-            max >= 103 -> p.critText
-            max >= 100 -> p.warnText
-            else -> null
-        })
+        maxEct.set(Fmt.celsius(max), "°C", "", Levels.coolantMax(max))
         lug.set("Lugging ${r.lugging}", if (r.lugging > 0) Chip.Kind.WARN else Chip.Kind.NEUTRAL)
         accel.set("Harsh accel ${r.harshAccel}", if (r.harshAccel > 0) Chip.Kind.WARN else Chip.Kind.NEUTRAL)
         brake.set("Harsh braking ${r.harshBrake}", if (r.harshBrake > 0) Chip.Kind.WARN else Chip.Kind.NEUTRAL)
@@ -168,7 +178,7 @@ class TripScreen(host: Host) : Screen(host) {
     }
 
     private fun askLitres(b: ActionButton, full: Boolean) {
-        Dialogs.keypad(ctx, "Litres added", null, 0.5, 60.0, "L") { litres ->
+        Dialogs.keypad(ctx, "Litres added", null, 0.5, 60.0, "L", quick = listOf(10.0, 20.0, 30.0)) { litres ->
             val s = host.snapshot()
             Dialogs.keypad(ctx, "Price per litre (${Fmt.RUPEE})", s.price, 50.0, 250.0, Fmt.RUPEE) { price ->
                 val now = host.snapshot()

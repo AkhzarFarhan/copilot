@@ -99,4 +99,6 @@ tasks.withType<Test>().configureEach {
     systemProperty("screenshots", if (screenshots) "1" else "")
     systemProperty("screenshotDir", layout.buildDirectory.dir("screenshots").get().asFile.absolutePath)
     maxHeapSize = "2g"
+    // The picture classes are slow and independent of each other
+    if (screenshots) maxParallelForks = (Runtime.getRuntime().availableProcessors() - 1).coerceIn(1, 4)
 }

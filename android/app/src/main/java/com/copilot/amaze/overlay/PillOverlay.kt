@@ -67,10 +67,11 @@ class PillOverlay(service: Context, private val engine: Engine) {
             hide()
             return
         }
-        Theme.refresh(ctx, engine.prefs, engine.clock.read())
+        val s = engine.snapshot()
+        Theme.refresh(ctx, engine.prefs, engine.clock.read(), s.t?.illOn)
         val v = view ?: show() ?: return
         v.compact = engine.prefs.pillCompact
-        v.bind(engine.snapshot())
+        v.bind(s)
     }
 
     @SuppressLint("ClickableViewAccessibility")

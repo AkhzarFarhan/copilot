@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -27,6 +28,7 @@ import com.copilot.amaze.core.Fmt
 import com.copilot.amaze.core.Snapshot
 import com.copilot.amaze.engine.Engine
 import com.copilot.amaze.engine.Hub
+import com.copilot.amaze.engine.Prefs
 import com.copilot.amaze.engine.Store
 import com.copilot.amaze.service.CopilotService
 import com.copilot.amaze.ui.screens.DiagScreen
@@ -60,6 +62,7 @@ class MainActivity : Activity(), Host, DriveView.Actions {
     private lateinit var rail: RailView
     private lateinit var titleView: TextView
     private lateinit var topBar: LinearLayout
+    private lateinit var area: LinearLayout
     private lateinit var body: FrameLayout
     private lateinit var cluster: StatusCluster
     private lateinit var content: FrameLayout
@@ -94,7 +97,7 @@ class MainActivity : Activity(), Host, DriveView.Actions {
         engine = Hub.engine(this)
         Ui.init(this)
         Ui.setFont(this, engine.prefs.getString("font"))
-        Theme.refresh(this, engine.prefs, engine.clock.read())
+        refreshTheme()
         onboarding = !engine.prefs.onboarded
         current = savedInstanceState?.getInt("screen") ?: 0
         build()
@@ -121,6 +124,7 @@ class MainActivity : Activity(), Host, DriveView.Actions {
         super.onPause()
         com.copilot.amaze.core.Trace.log("LIFE", "activity pause")
         resumed = false
+        saveStyleTime()
         engine.dashboardVisible = false
         main.removeCallbacks(refresh)
     }
@@ -141,7 +145,7 @@ class MainActivity : Activity(), Host, DriveView.Actions {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         Ui.init(this)
-        Theme.refresh(this, engine.prefs, engine.clock.read())
+        refreshTheme()
         build()
     }
 
@@ -159,6 +163,7 @@ class MainActivity : Activity(), Host, DriveView.Actions {
 
     private fun build() {
         val p = Theme.p
+        builtWith = p
         window.decorView.setBackgroundColor(p.bg)
         root = FrameLayout(this).apply { setBackgroundColor(p.bg) }
         val shell = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -168,11 +173,8 @@ class MainActivity : Activity(), Host, DriveView.Actions {
         }
         shell.addView(rail, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
-        val right = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            val pad = Ui.dp(24)
-            setPadding(pad, Ui.dp(16), pad, pad)
-        }
+        val right = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        area = right
         val top = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -183,7 +185,7 @@ class MainActivity : Activity(), Host, DriveView.Actions {
         cluster = StatusCluster(this) { tap ->
             when (tap) {
                 StatusCluster.Tap.STOP_DEMO -> engine.stopDemo()
-                StatusCluster.Tap.PHONE -> { onboarding = false; show(4) }
+                StatusCluster.Tap.PHONE -> openPhoneSettings()
                 StatusCluster.Tap.DIAG -> { onboarding = false; show(5) }
             }
         }
@@ -215,8 +217,20 @@ class MainActivity : Activity(), Host, DriveView.Actions {
     private fun show(i: Int) {
         current = i
         rail.selected = if (onboarding) -1 else i
-        // On Drive the banner covers the trip strip, never the numbers the alert is about.
-        (banner.layoutParams as FrameLayout.LayoutParams).gravity = if (i == 0 && !onboarding) Gravity.BOTTOM else Gravity.TOP
+        // Drive uses the whole height and draws its own margins and connection light. There the
+        // banner covers the bottom bar, never the numbers the alert is about.
+        val full = i == 0 && !onboarding
+        val pad = if (full) 0 else Ui.dp(24)
+        area.setPadding(pad, if (full) 0 else Ui.dp(16), pad, pad)
+        topBar.visibility = if (full) View.GONE else View.VISIBLE
+        (body.layoutParams as LinearLayout.LayoutParams).topMargin = if (full) 0 else Ui.dp(16)
+        banner.heightDp = if (full) 74 else 88
+        (banner.layoutParams as FrameLayout.LayoutParams).apply {
+            gravity = if (full) Gravity.BOTTOM else Gravity.TOP
+            val m = if (full) Ui.dp(12) else 0
+            setMargins(m, 0, m, m)
+        }
+        body.requestLayout()
         banner.requestLayout()
         content.removeAllViews()
         drive = null
@@ -234,6 +248,7 @@ class MainActivity : Activity(), Host, DriveView.Actions {
             val d = DriveView(this, this)
             d.oledPage = oledPage
             d.style = engine.prefs.dashStyle
+            d.favourites = engine.prefs.dashFavourites
             drive = d
             content.addView(d, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
             titleView.text = ""
@@ -253,11 +268,13 @@ class MainActivity : Activity(), Host, DriveView.Actions {
     }
 
     private fun update(force: Boolean = false) {
-        if (Theme.refresh(this, engine.prefs, engine.clock.read())) {
+        val s = engine.snapshot()
+        refreshTheme(s)
+        if (Theme.p !== builtWith) {
             build()
             return
         }
-        val s = engine.snapshot()
+        countStyle(s)
         rail.settingsBadge = engine.updater.hasUpdate
         cluster.bind(s)
         banner.bind(s.app.banner)
@@ -266,19 +283,7 @@ class MainActivity : Activity(), Host, DriveView.Actions {
             it.style = engine.prefs.dashStyle
             it.bind(s)
         }
-        fitTopBar()
         if (force || tick % 2 == 0) screen?.bind(s)
-    }
-
-    /** Full-height dashboards (Telemetry) draw their own status lights, so the empty top row goes away. */
-    private fun fitTopBar() {
-        val full = drive?.fullHeight == true
-        val vis = if (full) View.GONE else View.VISIBLE
-        if (topBar.visibility != vis) {
-            topBar.visibility = vis
-            (body.layoutParams as LinearLayout.LayoutParams).topMargin = if (full) 0 else Ui.dp(16)
-            body.requestLayout()
-        }
     }
 
     override fun statusTapped(demoChip: Boolean) {
@@ -287,8 +292,59 @@ class MainActivity : Activity(), Host, DriveView.Actions {
 
     /** Theme or font changed in Settings: redraw everything in place. */
     private fun onThemeSetting() {
-        Theme.refresh(this, engine.prefs, engine.clock.read())
+        refreshTheme()
         build()
+    }
+
+    /** The colours [build] used. The pill switches [Theme.p] too, so its change must not be missed here. */
+    private var builtWith: com.copilot.amaze.ui.Palette? = null
+
+    private fun refreshTheme(s: Snapshot = engine.snapshot()) {
+        Theme.refresh(this, engine.prefs, engine.clock.read(), s.t?.illOn)
+        applyDim()
+    }
+
+    /**
+     * The optional night dimming of Settings: this window's own brightness, only with the
+     * night colours. Some head units ignore it, so it is off unless chosen.
+     */
+    private fun applyDim() {
+        val pct = engine.prefs.nightDim
+        val want = if (Theme.p.night && pct > 0) pct / 100f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        val lp = window.attributes
+        if (lp.screenBrightness != want) {
+            lp.screenBrightness = want
+            window.attributes = lp
+        }
+    }
+
+    // ---------------------------------------------------------------- minutes per dashboard style
+
+    private var styleMs = 0L
+    private var styleName = ""
+    private var styleAt = 0L
+
+    /** Counts how long each style is used while really driving, to see which ones earn their place. */
+    private fun countStyle(s: Snapshot) {
+        val now = SystemClock.elapsedRealtime()
+        val style = drive?.style
+        val dt = now - styleAt
+        styleAt = now
+        if (style == null || !s.isDriving || s.demo) return
+        if (style != styleName) {
+            saveStyleTime()
+            styleName = style
+        }
+        if (dt in 1..2_000) styleMs += dt
+        if (styleMs >= 60_000) saveStyleTime()
+    }
+
+    private fun saveStyleTime() {
+        if (styleMs > 0 && styleName.isNotEmpty()) {
+            val key = Prefs.styleTimeKey(styleName)
+            engine.prefs.putLong(key, (engine.prefs.getLong(key) ?: 0L) + styleMs)
+        }
+        styleMs = 0
     }
 
     private fun hideSystemBars() {
@@ -331,6 +387,11 @@ class MainActivity : Activity(), Host, DriveView.Actions {
                 false
             }
         }
+    }
+
+    private fun openPhoneSettings() {
+        SettingsScreen.section = SettingsScreen.PHONE
+        open(4)
     }
 
     override fun open(screen: Int) {
@@ -554,15 +615,15 @@ class MainActivity : Activity(), Host, DriveView.Actions {
         card.addView(header)
 
         val tileGap = Ui.dp(10)
-        val distanceT = Tile(this, "Distance", valueDp = 30f, heightDp = 96)
-        val averageT = Tile(this, "Average", valueDp = 30f, heightDp = 96)
-        val costT = Tile(this, "Fuel cost", valueDp = 30f, heightDp = 96)
-        val fuelT = Tile(this, "Fuel used", valueDp = 30f, heightDp = 96)
-        val durationT = Tile(this, "Duration", valueDp = 30f, heightDp = 96)
-        val idleT = Tile(this, "Idle time", valueDp = 30f, heightDp = 96)
-        val cutT = Tile(this, "Zero-fuel", valueDp = 30f, heightDp = 96)
-        val maxEctT = Tile(this, "Max coolant", valueDp = 30f, heightDp = 96)
-        val clutchT = Tile(this, "Clutch heat", valueDp = 30f, heightDp = 96)
+        val distanceT = Tile(this, "Distance", valueDp = 34f, heightDp = 100)
+        val averageT = Tile(this, "Average", valueDp = 34f, heightDp = 100)
+        val costT = Tile(this, "Fuel cost", valueDp = 34f, heightDp = 100)
+        val fuelT = Tile(this, "Fuel used", valueDp = 34f, heightDp = 100)
+        val durationT = Tile(this, "Duration", valueDp = 34f, heightDp = 100)
+        val idleT = Tile(this, "Idle time", valueDp = 34f, heightDp = 100)
+        val cutT = Tile(this, "Zero-fuel", valueDp = 34f, heightDp = 100)
+        val maxEctT = Tile(this, "Max coolant", valueDp = 34f, heightDp = 100)
+        val clutchT = Tile(this, "Clutch heat", valueDp = 34f, heightDp = 100)
         val tiles = listOf(distanceT, averageT, costT, fuelT, durationT, idleT, cutT, maxEctT, clutchT)
         val grid = GridLayout(this).apply { columnCount = 3; rowCount = 3 }
         tiles.forEachIndexed { idx, tile ->
@@ -599,13 +660,13 @@ class MainActivity : Activity(), Host, DriveView.Actions {
         card.addView(smoothRow, Kit.lp(topDp = 14))
 
         val actions = Kit.row(this).apply { gravity = Gravity.END }
-        val pairBtn = ActionButton(this, "Pair phone", ActionButton.Style.SECONDARY, heightDp = 58).apply {
-            onTap = { d.dismiss(); open(4) }
+        val pairBtn = ActionButton(this, "Pair phone", ActionButton.Style.SECONDARY, heightDp = 64).apply {
+            onTap = { d.dismiss(); openPhoneSettings() }
         }
-        val tripBtn = ActionButton(this, "Trip tab & Fill-up", ActionButton.Style.SECONDARY, heightDp = 58).apply {
+        val tripBtn = ActionButton(this, "Trip tab & Fill-up", ActionButton.Style.SECONDARY, heightDp = 64).apply {
             onTap = { d.dismiss(); open(1) }
         }
-        val closeBtn = ActionButton(this, "Close", ActionButton.Style.PRIMARY, heightDp = 58).apply {
+        val closeBtn = ActionButton(this, "Close", ActionButton.Style.PRIMARY, heightDp = 64).apply {
             onTap = { d.dismiss() }
         }
         actions.addView(pairBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -657,12 +718,7 @@ class MainActivity : Activity(), Host, DriveView.Actions {
                 durationT.set(if (curDur > 0) Fmt.clock(curDur) else Fmt.DASH, "h:mm")
                 idleT.set(idleS?.let { Fmt.duration(it) } ?: Fmt.DASH, "", if (tr.idleLitres > 0) "${String.format(Locale.US, "%.2f", tr.idleLitres)} L" else "")
                 cutT.set(cutPct?.let { Fmt.int(it) } ?: Fmt.DASH, "%", t?.cutKm?.takeIf { it > 0 }?.let { "${Fmt.one(it)} km" } ?: "")
-                maxEctT.set(Fmt.celsius(maxEct), "°C", "", when {
-                    maxEct == null -> null
-                    maxEct >= 103 -> p.critText
-                    maxEct >= 100 -> p.warnText
-                    else -> null
-                })
+                maxEctT.set(Fmt.celsius(maxEct), "°C", "", Levels.coolantMax(maxEct))
                 clutchT.set(Fmt.int(clutch), "kJ", if (km != null && km > 0.5 && clutch != null) "${Fmt.one(clutch / km)}/km" else "")
 
                 lugChip.set("Lugging ${tr.lugging}", if (tr.lugging > 0) Chip.Kind.WARN else Chip.Kind.GOOD)
@@ -682,12 +738,7 @@ class MainActivity : Activity(), Host, DriveView.Actions {
                 durationT.set(Fmt.clock(lastSaved.durationS), "h:mm")
                 idleT.set(Fmt.duration(lastSaved.idleS))
                 cutT.set(Fmt.int(lastSaved.cutPct), "%")
-                maxEctT.set(Fmt.celsius(lastSaved.maxCoolant), "°C", "", when {
-                    lastSaved.maxCoolant == null -> null
-                    lastSaved.maxCoolant >= 103 -> p.critText
-                    lastSaved.maxCoolant >= 100 -> p.warnText
-                    else -> null
-                })
+                maxEctT.set(Fmt.celsius(lastSaved.maxCoolant), "°C", "", Levels.coolantMax(lastSaved.maxCoolant))
                 clutchT.set(Fmt.int(lastSaved.clutchKj), "kJ", if (lastSaved.km > 0.5) "${Fmt.one(lastSaved.clutchKj / lastSaved.km)}/km" else "")
             } else {
                 Kit.setIfChanged(dlgTitle, "Trip Summary")

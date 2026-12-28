@@ -4,7 +4,6 @@ import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.graphics.Typeface
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.style.ForegroundColorSpan
@@ -42,10 +41,11 @@ class DiagScreen(host: Host) : Screen(host) {
     private val link = Kit.body(ctx, "")
     private var demoBtn: ActionButton? = null
     private val consoleSummary = Kit.caption(ctx, "")
-    private val consoleText = Kit.text(ctx, "", 14f, Theme.p.ink, Typeface.MONOSPACE).apply { setTextIsSelectable(true) }
+    private val consoleText = Kit.text(ctx, "", 15f, Theme.p.ink, Ui.mono).apply { setTextIsSelectable(true) }
     private var consoleShown = -1L
-    private val findings = Kit.text(ctx, "", 14f, Theme.p.ink, Typeface.MONOSPACE).apply { setTextIsSelectable(true) }
+    private val findings = Kit.text(ctx, "", 15f, Theme.p.ink, Ui.mono).apply { setTextIsSelectable(true) }
     private var findingsAt = 0L
+    private var findingsText = ""
     private var rest: String? = null
     private val checkIntro = Kit.text(ctx, "", 16f, Theme.p.ink)
     private val check = Kit.text(ctx, "", 16f, Theme.p.ink2).apply { setTextIsSelectable(true) }
@@ -69,13 +69,13 @@ class DiagScreen(host: Host) : Screen(host) {
         addCard(top)
 
         val chain = cardWithTitle("Findings")
-        chain.addView(Kit.caption(ctx, "Each link from the head unit to the car's engine computer. ✓ works, ✗ fails (the first ✗ is where it stops), ! warning, ? no evidence yet."), Kit.lp(topDp = 8))
+        chain.addView(Kit.caption(ctx, Kit.marked("Each link from the head unit to the car's engine computer. ✓ works, ✗ fails (the first ✗ is where it stops), ! warning, ? no evidence yet.")), Kit.lp(topDp = 8))
         chain.addView(findings, Kit.lp(topDp = 12))
         addCard(chain)
 
         val never = cardWithTitle("What has never worked")
-        never.addView(Kit.caption(ctx, "An alert that can't fire looks just like one with nothing to report. " +
-            "✗ should have worked by now, ? too early to say, ✓ works or is ready, – not fitted."), Kit.lp(topDp = 8))
+        never.addView(Kit.caption(ctx, Kit.marked("An alert that can't fire looks just like one with nothing to report. " +
+            "✗ should have worked by now, ? too early to say, ✓ works or is ready, – not fitted.")), Kit.lp(topDp = 8))
         never.addView(checkIntro, Kit.lp(topDp = 12))
         never.addView(check, Kit.lp(topDp = 12))
         addCard(never)
@@ -134,7 +134,7 @@ class DiagScreen(host: Host) : Screen(host) {
         if (s.now - findingsAt >= 2_000) {
             findingsAt = s.now
             val text = try { LinkChain.render(LinkChain.evaluate(host.engine.chainInput())).trimEnd() } catch (e: Exception) { "could not evaluate: $e" }
-            Kit.setIfChanged(findings, text)
+            if (text != findingsText) { findingsText = text; findings.text = Kit.marked(text, mono = true) }
             val c = host.engine.selfCheck()
             Kit.setIfChanged(checkIntro, c.intro)
             Kit.setIfChanged(check, checkText(c))
@@ -255,10 +255,10 @@ class DiagScreen(host: Host) : Screen(host) {
         }
         for (column in listOf(24, 250)) sb.setSpan(TabStopSpan.Standard(Ui.dp(column)), 0, sb.length, Spanned.SPAN_INCLUSIVE_INCLUSIVE)
         sb.setSpan(LeadingMarginSpan.Standard(0, Ui.dp(250)), 0, sb.length, Spanned.SPAN_INCLUSIVE_INCLUSIVE)
-        return sb
+        return Kit.marked(sb)
     }
 
-    private fun mono(s: String): TextView = Kit.text(ctx, s, 15f, Theme.p.ink, Typeface.MONOSPACE, 2)
+    private fun mono(s: String): TextView = Kit.text(ctx, s, 16f, Theme.p.ink, Ui.mono, 2)
 
     private companion object {
         const val SHOWN = 40

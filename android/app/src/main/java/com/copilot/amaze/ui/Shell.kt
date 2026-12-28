@@ -39,7 +39,7 @@ class RailView(ctx: Context, private val onSelect: (Int) -> Unit) : View(ctx) {
         c.drawRect(width - maxOf(1f, Ui.dp(1f)), 0f, width.toFloat(), height.toFloat(), bg)
         val ih = itemH()
         val top = Ui.dp(8f)
-        text.textSize = Ui.dp(13f)
+        text.textSize = Ui.dp(16f)
         items.forEachIndexed { i, (icon, label) ->
             val y0 = top + i * ih
             val sel = i == selected
@@ -50,15 +50,15 @@ class RailView(ctx: Context, private val onSelect: (Int) -> Unit) : View(ctx) {
             }
             val color = if (sel) p.accent else p.ink2
             val iconSize = minOf(Ui.dp(28f), ih * 0.36f)
-            val cy = y0 + ih * 0.40f
+            val cy = y0 + ih * 0.38f
             Icons.draw(c, icon, width / 2f, cy, iconSize, color)
             if (i == 4 && settingsBadge) {
                 bg.color = p.accent
                 c.drawCircle(width / 2f + iconSize * 0.55f, cy - iconSize * 0.40f, Ui.dp(4.5f), bg)
             }
             text.color = color
-            text.textSize = minOf(Ui.dp(13f), ih * 0.17f)
-            c.drawText(label, width / 2f, y0 + ih * 0.78f, text)
+            text.textSize = minOf(Ui.dp(16f), ih * 0.2f)
+            c.drawText(label, width / 2f, y0 + ih * 0.80f, text)
         }
     }
 
@@ -78,11 +78,16 @@ class RailView(ctx: Context, private val onSelect: (Int) -> Unit) : View(ctx) {
     }
 }
 
-/** Status chips: ESP32, OBD x Hz, IMU, PHONE, REC (+ DEMO while the demo plays). Tap → Diag / Settings / stop demo. */
+/**
+ * Status chips: ESP32, OBD x Hz, IMU, PHONE, REC (+ DEMO while the demo plays). A problem gets
+ * its own words and a triangle, never only another colour. Tap → Diag / Settings / stop demo.
+ */
 @SuppressLint("ViewConstructor")
 class StatusCluster(ctx: Context, private val onTap: (Tap) -> Unit) : View(ctx) {
     enum class Tap { DIAG, STOP_DEMO, PHONE }
-    private class C(val text: String, val dot: Int, val tap: Tap)
+    private class C(val text: String, val tone: Tone, val tap: Tap) {
+        val warn get() = tone == Tone.WARN || tone == Tone.CRIT
+    }
     private class Hit(val left: Float, val right: Float, val tap: Tap)
 
     private var chips: List<C> = emptyList()
@@ -94,34 +99,33 @@ class StatusCluster(ctx: Context, private val onTap: (Tap) -> Unit) : View(ctx) 
     private val r = RectF()
 
     fun bind(s: Snapshot) {
-        val p = Theme.p
         val list = ArrayList<C>()
-        if (s.demo) list += C("DEMO ✕", p.info, Tap.STOP_DEMO)
-        list += C("ESP32", when {
-            s.espConnected -> p.good
-            s.link == com.copilot.amaze.core.LinkState.OPEN || s.espEverSeen -> p.crit
-            else -> p.stale
-        }, Tap.DIAG)
-        list += C(if (s.obdHz != null && s.obdConnected) "OBD ${Fmt.one(s.obdHz)} Hz" else "OBD", when {
-            !s.espConnected -> p.stale
-            !s.obdConnected -> p.crit
-            (s.obdHz ?: 0.0) < 3.0 -> p.warn
-            else -> p.good
-        }, Tap.DIAG)
-        list += C("IMU", when (s.imuState) {
-            CarState.IMU_OK -> p.good
-            CarState.IMU_LOST -> p.crit
-            else -> p.stale
-        }, Tap.DIAG)
-        val (phoneLabel, phoneDot) = when {
-            s.app.phoneLive -> "PHONE LIVE" to p.good
-            s.app.phoneConnected > 0 -> "PHONE" to p.good
-            s.app.phonePaired > 0 -> "PHONE" to p.warn
-            else -> "PAIR PHONE" to p.stale
+        if (s.demo) list += C("DEMO", Tone.INFO, Tap.STOP_DEMO)
+        list += when {
+            s.espConnected -> C("ESP32", Tone.GOOD, Tap.DIAG)
+            s.link == com.copilot.amaze.core.LinkState.OPEN || s.espEverSeen -> C("ESP32 LOST", Tone.CRIT, Tap.DIAG)
+            else -> C("NO ESP32", Tone.NONE, Tap.DIAG)
         }
-        list += C(phoneLabel, phoneDot, Tap.PHONE)
-        list += C("REC", if (s.recording) p.crit else p.stale, Tap.DIAG)
-        val k = list.joinToString("|") { it.text + it.dot } + p.night
+        val hz = s.obdHz
+        list += when {
+            !s.espConnected -> C("OBD", Tone.NONE, Tap.DIAG)
+            !s.obdConnected -> C("OBD LOST", Tone.CRIT, Tap.DIAG)
+            hz == null -> C("OBD", Tone.WARN, Tap.DIAG)
+            else -> C("OBD ${Fmt.one(hz)} Hz", if (hz < 3.0) Tone.WARN else Tone.GOOD, Tap.DIAG)
+        }
+        list += when (s.imuState) {
+            CarState.IMU_OK -> C("IMU", Tone.GOOD, Tap.DIAG)
+            CarState.IMU_LOST -> C("IMU LOST", Tone.CRIT, Tap.DIAG)
+            else -> C("IMU", Tone.NONE, Tap.DIAG)
+        }
+        list += when {
+            s.app.phoneLive -> C("PHONE LIVE", Tone.GOOD, Tap.PHONE)
+            s.app.phoneConnected > 0 -> C("PHONE", Tone.GOOD, Tap.PHONE)
+            s.app.phonePaired > 0 -> C("PHONE AWAY", Tone.NONE, Tap.PHONE)
+            else -> C("PAIR PHONE", Tone.NONE, Tap.PHONE)
+        }
+        list += C(if (s.recording) "REC" else "REC OFF", if (s.recording) Tone.GOOD else Tone.NONE, Tap.DIAG)
+        val k = list.joinToString("|") { it.text + it.tone } + Theme.p.name
         if (k != key) {
             key = k
             chips = list
@@ -130,9 +134,12 @@ class StatusCluster(ctx: Context, private val onTap: (Tap) -> Unit) : View(ctx) 
         }
     }
 
+    /** Space for the dot or triangle in front of the words. */
+    private fun lead(c: C) = if (c.warn) Ui.dp(34f) else Ui.dp(28f)
+
     private fun chipW(c: C): Float {
-        text.textSize = Ui.dp(15f)
-        return Ui.dp(12f) + Ui.dp(8f) + Ui.dp(8f) + text.measureText(c.text) + Ui.dp(12f)
+        text.textSize = Ui.dp(16f)
+        return lead(c) + text.measureText(c.text) + Ui.dp(12f) + if (c.tap == Tap.STOP_DEMO) Ui.dp(22f) else 0f
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -149,16 +156,22 @@ class StatusCluster(ctx: Context, private val onTap: (Tap) -> Unit) : View(ctx) 
             val w = chipW(chip)
             r.set(x - w, Ui.dp(1f), x, h - Ui.dp(1f))
             hits += Hit(r.left, r.right, chip.tap)
-            bg.color = if (chip.tap == Tap.STOP_DEMO) p.infoTint else p.surface
+            val look = if (chip.tap == Tap.STOP_DEMO) p.infoChip else p.look(if (chip.warn) chip.tone else Tone.NONE)
+            bg.color = look.fill
             c.drawRoundRect(r, h / 2, h / 2, bg)
-            border.color = p.line
+            border.color = look.border
             border.strokeWidth = maxOf(1f, Ui.dp(1f))
             c.drawRoundRect(r, h / 2, h / 2, border)
-            bg.color = chip.dot
-            c.drawCircle(r.left + Ui.dp(12f) + Ui.dp(4f), h / 2, Ui.dp(4f), bg)
-            text.color = if (chip.tap == Tap.STOP_DEMO) p.info else p.ink2
+            if (chip.warn) {
+                Icons.draw(c, Icon.ALERT, r.left + Ui.dp(20f), h / 2, Ui.dp(19f), look.ink)
+            } else {
+                bg.color = if (chip.tone == Tone.NONE) p.stale else p.mark(chip.tone)
+                c.drawCircle(r.left + Ui.dp(17f), h / 2, Ui.dp(5f), bg)
+            }
+            text.color = if (chip.warn || chip.tap == Tap.STOP_DEMO) look.ink else p.ink2
             val fm = text.fontMetrics
-            c.drawText(chip.text, r.left + Ui.dp(28f), h / 2 - (fm.ascent + fm.descent) / 2, text)
+            c.drawText(chip.text, r.left + lead(chip), h / 2 - (fm.ascent + fm.descent) / 2, text)
+            if (chip.tap == Tap.STOP_DEMO) Icons.draw(c, Icon.CLOSE, r.right - Ui.dp(19f), h / 2, Ui.dp(18f), look.ink)
             x = r.left - Ui.dp(8f)
         }
     }
@@ -176,6 +189,9 @@ class StatusCluster(ctx: Context, private val onTap: (Tap) -> Unit) : View(ctx) 
 /** One alert banner over the top of the content (ANDROID_UI_SPEC 5.2). Tap to dismiss. */
 @SuppressLint("ViewConstructor")
 class BannerView(ctx: Context, private val onDismiss: () -> Unit) : View(ctx) {
+    /** On Drive it covers the bottom bar and nothing else. */
+    var heightDp = 88
+        set(v) { if (field != v) { field = v; requestLayout() } }
     private var banner: Banner? = null
     private var dismissed: Banner? = null
     private val bg = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -192,12 +208,12 @@ class BannerView(ctx: Context, private val onDismiss: () -> Unit) : View(ctx) {
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) =
-        setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), Ui.dp(88))
+        setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), Ui.dp(heightDp))
 
     override fun onDraw(c: Canvas) {
         val b = banner ?: return
         val p = Theme.p
-        val rad = Ui.dp(16f)
+        val rad = Ui.dp(if (heightDp < 80) 12f else 16f)
         r.set(0f, 0f, width.toFloat(), height.toFloat())
         val fg: Int
         val iconColor: Int
@@ -217,12 +233,14 @@ class BannerView(ctx: Context, private val onDismiss: () -> Unit) : View(ctx) {
                 text.textSize = Ui.dp(24f); text.typeface = Ui.bold
             }
             2 -> {
-                bg.color = p.warnTint
+                bg.color = p.warnCard.fill
                 c.drawRoundRect(r, rad, rad, bg)
-                bg.color = p.warn
-                c.drawRect(0f, Ui.dp(12f), Ui.dp(8f), height - Ui.dp(12f), bg)
-                fg = p.ink; iconColor = p.warnText; icon = Icon.ALERT
-                text.textSize = Ui.dp(22f); text.typeface = Ui.medium
+                ring.color = p.warnCard.border
+                ring.strokeWidth = Ui.dp(2f)
+                r.inset(Ui.dp(1f), Ui.dp(1f))
+                c.drawRoundRect(r, rad - Ui.dp(1f), rad - Ui.dp(1f), ring)
+                fg = p.warnCard.ink; iconColor = p.warnCard.ink; icon = Icon.ALERT
+                text.textSize = Ui.dp(22f); text.typeface = Ui.bold
             }
             else -> {
                 bg.color = p.infoTint
@@ -235,7 +253,7 @@ class BannerView(ctx: Context, private val onDismiss: () -> Unit) : View(ctx) {
         }
         val cy = height / 2f
         Icons.draw(c, icon, Ui.dp(24f) + Ui.dp(16f), cy, Ui.dp(32f), iconColor)
-        Icons.draw(c, Icon.CLOSE, width - Ui.dp(36f), cy, Ui.dp(24f), if (b.prio == 1) p.onCrit else p.ink2)
+        Icons.draw(c, Icon.CLOSE, width - Ui.dp(36f), cy, Ui.dp(24f), if (b.prio <= 2) fg else p.ink2)
         text.color = fg
         val left = Ui.dp(72f)
         val max = width - left - Ui.dp(72f)

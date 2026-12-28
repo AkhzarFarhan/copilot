@@ -16,14 +16,16 @@ import android.widget.TextView
 import com.copilot.amaze.core.Snapshot
 import com.copilot.amaze.ui.Icon
 import com.copilot.amaze.ui.Icons
+import com.copilot.amaze.ui.Look
 import com.copilot.amaze.ui.Theme
+import com.copilot.amaze.ui.Tone
 import com.copilot.amaze.ui.Ui
 
 /** Small builders for plain views, all sized through [Ui.dp]. */
 object Kit {
     fun card(ctx: Context, padDp: Int = 24): LinearLayout = LinearLayout(ctx).apply {
         orientation = LinearLayout.VERTICAL
-        background = rounded(Theme.p.surface, 20f, Theme.p.line)
+        background = rounded(Theme.p.surface, 20f, Theme.p.line, Theme.p.border)
         val p = Ui.dp(padDp)
         setPadding(p, p, p, p)
     }
@@ -50,10 +52,11 @@ object Kit {
             }
         }
 
-    fun title(ctx: Context, s: String) = text(ctx, s, 24f, Theme.p.ink, Ui.medium, 1)
+    fun title(ctx: Context, s: String) = text(ctx, s, 24f, Theme.p.ink, Ui.bold, 1)
     fun body(ctx: Context, s: CharSequence) = text(ctx, s, 20f, Theme.p.ink2)
-    fun caption(ctx: Context, s: CharSequence) = text(ctx, s, 15f, Theme.p.ink3)
-    fun label(ctx: Context, s: String) = text(ctx, s.uppercase(), 15f, Theme.p.ink3, Ui.medium, 1).apply { letterSpacing = 0.08f }
+    fun caption(ctx: Context, s: CharSequence) = text(ctx, s, 16f, Theme.p.ink3)
+    /** Heading over a control. */
+    fun heading(ctx: Context, s: String) = text(ctx, s, 20f, Theme.p.ink, Ui.medium)
 
     fun space(ctx: Context, dp: Int): View = View(ctx).apply { layoutParams = LinearLayout.LayoutParams(1, Ui.dp(dp)) }
 
@@ -75,9 +78,54 @@ object Kit {
         layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, maxOf(1, Ui.dp(1)))
     }
 
+    /** [s] with ✓ and ✗ replaced by drawn icons: many head units have no such letters in their fonts. In [mono] text the icon keeps the width of a letter. */
+    fun marked(s: CharSequence, mono: Boolean = false): CharSequence {
+        if (s.none { it == '✓' || it == '✗' }) return s
+        val sb = android.text.SpannableStringBuilder(s)
+        for (i in s.indices) {
+            val icon = when (s[i]) { '✓' -> Icon.CHECK; '✗' -> Icon.CLOSE; else -> null } ?: continue
+            sb.setSpan(IconSpan(icon, mono), i, i + 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        return sb
+    }
+
     fun setIfChanged(tv: TextView, s: CharSequence, color: Int? = null) {
         if (tv.text.toString() != s.toString()) tv.text = s
         if (color != null && tv.currentTextColor != color) tv.setTextColor(color)
+    }
+}
+
+/** Draws an [Icon] in place of one character, in the colour and size of the text around it. */
+class IconSpan(private val icon: Icon, private val mono: Boolean = false) : android.text.style.ReplacementSpan() {
+    override fun getSize(paint: Paint, text: CharSequence?, start: Int, end: Int, fm: Paint.FontMetricsInt?): Int {
+        if (fm != null) paint.getFontMetricsInt(fm)
+        return width(paint).toInt()
+    }
+
+    private fun width(paint: Paint) = if (mono) paint.measureText("0") else paint.textSize * 0.95f
+
+    override fun draw(canvas: Canvas, text: CharSequence?, start: Int, end: Int, x: Float, top: Int, y: Int, bottom: Int, paint: Paint) {
+        val size = paint.textSize
+        Icons.draw(canvas, icon, x + width(paint) / 2, y - size * 0.34f, size * 0.95f, paint.color)
+    }
+}
+
+/** Round mark of one choice in a list: filled with a tick when chosen. */
+class RadioMark(ctx: Context) : View(ctx) {
+    var checked = false
+        set(v) { if (field != v) { field = v; invalidate() } }
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) = setMeasuredDimension(Ui.dp(32), Ui.dp(32))
+
+    override fun onDraw(c: Canvas) {
+        val p = Theme.p
+        val r = width / 2f - Ui.dp(1.5f)
+        paint.style = if (checked) Paint.Style.FILL else Paint.Style.STROKE
+        paint.strokeWidth = Ui.dp(2f)
+        paint.color = if (checked) p.accent else p.lineStrong
+        c.drawCircle(width / 2f, height / 2f, r, paint)
+        if (checked) Icons.draw(c, Icon.CHECK, width / 2f, height / 2f, Ui.dp(20f), p.onAccent)
     }
 }
 
@@ -87,7 +135,7 @@ object Kit {
  * (spinner while waiting, check when the reply arrived, "No reply" after 3 s).
  */
 @SuppressLint("ViewConstructor")
-class ActionButton(ctx: Context, var label: String, val style: Style = Style.SECONDARY, private val heightDp: Int = 72) : View(ctx) {
+class ActionButton(ctx: Context, var label: String, val style: Style = Style.SECONDARY, private val heightDp: Int = 72, private val textDp: Float = 20f) : View(ctx) {
     enum class Style { PRIMARY, SECONDARY, DANGER }
 
     var onTap: (() -> Unit)? = null
@@ -107,7 +155,7 @@ class ActionButton(ctx: Context, var label: String, val style: Style = Style.SEC
 
     private val bg = Paint(Paint.ANTI_ALIAS_FLAG)
     private val border = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
-    private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Ui.medium; textAlign = Paint.Align.CENTER }
+    private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Ui.medium; textAlign = Paint.Align.CENTER; fontFeatureSettings = "tnum" }
     private val spin = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND }
     private val r = RectF()
 
@@ -158,7 +206,7 @@ class ActionButton(ctx: Context, var label: String, val style: Style = Style.SEC
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        text.textSize = Ui.dp(20f)
+        text.textSize = Ui.dp(textDp)
         val want = (text.measureText(label) + Ui.dp(48f) + (if (icon != null) Ui.dp(32f) else 0f)).toInt()
         val w = resolveSize(want, widthMeasureSpec)
         setMeasuredDimension(w, Ui.dp(heightDp))
@@ -186,11 +234,15 @@ class ActionButton(ctx: Context, var label: String, val style: Style = Style.SEC
             }
         }
         val alpha = if (locked) 102 else 255
-        text.textSize = Ui.dp(20f)
+        text.textSize = Ui.dp(textDp)
         text.color = if (state == State.FAILED) (if (style == Style.PRIMARY) p.onAccent else p.critText) else fg
         text.alpha = alpha
+        if (label.isEmpty()) {
+            icon?.let { Icons.draw(c, it, width / 2f, height / 2f, Ui.dp(30f), withAlpha(fg, alpha)) }
+            return
+        }
         val label = if (state == State.FAILED) failText else label
-        Ui.fit(text, label, width - Ui.dp(32f) - (if (state != State.IDLE || icon != null) Ui.dp(32f) else 0f), Ui.dp(20f))
+        Ui.fit(text, label, width - Ui.dp(24f) - (if (state != State.IDLE || icon != null) Ui.dp(32f) else 0f), Ui.dp(textDp))
         val tw = text.measureText(label)
         val showIcon = state == State.PENDING || state == State.DONE || icon != null
         val iconSize = Ui.dp(22f)
@@ -240,7 +292,7 @@ class ActionButton(ctx: Context, var label: String, val style: Style = Style.SEC
     }
 }
 
-/** Switch 64×36 dp, track lineStrong/accent, white knob (ANDROID_UI_SPEC 4). */
+/** Switch 64×36 dp, track lineStrong/accent, with a tick in the knob when on (ANDROID_UI_SPEC 4). */
 class Toggle(ctx: Context) : View(ctx) {
     var checked = false
         set(v) { if (field != v) { field = v; invalidate() } }
@@ -255,14 +307,15 @@ class Toggle(ctx: Context) : View(ctx) {
         r.set(0f, 0f, width.toFloat(), height.toFloat())
         paint.color = if (checked) p.accent else p.lineStrong
         c.drawRoundRect(r, height / 2f, height / 2f, paint)
-        paint.color = if (p.night) p.ink else p.surface
+        paint.color = if (checked) p.onAccent else p.surface
         val knob = Ui.dp(14f)
         val cx = if (checked) width - height / 2f else height / 2f
         c.drawCircle(cx, height / 2f, knob, paint)
+        if (checked) Icons.draw(c, Icon.CHECK, cx, height / 2f, Ui.dp(20f), p.accent)
     }
 }
 
-/** Track surfaceSunken, selected segment surface with a border (ANDROID_UI_SPEC 4). */
+/** One choice out of a few; the chosen one is filled with the accent tint and outlined (ANDROID_UI_SPEC 4). */
 class Segmented(ctx: Context, private val items: List<String>, selected: Int, private val onSelect: (Int) -> Unit) : View(ctx) {
     var selected = selected
         set(v) { if (field != v) { field = v; invalidate() } }
@@ -277,8 +330,8 @@ class Segmented(ctx: Context, private val items: List<String>, selected: Int, pr
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         text.textSize = Ui.dp(18f)
-        val want = items.sumOf { (text.measureText(it) + Ui.dp(40f)).toDouble() }.toInt()
-        setMeasuredDimension(resolveSize(want, widthMeasureSpec), Ui.dp(56))
+        val want = items.sumOf { maxOf(text.measureText(it) + Ui.dp(40f), Ui.dp(76f)).toDouble() }.toInt()
+        setMeasuredDimension(resolveSize(want, widthMeasureSpec), Ui.dp(64))
     }
 
     override fun onDraw(c: Canvas) {
@@ -293,13 +346,13 @@ class Segmented(ctx: Context, private val items: List<String>, selected: Int, pr
         items.forEachIndexed { i, s ->
             if (i == selected) {
                 r.set(i * w + pad, pad, (i + 1) * w - pad, height - pad)
-                bg.color = p.surface
+                bg.color = p.accentTint
                 c.drawRoundRect(r, rad - pad, rad - pad, bg)
-                border.color = p.lineStrong
-                border.strokeWidth = maxOf(1f, Ui.dp(1f))
+                border.color = p.accent
+                border.strokeWidth = Ui.dp(1.5f)
                 c.drawRoundRect(r, rad - pad, rad - pad, border)
             }
-            text.color = if (i == selected) p.ink else p.ink2
+            text.color = if (i == selected) p.accent else p.ink2
             text.alpha = if (locked) 102 else 255
             Ui.fit(text, s, w - Ui.dp(16f), Ui.dp(18f))
             val fm = text.fontMetrics
@@ -321,19 +374,19 @@ class Segmented(ctx: Context, private val items: List<String>, selected: Int, pr
     }
 }
 
-/** Chip: 36 dp, fully rounded, 15 sp medium (ANDROID_UI_SPEC 4). */
+/** Chip: 38 dp, fully rounded, 16 dp medium; a warning one carries a triangle (ANDROID_UI_SPEC 4). */
 class Chip(ctx: Context) : View(ctx) {
     enum class Kind { NEUTRAL, GOOD, WARN, CRIT, INFO }
 
     private var label = ""
     private var kind = Kind.NEUTRAL
     private val bg = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Ui.medium; textAlign = Paint.Align.CENTER }
+    private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Ui.medium; fontFeatureSettings = "tnum" }
     private val r = RectF()
 
     fun set(label: String, kind: Kind) {
         if (label == this.label && kind == this.kind) return
-        val relayout = label.length != this.label.length
+        val relayout = label.length != this.label.length || icon(kind) != icon(this.kind)
         this.label = label
         this.kind = kind
         if (relayout) requestLayout()
@@ -341,53 +394,61 @@ class Chip(ctx: Context) : View(ctx) {
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        text.textSize = Ui.dp(15f)
-        setMeasuredDimension((text.measureText(label) + Ui.dp(24f)).toInt(), Ui.dp(36))
+        text.textSize = Ui.dp(16f)
+        val w = text.measureText(label) + Ui.dp(28f) + if (icon(kind) != null) Ui.dp(24f) else 0f
+        setMeasuredDimension(w.toInt() + 1, Ui.dp(38))
     }
 
     override fun onDraw(c: Canvas) {
-        val (b, f) = colors(kind)
+        val look = look(kind)
         r.set(0f, 0f, width.toFloat(), height.toFloat())
-        bg.color = b
+        bg.color = look.fill
         c.drawRoundRect(r, height / 2f, height / 2f, bg)
-        text.color = f
-        text.textSize = Ui.dp(15f)
+        var x = Ui.dp(14f)
+        icon(kind)?.let {
+            Icons.draw(c, it, x + Ui.dp(8f), height / 2f, Ui.dp(18f), look.ink)
+            x += Ui.dp(24f)
+        }
+        text.color = look.ink
+        text.textSize = Ui.dp(16f)
         val fm = text.fontMetrics
-        c.drawText(label, width / 2f, height / 2f - (fm.ascent + fm.descent) / 2, text)
+        c.drawText(label, x, height / 2f - (fm.ascent + fm.descent) / 2, text)
     }
 
     companion object {
-        fun colors(k: Kind): Pair<Int, Int> {
+        fun look(k: Kind): Look {
             val p = Theme.p
             return when (k) {
-                Kind.NEUTRAL -> p.surfaceSunken to p.ink2
-                Kind.GOOD -> p.goodTint to p.good
-                Kind.WARN -> p.warnTint to p.warnText
-                Kind.CRIT -> p.critTint to p.critText
-                Kind.INFO -> p.infoTint to p.info
+                Kind.NEUTRAL -> p.quietChip
+                Kind.GOOD -> p.goodChip
+                Kind.INFO -> p.infoChip
+                Kind.WARN -> p.warnCard
+                Kind.CRIT -> p.critCard
             }
         }
+
+        fun icon(k: Kind): Icon? = if (k == Kind.WARN || k == Kind.CRIT) Icon.ALERT else null
     }
 }
 
 /** Tile: label on top, big value with a small unit, optional caption (ANDROID_UI_SPEC 4). */
-class Tile(ctx: Context, private val labelText: String, private val valueDp: Float = 48f, private val heightDp: Int = 132) : View(ctx) {
+class Tile(ctx: Context, private val labelText: String, private val valueDp: Float = 46f, private val heightDp: Int = 132) : View(ctx) {
     private var value = "--"
     private var unit = ""
     private var caption = ""
-    private var valueColor: Int? = null
+    private var tone = Tone.NONE
     private val bg = Paint(Paint.ANTI_ALIAS_FLAG)
     private val border = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
-    private val lab = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Ui.medium; letterSpacing = 0.08f }
+    private val lab = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Ui.medium }
     private val v = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Ui.bold; fontFeatureSettings = "tnum" }
     private val u = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Ui.medium }
-    private val cap = android.text.TextPaint(Paint.ANTI_ALIAS_FLAG).apply { fontFeatureSettings = "tnum" }
+    private val cap = android.text.TextPaint(Paint.ANTI_ALIAS_FLAG).apply { fontFeatureSettings = "tnum"; typeface = Ui.regular }
     private val r = RectF()
 
-    /** [color] null = ink (or stale when the value is "--"). */
-    fun set(value: String, unit: String = "", caption: String = "", color: Int? = null) {
-        if (value == this.value && unit == this.unit && caption == this.caption && color == valueColor) return
-        this.value = value; this.unit = unit; this.caption = caption; valueColor = color
+    /** A warning [tone] changes the whole tile and adds a triangle, so it never depends on colour alone. */
+    fun set(value: String, unit: String = "", caption: String = "", tone: Tone = Tone.NONE) {
+        if (value == this.value && unit == this.unit && caption == this.caption && tone == this.tone) return
+        this.value = value; this.unit = unit; this.caption = caption; this.tone = tone
         invalidate()
     }
 
@@ -396,40 +457,51 @@ class Tile(ctx: Context, private val labelText: String, private val valueDp: Flo
 
     override fun onDraw(c: Canvas) {
         val p = Theme.p
-        val inset = Ui.dp(0.5f)
+        val look = p.look(tone)
+        val warn = tone == Tone.WARN || tone == Tone.CRIT
+        val quiet = if (warn) look.ink2 else p.ink3
+        val inset = Ui.dp(p.border) / 2
         r.set(inset, inset, width - inset, height - inset)
-        bg.color = p.surface
+        bg.color = look.fill
         c.drawRoundRect(r, Ui.dp(16f), Ui.dp(16f), bg)
-        border.color = p.line
-        border.strokeWidth = maxOf(1f, Ui.dp(1f))
+        border.color = look.border
+        border.strokeWidth = maxOf(1f, Ui.dp(p.border))
         c.drawRoundRect(r, Ui.dp(16f), Ui.dp(16f), border)
-        val pad = Ui.dp(18f)
-        lab.textSize = Ui.dp(15f)
-        lab.color = p.ink3
-        val labelBase = pad - lab.fontMetrics.ascent
-        c.drawText(labelText.uppercase(), pad, labelBase, lab)
+        val pad = Ui.dp(16f)
+        lab.textSize = Ui.dp(16f)
+        lab.color = quiet
+        val labelBase = pad - lab.fontMetrics.ascent * 0.82f
+        var x = pad
+        if (warn) {
+            Icons.draw(c, Icon.ALERT, x + Ui.dp(9f), labelBase - Ui.dp(6f), Ui.dp(19f), look.ink)
+            x += Ui.dp(24f)
+        }
+        c.drawText(labelText, x, labelBase, lab)
 
-        val stale = value == "--"
-        v.color = if (stale) p.stale else valueColor ?: p.ink
-        u.color = p.ink3
-        u.textSize = maxOf(Ui.dp(15f), Ui.dp(valueDp) * 0.4f)
+        v.color = if (value == "--") p.stale else if (warn) look.ink else p.text(tone)
+        u.color = quiet
+        u.textSize = maxOf(Ui.dp(16f), Ui.dp(valueDp) * 0.4f)
         val unitW = if (unit.isNotEmpty()) u.measureText(unit) + Ui.dp(6f) else 0f
         Ui.fit(v, value, width - pad * 2 - unitW, Ui.dp(valueDp))
-        val capH = if (caption.isNotEmpty()) Ui.dp(24f) else 0f
-        val valueBase = (labelBase + Ui.dp(10f) - v.fontMetrics.ascent * 0.92f).coerceAtMost(height - pad - capH)
-        c.drawText(value, pad, valueBase, v)
-        if (unit.isNotEmpty()) c.drawText(unit, pad + v.measureText(value) + Ui.dp(6f), valueBase, u)
+        // The value stands on the same line with and without a caption
+        val valueBase = height - pad - Ui.dp(if (heightDp >= 120) 26f else 0f)
+        val base = if (caption.isEmpty() || heightDp >= 120) valueBase else height - pad - Ui.dp(20f)
+        c.drawText(value, pad, base, v)
+        if (unit.isNotEmpty()) c.drawText(unit, pad + v.measureText(value) + Ui.dp(6f), base, u)
         if (caption.isNotEmpty()) {
-            cap.textSize = Ui.dp(15f)
-            cap.color = p.ink3
+            cap.textSize = Ui.dp(16f)
+            cap.color = quiet
             c.drawText(TextUtils.ellipsize(caption, cap, width - pad * 2, TextUtils.TruncateAt.END).toString(),
-                pad, height - pad, cap)
+                pad, height - pad + Ui.dp(2f), cap)
         }
     }
 }
 
 /** Horizontal bar with optional marker and right-aligned value (brake heat, misfire, efficiency). */
 class BarView(ctx: Context, private val heightDp: Int = 28) : View(ctx) {
+    /** Space for a triangle in front of the value, so that a bad bar is not only another colour. */
+    var alertRoom = false
+    var alert = false
     var fraction = 0f
     var color = 0
     var marker: Float? = null
@@ -450,11 +522,11 @@ class BarView(ctx: Context, private val heightDp: Int = 28) : View(ctx) {
         val p = Theme.p
         text.textSize = Ui.dp(18f)
         text.color = p.ink
-        val tw = if (valueText.isEmpty()) 0f else maxOf(text.measureText("000/000"), text.measureText(valueText)) + Ui.dp(12f)
+        val tw = if (valueText.isEmpty()) 0f else maxOf(text.measureText("000/000"), text.measureText(valueText)) + Ui.dp(if (alertRoom) 40f else 12f)
         val track = Ui.dp(16f)
         val top = (height - track) / 2
         r.set(0f, top, width - tw, top + track)
-        paint.color = p.surfaceSunken
+        paint.color = p.track
         c.drawRoundRect(r, track / 2, track / 2, paint)
         if (fraction > 0f) {
             r.right = r.left + maxOf(track, (width - tw) * fraction)
@@ -469,6 +541,7 @@ class BarView(ctx: Context, private val heightDp: Int = 28) : View(ctx) {
         if (valueText.isNotEmpty()) {
             val fm = text.fontMetrics
             c.drawText(valueText, width.toFloat(), height / 2f - (fm.ascent + fm.descent) / 2, text)
+            if (alert) Icons.draw(c, Icon.ALERT, width - text.measureText(valueText) - Ui.dp(15f), height / 2f, Ui.dp(20f), color)
         }
     }
 }

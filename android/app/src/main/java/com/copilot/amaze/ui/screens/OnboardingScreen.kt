@@ -100,7 +100,7 @@ class OnboardingScreen(host: Host, private val onDone: () -> Unit) : Screen(host
             row.addView(Kit.text(ctx, item.text, 19f, Theme.p.ink, lines = 3),
                 LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = Ui.dp(16); rightMargin = Ui.dp(12) })
             val fix = item.fixLabel?.let { label ->
-                ActionButton(ctx, label, ActionButton.Style.SECONDARY, heightDp = 56).also { b ->
+                ActionButton(ctx, label, ActionButton.Style.SECONDARY, heightDp = 64).also { b ->
                     b.onTap = { item.fix?.invoke(); b.done() }
                     row.addView(b)
                 }
@@ -149,7 +149,7 @@ class OnboardingScreen(host: Host, private val onDone: () -> Unit) : Screen(host
         false
     }
 
-    /** ✓ good / ! warn / i info, drawn on Canvas. */
+    /** Tick, warning triangle or i, drawn on Canvas. */
     @SuppressLint("ViewConstructor")
     private class StatusIcon(ctx: Context) : View(ctx) {
         private var state = -1
@@ -163,9 +163,9 @@ class OnboardingScreen(host: Host, private val onDone: () -> Unit) : Screen(host
 
         override fun onDraw(c: Canvas) {
             val p = Theme.p
-            paint.color = when (state) { 0 -> p.goodTint; 1 -> p.warnTint; 2 -> p.surfaceSunken; else -> p.infoTint }
+            paint.color = when (state) { 0 -> p.goodTint; 1 -> p.warnCard.fill; 2 -> p.surfaceSunken; else -> p.infoTint }
             c.drawCircle(width / 2f, height / 2f, width / 2f, paint)
-            val fg = when (state) { 0 -> p.good; 1 -> p.warnText; 2 -> p.ink3; else -> p.info }
+            val fg = when (state) { 0 -> p.good; 1 -> p.warnCard.ink; 2 -> p.ink3; else -> p.info }
             Icons.draw(c, if (state == 0) Icon.CHECK else if (state == 1) Icon.ALERT else Icon.INFO, width / 2f, height / 2f, Ui.dp(22f), fg)
         }
     }

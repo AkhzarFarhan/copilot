@@ -9,7 +9,11 @@ import com.copilot.amaze.core.ServiceSchedule
 import com.copilot.amaze.core.Snapshot
 import com.copilot.amaze.core.num
 import com.copilot.amaze.engine.Store
+import com.copilot.amaze.ui.Icon
+import com.copilot.amaze.ui.Icons
+import com.copilot.amaze.ui.Levels
 import com.copilot.amaze.ui.Theme
+import com.copilot.amaze.ui.Tone
 import com.copilot.amaze.ui.Ui
 import com.copilot.amaze.ui.widgets.ActionButton
 import com.copilot.amaze.ui.widgets.BarView
@@ -30,16 +34,16 @@ class HealthScreen(host: Host) : Screen(host) {
     private val parkedOnly = Kit.col(ctx)
     private val codes = Kit.col(ctx)
     private val misfire = Kit.col(ctx)
-    private val trimIdle = Tile(ctx, "Idle trim", 32f, 104)
-    private val trimCruise = Tile(ctx, "Cruise trim", 32f, 104)
+    private val trimIdle = Tile(ctx, "Idle trim", 34f, 108)
+    private val trimCruise = Tile(ctx, "Cruise trim", 34f, 108)
     private val trimSpark = Spark(ctx)
     private val trimLive = Kit.caption(ctx, "")
-    private val battNow = Tile(ctx, "Battery now", 32f, 104)
-    private val crank = Tile(ctx, "Last start", 32f, 104)
+    private val battNow = Tile(ctx, "Battery now", 34f, 108)
+    private val crank = Tile(ctx, "Last start", 34f, 108)
     private val crankSpark = Spark(ctx)
-    private val vent = Tile(ctx, "Vent", 32f, 104)
-    private val cabin = Tile(ctx, "Cabin", 32f, 104)
-    private val outside = Tile(ctx, "Outside", 32f, 104)
+    private val vent = Tile(ctx, "Vent", 34f, 108)
+    private val cabin = Tile(ctx, "Cabin", 34f, 108)
+    private val outside = Tile(ctx, "Outside", 34f, 108)
     private val ac = Chip(ctx)
     private val lifetime = Kit.col(ctx)
     private val service = Kit.col(ctx)
@@ -130,7 +134,7 @@ class HealthScreen(host: Host) : Screen(host) {
                 box.addView(row)
             }
             s.freeze?.let { f ->
-                box.addView(Kit.label(ctx, "Freeze frame" + (f.optString("dtc").takeIf { it.isNotEmpty() }?.let { " · $it" } ?: "")), Kit.lp(topDp = 12))
+                box.addView(Kit.heading(ctx, "Freeze frame" + (f.optString("dtc").takeIf { it.isNotEmpty() }?.let { " · $it" } ?: "")), Kit.lp(topDp = 12))
                 val pairs = listOf(
                     Triple("rpm", "Engine speed", "rpm"), Triple("spd", "Road speed", "km/h"), Triple("ect", "Coolant", "\u00B0C"),
                     Triple("lod", "Load", "%"), Triple("thr", "Throttle", "%"), Triple("map", "Intake pressure", "kPa"),
@@ -155,9 +159,11 @@ class HealthScreen(host: Host) : Screen(host) {
                 val cur = c.cur ?: 0.0
                 val bad = cur > 2 * avgOthers && cur > 5
                 val row = Kit.row(ctx).apply { minimumHeight = Ui.dp(48) }
-                row.addView(Kit.label(ctx, "Cyl ${c.n}"), Kit.lp(Ui.dp(72)))
+                row.addView(Kit.text(ctx, "Cyl ${c.n}", 18f, Theme.p.ink2, Ui.medium, 1), Kit.lp(Ui.dp(72)))
                 val max = s.misfire.maxOf { maxOf(it.cur ?: 0.0, it.ewma ?: 0.0) }.coerceAtLeast(10.0)
                 row.addView(BarView(ctx).apply {
+                    alertRoom = true
+                    alert = bad
                     set((cur / max).toFloat(), if (bad) Theme.p.crit else Theme.p.good, "${Fmt.int(c.cur)}/${Fmt.int(c.ewma)}")
                 }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                 box.addView(row)
@@ -207,7 +213,7 @@ class HealthScreen(host: Host) : Screen(host) {
                     }
                 }
                 row.addView(chip, Kit.lp(ViewGroup.LayoutParams.WRAP_CONTENT, startDp = 12))
-                val done = ActionButton(ctx, "Done today", ActionButton.Style.SECONDARY, heightDp = 56)
+                val done = ActionButton(ctx, "Done today", ActionButton.Style.SECONDARY, heightDp = 64)
                 done.locked = driving
                 done.onLockedTap = { host.toast("Available when parked") }
                 done.onTap = {
@@ -228,7 +234,7 @@ class HealthScreen(host: Host) : Screen(host) {
             }
             for (e in list) {
                 val row = Kit.row(ctx).apply { minimumHeight = Ui.dp(48) }
-                row.addView(Dot(ctx, when (e.prio) { 1 -> Theme.p.crit; 2 -> Theme.p.warn; else -> Theme.p.info }))
+                row.addView(Mark(ctx, e.prio))
                 row.addView(Kit.text(ctx, Store.time(e.wallMs), 17f, Theme.p.ink3), Kit.lp(ViewGroup.LayoutParams.WRAP_CONTENT, startDp = 12))
                 row.addView(Kit.text(ctx, e.msg ?: e.id, 18f, Theme.p.ink, lines = 1),
                     LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = Ui.dp(12) })
@@ -239,7 +245,6 @@ class HealthScreen(host: Host) : Screen(host) {
 
     override fun bind(s: Snapshot) {
         super.bind(s)
-        val p = Theme.p
         parkedOnly.visibility = if (s.isDriving) GONE else VISIBLE
         val n = (s.dtc?.stored?.size ?: 0) + (s.dtc?.pending?.filter { it !in (s.dtc.stored) }?.size ?: 0)
         val acState = acState(s)
@@ -268,21 +273,20 @@ class HealthScreen(host: Host) : Screen(host) {
         if (s.isDriving) return
 
         val last = s.trims.lastOrNull()
-        trimIdle.set(Fmt.signedOne(last?.idle), "%", "", trimColor(last?.idle))
-        trimCruise.set(Fmt.signedOne(last?.cruise), "%", "", trimColor(last?.cruise))
+        trimIdle.set(Fmt.signedOne(last?.idle), "%", "", trimTone(last?.idle))
+        trimCruise.set(Fmt.signedOne(last?.cruise), "%", "", trimTone(last?.cruise))
         trimSpark.set(s.trims.mapNotNull { it.cruise ?: it.idle }, -5.0 to 5.0)
         Kit.setIfChanged(trimLive, "Live: short ${Fmt.signedOne(s.stft)} % · long ${Fmt.signedOne(s.ltft)} % · total ${Fmt.signedOne(s.trimTotal)} %. " +
             "±5 % is healthy.")
         val running = (s.rpm ?: 0.0) > 400
         battNow.set(Fmt.one(v), "V", if (running) "charging" else "engine off", when {
-            v == null -> null
-            running && v < 12.4 -> p.warnText
-            running && v > 15.0 -> p.warnText
-            else -> null
+            v == null -> Tone.NONE
+            running && v > 15.0 -> Tone.WARN
+            else -> Levels.battery(v, running)
         })
         val c = s.cranks.lastOrNull()
         crank.set(Fmt.one(c?.vmin), "V", c?.ms?.let { "minimum · $it ms crank" } ?: "needs the INA226 module",
-            if (c?.vmin != null && c.vmin < 9.6) p.warnText else null)
+            if (c?.vmin != null && c.vmin < 9.6) Tone.WARN else Tone.NONE)
         crankSpark.set(s.cranks.mapNotNull { it.vmin })
         val t = s.t
         vent.set(Fmt.celsius(t?.ventC), "°C")
@@ -304,23 +308,18 @@ class HealthScreen(host: Host) : Screen(host) {
         }
     }
 
-    private fun trimColor(v: Double?): Int? {
-        val p = Theme.p
-        val a = kotlin.math.abs(v ?: return null)
-        return when {
-            a > 10 -> p.critText
-            a > 5 -> p.warnText
-            else -> p.good
-        }
+    private fun trimTone(v: Double?): Tone {
+        val a = kotlin.math.abs(v ?: return Tone.NONE)
+        return if (a > 10) Tone.CRIT else if (a > 5) Tone.WARN else Tone.GOOD
     }
 
     @SuppressLint("ViewConstructor")
-    private class Dot(ctx: android.content.Context, private val color: Int) : android.view.View(ctx) {
-        private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
-        override fun onMeasure(w: Int, h: Int) = setMeasuredDimension(Ui.dp(12), Ui.dp(12))
+    private class Mark(ctx: android.content.Context, private val prio: Int) : android.view.View(ctx) {
+        override fun onMeasure(w: Int, h: Int) = setMeasuredDimension(Ui.dp(24), Ui.dp(24))
         override fun onDraw(c: android.graphics.Canvas) {
-            paint.color = color
-            c.drawCircle(width / 2f, height / 2f, Ui.dp(4f), paint)
+            val p = Theme.p
+            Icons.draw(c, if (prio <= 2) Icon.ALERT else Icon.INFO, width / 2f, height / 2f, Ui.dp(22f),
+                if (prio == 1) p.critText else if (prio == 2) p.warnText else p.info)
         }
     }
 }

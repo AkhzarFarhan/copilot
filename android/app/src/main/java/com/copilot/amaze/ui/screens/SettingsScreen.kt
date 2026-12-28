@@ -1,14 +1,22 @@
 package com.copilot.amaze.ui.screens
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.content.Intent
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RectF
 import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
+import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import com.copilot.amaze.BuildConfig
 import com.copilot.amaze.core.Commands
@@ -17,6 +25,7 @@ import com.copilot.amaze.core.Snapshot
 import com.copilot.amaze.core.Voice
 import com.copilot.amaze.core.int
 import com.copilot.amaze.core.num
+import com.copilot.amaze.engine.Prefs
 import com.copilot.amaze.service.CopilotService
 import com.copilot.amaze.ui.DriveView
 import com.copilot.amaze.ui.Theme
@@ -26,7 +35,9 @@ import com.copilot.amaze.ui.widgets.BarView
 import com.copilot.amaze.ui.widgets.Chip
 import com.copilot.amaze.ui.widgets.Dialogs
 import com.copilot.amaze.ui.widgets.Kit
+import com.copilot.amaze.ui.widgets.RadioMark
 import com.copilot.amaze.ui.widgets.Segmented
+import com.copilot.amaze.ui.widgets.Toggle
 import com.copilot.amaze.update.AppUpdater
 
 /** Settings (plan 9.8, spec 5.7). ESP32 rows show CONFIG values and wait for the echo. */
@@ -58,10 +69,47 @@ class SettingsScreen(host: Host, private val onThemeChanged: () -> Unit) : Scree
     private lateinit var otaInstallBtn: ActionButton
     private lateinit var otaInstallBox: LinearLayout
 
+    /** The cards of each section, in [SECTIONS] order; only the chosen one is on the screen. */
+    private val panes = SECTIONS.map { Kit.col(ctx).apply { setPadding(0, 0, 0, Ui.dp(24)) } }
+    private val scroll = ScrollView(ctx).apply {
+        isVerticalScrollBarEnabled = true
+        overScrollMode = OVER_SCROLL_NEVER
+        isFillViewport = true
+    }
+    private val list = SectionList(ctx) { open(it) }
+    private val styleMarks = ArrayList<RadioMark>()
+
+    /** Shows one section of the right pane. */
+    fun open(i: Int) {
+        section = i
+        list.selected = i
+        scroll.removeAllViews()
+        scroll.addView(panes[i], ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        scroll.scrollTo(0, 0)
+    }
+
+    private fun add(section: Int, card: View) = panes[section].addView(card, Kit.lp(topDp = if (panes[section].childCount == 0) 0 else 16))
+
+    /** The right pane is narrower than a whole screen, so pairs of cards stack. */
+    override fun contentWidthDesign(): Float = super.contentWidthDesign() - LIST_W - 16
+
+    /** Rebuilds the app in the new colours or font without losing the place in this section. */
+    private fun restyle() {
+        keepScroll = scroll.scrollY
+        onThemeChanged()
+    }
+
     init {
+        // Two panes instead of one long page: every setting is a tap on its section and one more
+        removeAllViews()
+        val both = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+        both.addView(list, LinearLayout.LayoutParams(Ui.dp(LIST_W), ViewGroup.LayoutParams.MATCH_PARENT))
+        both.addView(scroll, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply { leftMargin = Ui.dp(16) })
+        addView(both, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+
         // ---- Car
         val car = cardWithTitle("Car")
-        car.addView(Kit.text(ctx, "People in the car", 20f, Theme.p.ink), Kit.lp(topDp = 12))
+        car.addView(Kit.heading(ctx, "People in the car"), Kit.lp(topDp = 12))
         val ppl = Segmented(ctx, listOf("1", "2", "3", "4", "5"), -1) { i ->
             val mass = 975.0 + 75.0 * (i + 1)
             host.command(null, Commands.set("mass", mass)) { s -> s.cfgNum("mass") == mass }
@@ -76,8 +124,10 @@ class SettingsScreen(host: Host, private val onThemeChanged: () -> Unit) : Scree
         car.addView(Kit.divider(ctx))
         car.addView(infoRow("Speed correction", "speed_cal", "set in Tools"))
 
-        // ---- Inputs fitted
-        val inputs = cardWithTitle("Inputs fitted")
+        add(CAR, car)
+
+        // ---- Sensors and inputs on the ESP32
+        val inputs = cardWithTitle("What is fitted")
         inputs.addView(espToggle("Handbrake sensor", "Check the polarity first", "hb", "handbrake"))
         inputs.addView(Kit.divider(ctx))
         inputs.addView(espToggle("Headlight dimming", "Dims the OLED when headlights are on", "ill", "ill_dim"))
@@ -85,20 +135,20 @@ class SettingsScreen(host: Host, private val onThemeChanged: () -> Unit) : Scree
         inputs.addView(espToggle("ESP32 buzzer", "Sounds critical alerts when the app is not running", "buzzer", "buzzer"))
         inputs.addView(Kit.divider(ctx))
         inputs.addView(espToggle("CAN sniffer", "Needs Restart ESP32 (Tools)", "can", "can_sniff"))
-        addCard(twoColumns(car, inputs))
+        add(SENSORS, inputs)
 
         // ---- Alerts
         val alerts = cardWithTitle("Alerts")
-        alerts.addView(Kit.text(ctx, "Spoken alerts", 20f, Theme.p.ink), Kit.lp(topDp = 12))
+        alerts.addView(Kit.heading(ctx, "Spoken alerts"), Kit.lp(topDp = 12))
         alerts.addView(Segmented(ctx, listOf("Safety only", "Driving + safety", "All"), Voice.values().indexOf(prefs.voice)) { i ->
             prefs.setVoice(Voice.values()[i])
         }, Kit.lp(topDp = 8))
-        alerts.addView(Kit.text(ctx, "Sound channel", 20f, Theme.p.ink), Kit.lp(topDp = 16))
+        alerts.addView(Kit.heading(ctx, "Sound channel"), Kit.lp(topDp = 16))
         val channels = listOf("navigation", "alarm", "media")
         alerts.addView(Segmented(ctx, listOf("Navigation", "Alarm", "Media"), channels.indexOf(prefs.alertChannel).coerceAtLeast(0)) { i ->
             prefs.setAlertChannel(channels[i]); host.engine.onAudioSettingsChanged()
         }, Kit.lp(topDp = 8))
-        alerts.addView(Kit.text(ctx, "Chime volume", 20f, Theme.p.ink), Kit.lp(topDp = 16))
+        alerts.addView(Kit.heading(ctx, "Chime volume"), Kit.lp(topDp = 16))
         val boosts = listOf(0, 25, 50)
         alerts.addView(Segmented(ctx, listOf("Normal", "+25 %", "+50 %"), boosts.indexOf(prefs.boost).coerceAtLeast(0)) { i ->
             prefs.setBoost(boosts[i]); host.engine.onAudioSettingsChanged()
@@ -108,50 +158,63 @@ class SettingsScreen(host: Host, private val onThemeChanged: () -> Unit) : Scree
         alerts.addView(buttonRow(testChimes, testVoice), Kit.lp(topDp = 16))
         alerts.addView(voiceInfo, Kit.lp(topDp = 12))
 
-        // ---- Display and pill
-        val display = cardWithTitle("Display")
-        display.addView(Kit.text(ctx, "Theme", 20f, Theme.p.ink), Kit.lp(topDp = 12))
+        add(ALERTS, alerts)
+
+        // ---- Display: colours, dashboard, text, pill
+        val colours = cardWithTitle("Colours")
+        colours.addView(Kit.heading(ctx, "Theme"), Kit.lp(topDp = 12))
+        colours.addView(Kit.caption(ctx, "Auto goes dark with the headlights when the ESP32 reports them, and otherwise at sunset."), Kit.lp(topDp = 4))
         val themes = listOf("auto", "light", "dark")
-        display.addView(Segmented(ctx, listOf("Auto", "Light", "Dark"), themes.indexOf(prefs.theme).coerceAtLeast(0)) { i ->
-            prefs.setTheme(themes[i]); onThemeChanged()
+        colours.addView(Segmented(ctx, listOf("Auto", "Light", "Dark"), themes.indexOf(prefs.theme).coerceAtLeast(0)) { i ->
+            prefs.setTheme(themes[i]); restyle()
         }, Kit.lp(topDp = 8))
-        display.addView(Kit.text(ctx, "Dashboard", 20f, Theme.p.ink), Kit.lp(topDp = 16))
-        display.addView(Kit.text(ctx, "How the Drive screen looks. Each one works in light and dark. You can also swipe left or right on the Drive screen to change it.", 16f, Theme.p.ink3), Kit.lp(topDp = 2))
-        // Seven styles don't fit one row: two rows that behave as one choice.
-        val styles = DriveView.STYLES
-        val cur = styles.indexOf(prefs.dashStyle).coerceAtLeast(0)
-        val split = 4
-        var rowB: Segmented? = null
-        val rowA = Segmented(ctx, DriveView.STYLE_LABELS.take(split), if (cur < split) cur else -1) { i ->
-            prefs.setDashStyle(styles[i]); rowB?.selected = -1
-        }
-        rowB = Segmented(ctx, DriveView.STYLE_LABELS.drop(split), if (cur >= split) cur - split else -1) { i ->
-            prefs.setDashStyle(styles[split + i]); rowA.selected = -1
-        }
-        display.addView(rowA, Kit.lp(topDp = 8))
-        display.addView(rowB, Kit.lp(topDp = 8))
-        display.addView(Kit.text(ctx, "Font", 20f, Theme.p.ink), Kit.lp(topDp = 16))
-        val fonts = listOf("barlow", "system")
-        display.addView(Segmented(ctx, listOf("Barlow (sharp, narrow)", "System"), if (prefs.getString("font") == "system") 1 else 0) { i ->
-            prefs.putString("font", fonts[i])
-            com.copilot.amaze.ui.Ui.setFont(ctx, fonts[i])
-            onThemeChanged()
+        colours.addView(Kit.heading(ctx, "Night colours"), Kit.lp(topDp = 16))
+        val looks = listOf("slate", "amber")
+        colours.addView(Segmented(ctx, listOf("Slate blue", "Amber"), looks.indexOf(prefs.nightLook).coerceAtLeast(0)) { i ->
+            prefs.setNightLook(looks[i]); restyle()
         }, Kit.lp(topDp = 8))
-        display.addView(Kit.text(ctx, "Centre panel", 20f, Theme.p.ink), Kit.lp(topDp = 16))
-        display.addView(Segmented(ctx, listOf("Adaptive", "Always efficiency"), if (prefs.alwaysEfficiency) 1 else 0) { i ->
+        colours.addView(Kit.heading(ctx, "Dim the screen at night"), Kit.lp(topDp = 16))
+        colours.addView(Kit.caption(ctx, "Only while Co-Pilot is on the screen. Some head units ignore this."), Kit.lp(topDp = 4))
+        val dims = listOf(0, 50, 30, 15)
+        colours.addView(Segmented(ctx, listOf("Off", "50 %", "30 %", "15 %"), dims.indexOf(prefs.nightDim).coerceAtLeast(0)) { i ->
+            prefs.setNightDim(dims[i])
+        }, Kit.lp(topDp = 8))
+        add(DISPLAY, colours)
+
+        val dash = cardWithTitle("Dashboard")
+        dash.addView(Kit.caption(ctx, "Tap a style to use it. The switch says whether a swipe on the Drive screen stops at it. A swipe works only while the car stands."), Kit.lp(topDp = 4))
+        dash.addView(styleHead(), Kit.lp(topDp = 8))
+        for (i in DriveView.STYLES.indices) {
+            if (i > 0) dash.addView(Kit.divider(ctx))
+            dash.addView(styleRow(i))
+        }
+        dash.addView(Kit.heading(ctx, "Centre panel"), Kit.lp(topDp = 16))
+        dash.addView(Kit.caption(ctx, "In Classic, Cockpit and Calm: adapts to the drive, or always shows the economy."), Kit.lp(topDp = 4))
+        dash.addView(Segmented(ctx, listOf("Adaptive", "Always economy"), if (prefs.alwaysEfficiency) 1 else 0) { i ->
             prefs.setAlwaysEfficiency(i == 1)
         }, Kit.lp(topDp = 8))
-        display.addView(toggleRow("Floating pill", "Over Android Auto and other apps", false, prefs.pillOn) { prefs.setPillOn(it) }, Kit.lp(topDp = 8))
-        display.addView(Kit.divider(ctx))
-        display.addView(toggleRow("Compact pill", "Gear and coolant only", false, prefs.pillCompact) { prefs.setPillCompact(it) })
-        val resetPill = button("Reset pill position") { prefs.pillX = null; prefs.pillY = null; it.done() }
+        dash.addView(Kit.heading(ctx, "Font"), Kit.lp(topDp = 16))
+        dash.addView(Kit.caption(ctx, "B612 was drawn for aircraft cockpits; it is used for the big numbers only."), Kit.lp(topDp = 4))
+        val fonts = listOf("jakarta", "b612", "system")
+        dash.addView(Segmented(ctx, listOf("Jakarta Sans", "B612 numbers", "System"), fonts.indexOf(prefs.getString("font")).coerceAtLeast(0)) { i ->
+            prefs.putString("font", fonts[i])
+            Ui.setFont(ctx, fonts[i])
+            restyle()
+        }, Kit.lp(topDp = 8))
+        add(DISPLAY, dash)
+
+        val pill = cardWithTitle("Floating pill")
+        pill.addView(toggleRow("Show the pill", "Over Android Auto and other apps", false, prefs.pillOn) { prefs.setPillOn(it) }, Kit.lp(topDp = 4))
+        pill.addView(Kit.divider(ctx))
+        pill.addView(toggleRow("Compact pill", "Gear and coolant only", false, prefs.pillCompact) { prefs.setPillCompact(it) })
+        val resetPill = button("Reset position") { prefs.pillX = null; prefs.pillY = null; it.done() }
         val overlay = button("Allow over other apps") {
             try {
                 ctx.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${ctx.packageName}")))
             } catch (_: Exception) { host.toast("Open Android settings → Apps → Amaze Co-Pilot → Display over other apps") }
         }
-        display.addView(buttonRow(resetPill, overlay), Kit.lp(topDp = 12))
-        addCard(twoColumns(alerts, display))
+        pill.addView(buttonRow(resetPill, overlay), Kit.lp(topDp = 12))
+        add(DISPLAY, pill)
 
         // ---- Logging
         val logs = cardWithTitle("Drive logs")
@@ -160,7 +223,7 @@ class SettingsScreen(host: Host, private val onThemeChanged: () -> Unit) : Scree
         logs.addView(Segmented(ctx, listOf("Off", "Events only", "Full"), modes.indexOf(prefs.logMode).coerceAtLeast(0)) { i ->
             prefs.setLogMode(modes[i]); host.engine.onLogSettingsChanged()
         }, Kit.lp(topDp = 12))
-        logs.addView(Kit.text(ctx, "Storage limit", 20f, Theme.p.ink), Kit.lp(topDp = 16))
+        logs.addView(Kit.heading(ctx, "Storage limit"), Kit.lp(topDp = 16))
         val caps = listOf(512, 1024, 2048, 4096)
         logs.addView(Segmented(ctx, listOf("512 MB", "1 GB", "2 GB", "4 GB"), caps.indexOf(prefs.logCapMb).coerceAtLeast(1)) { i ->
             prefs.setLogCapMb(caps[i]); host.engine.onLogSettingsChanged()
@@ -191,7 +254,7 @@ class SettingsScreen(host: Host, private val onThemeChanged: () -> Unit) : Scree
         val play = button("Play", icon = com.copilot.amaze.ui.Icon.PLAY) { if (w.hasFile) { w.test(); it.done() } else host.toast("Choose a sound first") }
         val remove = button("Remove") { w.remove(); welcomeToggle?.checked = false; it.done() }
         welcome.addView(buttonRow(choose, play, remove), Kit.lp(topDp = 12))
-        addCard(welcome)
+        add(SOUNDS, welcome)
 
         // ---- Engine sound
         val es = cardWithTitle("Engine sound")
@@ -201,18 +264,18 @@ class SettingsScreen(host: Host, private val onThemeChanged: () -> Unit) : Scree
             p.putLong("engine_sound", if (on) 1 else 0)
         }, Kit.lp(topDp = 8))
         val profiles = com.copilot.amaze.core.EngineSynth.PROFILES
-        es.addView(Kit.text(ctx, "Character", 20f, Theme.p.ink), Kit.lp(topDp = 12))
+        es.addView(Kit.heading(ctx, "Character"), Kit.lp(topDp = 12))
         es.addView(Segmented(ctx, listOf("V8", "Flat-6", "V12"), profiles.indexOfFirst { it.key == (p.getString("engine_profile") ?: "v8") }.coerceAtLeast(0)) { i ->
             p.putString("engine_profile", profiles[i].key)
         }, Kit.lp(topDp = 8))
         es.addView(Kit.caption(ctx, "V8 grand tourer: deep burble · Flat-6 sports car: metallic rasp · V12 supercar: smooth scream"), Kit.lp(topDp = 6))
-        es.addView(Kit.text(ctx, "Volume", 20f, Theme.p.ink), Kit.lp(topDp = 12))
+        es.addView(Kit.heading(ctx, "Volume"), Kit.lp(topDp = 12))
         es.addView(Segmented(ctx, listOf("Low", "Medium", "High"), (p.getLong("engine_vol") ?: 1L).toInt().coerceIn(0, 2)) { i ->
             p.putLong("engine_vol", i.toLong())
         }, Kit.lp(topDp = 8))
         val pv = button("Preview", icon = com.copilot.amaze.ui.Icon.PLAY) { host.engine.engineSound.preview(); it.done() }
         es.addView(pv, Kit.lp(android.view.ViewGroup.LayoutParams.WRAP_CONTENT, topDp = 12))
-        addCard(es)
+        add(SOUNDS, es)
 
         // ---- Phone access (web page on the hotspot)
         val phone = cardWithTitle("Phone access")
@@ -224,7 +287,6 @@ class SettingsScreen(host: Host, private val onThemeChanged: () -> Unit) : Scree
         phone.addView(phoneInfo, Kit.lp(topDp = 8))
         val newPin = button("New PIN") { com.copilot.amaze.web.PhoneServer.newPin(host.engine); phoneAt = 0; it.done() }
         phone.addView(newPin, Kit.lp(android.view.ViewGroup.LayoutParams.WRAP_CONTENT, topDp = 12))
-        addCard(phone)
 
         // ---- Ubiverse phone (Car Link)
         val link = cardWithTitle("Ubiverse phone")
@@ -241,7 +303,8 @@ class SettingsScreen(host: Host, private val onThemeChanged: () -> Unit) : Scree
             link.addView(toggleRow("Journal demo trips", "Testing only: demo trips go to the phone", false,
                 prefs.getLong("carlink_demo") == 1L) { prefs.putLong("carlink_demo", if (it) 1 else 0) }, Kit.lp(topDp = 8))
         }
-        addCard(link)
+        add(PHONE, link)
+        add(PHONE, phone)
 
         // ---- App
         val app = cardWithTitle("App")
@@ -309,7 +372,8 @@ class SettingsScreen(host: Host, private val onThemeChanged: () -> Unit) : Scree
             }
         }
         app.addView(quit, Kit.lp(ViewGroup.LayoutParams.WRAP_CONTENT, topDp = 8))
-        addCard(twoColumns(logs, app))
+        add(APP, app)
+        add(APP, logs)
 
         // ---- Advanced
         val adv = cardWithTitle("Advanced", Chip(ctx).apply { set("For tuning from logs", Chip.Kind.WARN) })
@@ -326,15 +390,65 @@ class SettingsScreen(host: Host, private val onThemeChanged: () -> Unit) : Scree
             Triple("brake_k1", "Brake heat gain", 0.00001 to 0.01),
             Triple("brake_k2", "Brake cooling rate", 0.0 to 0.1)
         )
-        val left = Kit.col(ctx)
-        val right = Kit.col(ctx)
-        rows.forEachIndexed { i, (key, label, range) ->
-            (if (i % 2 == 0) left else right).addView(numberRow(label, key, null, range.first, range.second, 5, thr = true))
+        val list = Kit.col(ctx)
+        for ((key, label, range) in rows) {
+            list.addView(numberRow(label, key, null, range.first, range.second, 5, thr = true))
+            list.addView(Kit.divider(ctx))
         }
-        right.addView(numberRow("OBD latency (ms)", "latency_ms", null, 0.0, 1000.0, 0))
-        left.addView(numberRow("Wheel radius (m)", "wheel_r", null, 0.2, 0.45, 3))
-        adv.addView(twoColumns(left, right), Kit.lp(topDp = 8))
-        addCard(adv)
+        list.addView(numberRow("OBD latency (ms)", "latency_ms", null, 0.0, 1000.0, 0))
+        list.addView(Kit.divider(ctx))
+        list.addView(numberRow("Wheel radius (m)", "wheel_r", null, 0.2, 0.45, 3))
+        adv.addView(list, Kit.lp(topDp = 8))
+        add(ADVANCED, adv)
+
+        open(section.coerceIn(SECTIONS.indices))
+        val y = keepScroll
+        keepScroll = 0
+        if (y > 0) scroll.post { scroll.scrollTo(0, y) }
+    }
+
+    /** The heading over the switches of the style list. */
+    private fun styleHead(): LinearLayout {
+        val row = Kit.row(ctx)
+        row.addView(View(ctx), LinearLayout.LayoutParams(0, 1, 1f))
+        row.addView(Kit.text(ctx, "In swipe", 16f, Theme.p.ink3, Ui.medium))
+        return row
+    }
+
+    /** One dashboard style: tap it to use it; the switch puts it in or out of the swipe. */
+    private fun styleRow(i: Int): LinearLayout {
+        val key = DriveView.STYLES[i]
+        val row = Kit.row(ctx).apply { minimumHeight = Ui.dp(72) }
+        val mark = RadioMark(ctx).apply { checked = prefs.dashStyle == key }
+        styleMarks += mark
+        row.addView(mark)
+        val text = Kit.col(ctx)
+        text.addView(Kit.text(ctx, DriveView.STYLE_LABELS[i], 20f, Theme.p.ink, Ui.medium))
+        val used = (prefs.getLong(Prefs.styleTimeKey(key)) ?: 0L) / 1000.0
+        text.addView(Kit.caption(ctx, DriveView.STYLE_NOTES[i] + if (used >= 60) " · driven ${Fmt.duration(used)}" else ""), Kit.lp(topDp = 2))
+        row.addView(text, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = Ui.dp(16) })
+        row.setOnClickListener {
+            prefs.setDashStyle(key)
+            styleMarks.forEachIndexed { k, m -> m.checked = k == i }
+        }
+        val sw = Toggle(ctx).apply { checked = prefs.dashFavourites.isEmpty() || key in prefs.dashFavourites }
+        // The whole right end of the row is the switch, not only its 36 dp
+        val hold = FrameLayout(ctx).apply {
+            isClickable = true
+            addView(sw, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER_VERTICAL or Gravity.END))
+            setOnClickListener {
+                val now = prefs.dashFavourites.ifEmpty { DriveView.STYLES.toSet() }
+                val next = if (key in now) now - key else now + key
+                if (next.isEmpty()) {
+                    host.toast("Keep at least one style in the swipe")
+                } else {
+                    prefs.setDashFavourites(if (next.size == DriveView.STYLES.size) emptySet() else next)
+                    sw.checked = key in next
+                }
+            }
+        }
+        row.addView(hold, LinearLayout.LayoutParams(Ui.dp(96), Ui.dp(72)))
+        return row
     }
 
     private fun cfgValue(s: Snapshot, key: String, thr: Boolean): Double? =
@@ -401,6 +515,7 @@ class SettingsScreen(host: Host, private val onThemeChanged: () -> Unit) : Scree
             Kit.setIfChanged(phoneInfo, "PIN: " + com.copilot.amaze.web.PhoneServer.pin(host.engine) + "\n" +
                 (if (addrs.isEmpty()) "No network yet: turn on the head unit's hotspot." else "Address: " + addrs.joinToString("  or  ")))
         }
+        list.badge = host.engine.updater.hasUpdate
         bindLink()
         bindUpdate(s)
         val mass = s.cfgNum("mass")
@@ -560,5 +675,80 @@ class SettingsScreen(host: Host, private val onThemeChanged: () -> Unit) : Scree
                 "\"${req.phoneName}\" typed the right code. Allow it to read trips, fill-ups, service, fault codes and live data?",
                 "Allow", cancel = "Deny", onCancel = { g.decide(req, false) }) { g.decide(req, true) }
         }
+    }
+
+    /** The left pane: section names, all visible without scrolling. */
+    @SuppressLint("ViewConstructor")
+    private class SectionList(ctx: Context, private val onSelect: (Int) -> Unit) : View(ctx) {
+        var selected = 0
+            set(v) { if (field != v) { field = v; invalidate() } }
+        /** A dot at "App" while an update waits. */
+        var badge = false
+            set(v) { if (field != v) { field = v; invalidate() } }
+        private var pressedIndex = -1
+        private val bg = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val text = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val r = RectF()
+
+        private fun itemH() = minOf(Ui.dp(72f), height.toFloat() / SECTIONS.size)
+
+        override fun onDraw(c: Canvas) {
+            val p = Theme.p
+            val h = itemH()
+            text.textSize = Ui.dp(20f)
+            for (i in SECTIONS.indices) {
+                val sel = i == selected
+                r.set(0f, i * h + Ui.dp(2f), width.toFloat(), (i + 1) * h - Ui.dp(2f))
+                if (sel || i == pressedIndex) {
+                    bg.color = if (sel) p.accentTint else p.surface
+                    c.drawRoundRect(r, Ui.dp(14f), Ui.dp(14f), bg)
+                }
+                if (sel) {
+                    bg.color = p.accent
+                    c.drawRoundRect(0f, r.top + Ui.dp(14f), Ui.dp(5f), r.bottom - Ui.dp(14f), Ui.dp(2.5f), Ui.dp(2.5f), bg)
+                }
+                text.typeface = if (sel) Ui.bold else Ui.medium
+                text.color = if (sel) p.accent else p.ink2
+                val fm = text.fontMetrics
+                c.drawText(SECTIONS[i], Ui.dp(20f), r.centerY() - (fm.ascent + fm.descent) / 2, text)
+                if (i == APP && badge) {
+                    bg.color = p.accent
+                    c.drawCircle(width - Ui.dp(20f), r.centerY(), Ui.dp(5f), bg)
+                }
+            }
+        }
+
+        @SuppressLint("ClickableViewAccessibility")
+        override fun onTouchEvent(e: MotionEvent): Boolean {
+            val i = (e.y / itemH()).toInt()
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { pressedIndex = i; invalidate() }
+                MotionEvent.ACTION_CANCEL -> { pressedIndex = -1; invalidate() }
+                MotionEvent.ACTION_UP -> {
+                    val was = pressedIndex
+                    pressedIndex = -1
+                    invalidate()
+                    if (i == was && i in SECTIONS.indices) onSelect(i)
+                }
+            }
+            return true
+        }
+    }
+
+    companion object {
+        val SECTIONS = listOf("Car", "Sensors", "Alerts", "Display", "Sounds", "Phone", "App", "Advanced")
+        const val CAR = 0
+        const val SENSORS = 1
+        const val ALERTS = 2
+        const val DISPLAY = 3
+        const val SOUNDS = 4
+        const val PHONE = 5
+        const val APP = 6
+        const val ADVANCED = 7
+        private const val LIST_W = 188
+
+        /** The section to open; kept while the app runs, so coming back lands where you were. */
+        var section = CAR
+        private var keepScroll = 0
     }
 }

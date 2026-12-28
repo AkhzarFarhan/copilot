@@ -14,6 +14,12 @@ class KeypadEntry(initial: Double?) {
 
     val value: Double? get() = text.toDoubleOrNull()
 
+    /** A quick value replaces what is there; the next digit starts a new number. */
+    fun set(v: Double) {
+        text = Commands.plain(v)
+        fresh = true
+    }
+
     fun press(key: String) {
         if (key.isEmpty()) return
         if (key == BACKSPACE) {
@@ -29,7 +35,8 @@ class KeypadEntry(initial: Double?) {
     }
 
     companion object {
-        const val BACKSPACE = "⌫"
+        /** The key's name only: the app draws it as an icon. */
+        const val BACKSPACE = "BACKSPACE"
         private const val MAX_LENGTH = 9
     }
 }

@@ -24,7 +24,7 @@ interface Host {
     val activity: Activity
     val engine: Engine
     fun toast(msg: String)
-    /** Sends a command and shows its feedback on [button]: spinner until [expect] holds, ✓, or "No reply". */
+    /** Sends a command and shows its feedback on [button]: spinner until [expect] holds, a tick, or "No reply". */
     fun command(button: ActionButton?, cmd: String, expect: ((Snapshot) -> Boolean)? = null): Boolean
     fun open(screen: Int)
     fun reopenOnboarding()
@@ -112,7 +112,7 @@ abstract class Screen(protected val host: Host) : FrameLayout(host.activity) {
         return outer
     }
 
-    protected fun contentWidthDesign(): Float {
+    protected open fun contentWidthDesign(): Float {
         val dm = ctx.resources.displayMetrics
         val px = dm.widthPixels - Ui.dp(96) - 2 * Ui.dp(24)
         return px / (Ui.density * Ui.scale)

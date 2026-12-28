@@ -6,10 +6,15 @@ import android.graphics.Path
 import android.graphics.RectF
 
 /**
- * Line icons on a 24-unit grid (ANDROID_UI_SPEC 2.4): 2-unit stroke, round
- * caps and joins. Drawn straight onto a Canvas, so they scale cleanly.
+ * Line icons on a 24-unit grid (ANDROID_UI_SPEC 2.5): 2-unit stroke, round
+ * caps and joins. Drawn straight onto a Canvas, so they scale cleanly and never
+ * depend on which symbols a font happens to have.
  */
-enum class Icon { DRIVE, TRIP, HEALTH, TOOLS, SETTINGS, DIAG, CHECK, ALERT, INFO, UP, DOWN, REC, LOCK, CLOSE, CHEVRON, THEME, PLAY }
+enum class Icon {
+    DRIVE, TRIP, HEALTH, TOOLS, SETTINGS, DIAG, CHECK, ALERT, INFO, UP, DOWN, REC, LOCK, CLOSE, CHEVRON, THEME, PLAY,
+    /** Solid arrows for the shift hint: they read at a glance where a thin chevron doesn't. */
+    SHIFT_UP, SHIFT_DOWN, BACKSPACE, DASH, QUESTION
+}
 
 object Icons {
     private val path = Path()
@@ -77,8 +82,10 @@ object Icons {
             Icon.DIAG -> {
                 oval.set(6f, 6f, 18f, 18f)
                 c.drawRoundRect(oval, 2f, 2f, stroke)
-                for (p in listOf(9f, 12f, 15f)) {
+                var p = 9f
+                while (p <= 15f) {
                     line(p, 3f, p, 6f); line(p, 18f, p, 21f); line(3f, p, 6f, p); line(18f, p, 21f, p)
+                    p += 3f
                 }
             }
             Icon.CHECK -> {
@@ -119,6 +126,30 @@ object Icons {
             Icon.PLAY -> {
                 path.moveTo(8f, 5f); path.lineTo(19f, 12f); path.lineTo(8f, 19f); path.close()
                 c.drawPath(path, fill)
+            }
+            Icon.SHIFT_UP -> {
+                path.moveTo(12f, 2.5f); path.lineTo(21.5f, 13f); path.lineTo(15.5f, 13f); path.lineTo(15.5f, 21.5f)
+                path.lineTo(8.5f, 21.5f); path.lineTo(8.5f, 13f); path.lineTo(2.5f, 13f); path.close()
+                c.drawPath(path, fill)
+            }
+            Icon.SHIFT_DOWN -> {
+                path.moveTo(12f, 21.5f); path.lineTo(21.5f, 11f); path.lineTo(15.5f, 11f); path.lineTo(15.5f, 2.5f)
+                path.lineTo(8.5f, 2.5f); path.lineTo(8.5f, 11f); path.lineTo(2.5f, 11f); path.close()
+                c.drawPath(path, fill)
+            }
+            Icon.BACKSPACE -> {
+                path.moveTo(9f, 5f); path.lineTo(21.5f, 5f); path.lineTo(21.5f, 19f); path.lineTo(9f, 19f)
+                path.lineTo(2.5f, 12f); path.close()
+                c.drawPath(path, stroke)
+                line(12f, 9f, 18f, 15f); line(18f, 9f, 12f, 15f)
+            }
+            Icon.DASH -> line(6f, 12f, 18f, 12f)
+            Icon.QUESTION -> {
+                path.moveTo(7.5f, 8.5f)
+                path.cubicTo(7.5f, 2.5f, 16.5f, 2.5f, 16.5f, 8.5f)
+                path.cubicTo(16.5f, 12f, 12f, 11.5f, 12f, 15f)
+                c.drawPath(path, stroke)
+                c.drawCircle(12f, 19.5f, 1.4f, fill)
             }
         }
         c.restore()

@@ -22,8 +22,8 @@ class KeypadEntryTest {
     }
 
     @Test fun backspaceEditsThePreFilledValue() {
-        assertEquals("104", typed(105.0, "⌫", "4").text)
-        assertEquals("10", typed(105.0, "⌫").text)
+        assertEquals("104", typed(105.0, KeypadEntry.BACKSPACE, "4").text)
+        assertEquals("10", typed(105.0, KeypadEntry.BACKSPACE).text)
     }
 
     @Test fun okWithoutTypingKeepsThePreFilledValue() {
@@ -39,7 +39,7 @@ class KeypadEntryTest {
     @Test fun anEmptyFieldTypesAsBefore() {
         assertNull(KeypadEntry(null).value)
         assertEquals("35.5", typed(null, "3", "5", ".", ".", "5").text)
-        assertEquals("", typed(null, "3", "⌫", "⌫").text)
+        assertEquals("", typed(null, "3", KeypadEntry.BACKSPACE, KeypadEntry.BACKSPACE).text)
         assertEquals("123456789", typed(null, "1", "2", "3", "4", "5", "6", "7", "8", "9", "1").text)
     }
 }

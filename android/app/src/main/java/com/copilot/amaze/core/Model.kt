@@ -77,7 +77,9 @@ data class Telemetry(
     val bt: Boolean?,
     val espT: Long?,
     /** Sideways specific force, g, + = left. Null from firmware before it was added, or while the IMU is stale. */
-    val fy: Double? = null
+    val fy: Double? = null,
+    /** Headlights on. Null until firmware 1.3 with the headlight wire fitted (`ill_dim` = 1). */
+    val illOn: Boolean? = null
 ) {
     companion object {
         fun from(o: JSONObject) = Telemetry(
@@ -88,7 +90,8 @@ data class Telemetry(
             cutKm = o.num("cut_km"), idleS = o.num("idle_s"), clutchKj = o.num("clutch_kj"),
             ventC = o.num("vent_c"), ambC = o.num("amb_c"), cabinC = o.num("cabin_c"),
             vbat = o.num("vbat"), hb = o.bool("hb"), hbFault = o.bool("hb_fault"),
-            obdHz = o.num("obd_hz"), bt = o.bool("bt"), espT = o.long("t"), fy = o.num("fy")
+            obdHz = o.num("obd_hz"), bt = o.bool("bt"), espT = o.long("t"), fy = o.num("fy"),
+            illOn = o.bool("ill_on")
         )
     }
 }

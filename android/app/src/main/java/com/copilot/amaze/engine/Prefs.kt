@@ -19,8 +19,14 @@ class Prefs(context: Context) {
     @Volatile var pillOn: Boolean = sp.getBoolean("pill", true); private set
     @Volatile var pillCompact: Boolean = sp.getBoolean("pill_compact", false); private set
     @Volatile var theme: String = sp.getString("theme", "auto") ?: "auto"; private set
+    /** Night colours: "slate" (blue-grey) or "amber". */
+    @Volatile var nightLook: String = sp.getString("night_look", "slate") ?: "slate"; private set
+    /** This window's brightness at night, percent; 0 = leave the head unit's own setting alone. */
+    @Volatile var nightDim: Int = sp.getInt("night_dim", 0); private set
+    /** Dashboard styles a swipe goes through, comma-separated; empty = all of them. */
+    @Volatile var dashFavourites: Set<String> = sp.getString("dash_favs", null).orEmpty().split(',').filter { it.isNotEmpty() }.toSet(); private set
     @Volatile var alwaysEfficiency: Boolean = sp.getBoolean("always_eff", false); private set
-    /** Drive screen layout: cockpit, cluster, calm, eco or classic. */
+    /** Drive screen layout: one of DriveView.STYLES. */
     @Volatile var dashStyle: String = sp.getString("dash_style", "telemetry") ?: "telemetry"; private set
     @Volatile var onboarded: Boolean = sp.getBoolean("onboarded", false); private set
     @Volatile var lastLat: Double? = sp.getString("last_lat", null)?.toDoubleOrNull(); private set
@@ -42,6 +48,9 @@ class Prefs(context: Context) {
     fun setPillOn(v: Boolean) { pillOn = v; sp.edit().putBoolean("pill", v).apply() }
     fun setPillCompact(v: Boolean) { pillCompact = v; sp.edit().putBoolean("pill_compact", v).apply() }
     fun setTheme(v: String) { theme = v; sp.edit().putString("theme", v).apply() }
+    fun setNightLook(v: String) { nightLook = v; sp.edit().putString("night_look", v).apply() }
+    fun setNightDim(v: Int) { nightDim = v; sp.edit().putInt("night_dim", v).apply() }
+    fun setDashFavourites(v: Set<String>) { dashFavourites = v; sp.edit().putString("dash_favs", v.joinToString(",")).apply() }
     fun setAlwaysEfficiency(v: Boolean) { alwaysEfficiency = v; sp.edit().putBoolean("always_eff", v).apply() }
     fun setDashStyle(v: String) { dashStyle = v; sp.edit().putString("dash_style", v).apply() }
     fun setOnboarded(v: Boolean) { onboarded = v; sp.edit().putBoolean("onboarded", v).apply() }
@@ -58,8 +67,11 @@ class Prefs(context: Context) {
             .mapValues { (_, v) -> if (v is Long && v == Long.MIN_VALUE) "unset" else v.toString().take(80) }
             .toSortedMap()
 
-    private companion object {
-        val SECRET = listOf("token", "secret", "password", "pin", "key", "last_lat", "last_lon", "welcome_name")
+    companion object {
+        /** Milliseconds a dashboard style was on screen while driving. */
+        fun styleTimeKey(style: String) = "style_ms_$style"
+
+        private val SECRET = listOf("token", "secret", "password", "pin", "key", "last_lat", "last_lon", "welcome_name")
     }
 
     fun getLong(key: String): Long? = sp.getLong(key, Long.MIN_VALUE).takeIf { it != Long.MIN_VALUE }
