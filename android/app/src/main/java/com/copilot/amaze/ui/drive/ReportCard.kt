@@ -25,16 +25,28 @@ class ReportCard(private val ctx: Context, private val b: Brush) {
 
     private class Item(val name: String, val value: String, val tone: Tone = Tone.NONE)
 
-    /** Draws the card centred in [area]. */
-    fun draw(c: Canvas, rep: TripReport, area: RectF, title: String) {
+    /** Draws the card centred in [area]. When [drawCard] is false, draws frameless inside an existing modal card. */
+    fun draw(
+        c: Canvas,
+        rep: TripReport,
+        area: RectF,
+        title: String,
+        showCloseHint: Boolean = true,
+        drawCard: Boolean = true,
+        subtitleExtra: String? = null
+    ) {
         val p = Theme.p
         val u = b.u
         val row = rep.row
         val w = min(area.width(), WIDTH * u)
         val h = min(area.height(), HEIGHT * u)
-        r.set(area.centerX() - w / 2, area.centerY() - h / 2, area.centerX() + w / 2, area.centerY() + h / 2)
-        b.card(c, r, radius = 24f)
-        val pad = 26 * u
+        if (drawCard) {
+            r.set(area.centerX() - w / 2, area.centerY() - h / 2, area.centerX() + w / 2, area.centerY() + h / 2)
+            b.card(c, r, radius = 24f)
+        } else {
+            r.set(area)
+        }
+        val pad = (if (drawCard) 26 else 4) * u
         val left = r.left + pad
         val right = r.right - pad
 
@@ -49,13 +61,20 @@ class ReportCard(private val ctx: Context, private val b: Brush) {
         c.drawText(rep.grade, bx, b.mid(by), b.txt)
         val tx = bx + badge + 18 * u
         b.type(Ui.bold, 28f, p.ink)
-        c.drawText(b.ellip(title, right - tx - 150 * u), tx, by - 4 * u, b.txt)
+        val titleMaxW = right - tx - if (showCloseHint) 150 * u else 0f
+        c.drawText(b.ellip(title, titleMaxW), tx, by - 4 * u, b.txt)
         b.type(Ui.regular, 18f, p.ink3)
-        c.drawText(b.ellip("${time(row.startWallMs)}  ·  score ${rep.score} of 100", right - tx), tx, by + 24 * u, b.txt)
-        // Close
-        b.type(Ui.medium, 18f, p.ink2, Paint.Align.RIGHT)
-        c.drawText("Close", right - 30 * u, by - 6 * u, b.txt)
-        Icons.draw(c, Icon.CLOSE, right - 10 * u, by - 12 * u, 24 * u, p.ink2)
+        val sub = buildString {
+            append(time(row.startWallMs))
+            append("  ·  score ${rep.score} of 100")
+            if (!subtitleExtra.isNullOrEmpty()) append("  ·  $subtitleExtra")
+        }
+        c.drawText(b.ellip(sub, right - tx), tx, by + 24 * u, b.txt)
+        if (showCloseHint) {
+            b.type(Ui.medium, 18f, p.ink2, Paint.Align.RIGHT)
+            c.drawText("Close", right - 30 * u, by - 6 * u, b.txt)
+            Icons.draw(c, Icon.CLOSE, right - 10 * u, by - 12 * u, 24 * u, p.ink2)
+        }
 
         // Cost, distance, time
         var y = by + badge + 22 * u

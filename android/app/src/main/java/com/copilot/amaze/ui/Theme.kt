@@ -110,7 +110,7 @@ object Theme {
         pillBg = c(0xF0111722), shadow = c(0x00000000), scrim = c(0xA6000000), border = 1f
     )
 
-    /** Redline Amber: normal numbers are already amber, so a warning turns the whole card into a solid block. */
+    /** Redline Amber: critical cards stay solid red blocks; P2 warnings use a low-glare bronze fill with a bold amber frame. */
     val AMBER = Palette(
         name = "amber", night = true,
         bg = c(0xFF040405), surface = c(0xFF0D0A09), surfaceSunken = c(0xFF070606),
@@ -121,7 +121,7 @@ object Theme {
         info = c(0xFFC9A98A), infoTint = c(0xFF1C1510),
         warn = c(0xFFFFB04A), warnText = c(0xFFFFB04A),
         crit = c(0xFFFF3B2F), critText = c(0xFFFF6A5C), onCrit = c(0xFF090706),
-        warnCard = Look(c(0xFFFFB04A), c(0xFF090706), c(0xFF2E1E0C), c(0xFFC4812F), c(0xFF090706), c(0xFFFFB04A)),
+        warnCard = Look(c(0xFF1F1406), c(0xFFFFCC80), c(0xFFE5A249), c(0xFF3B260C), c(0xFFFFB04A), c(0xFFFFB04A)),
         critCard = Look(c(0xFFFF3B2F), c(0xFF090706), c(0xFF2A0906), c(0xFFC02A20), c(0xFF090706), c(0xFFFF3B2F)),
         pillBg = c(0xF00D0A09), shadow = c(0x00000000), scrim = c(0xB3000000), border = 1f
     )

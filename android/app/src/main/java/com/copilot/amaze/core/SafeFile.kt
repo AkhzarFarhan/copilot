@@ -116,12 +116,27 @@ object SafeFile {
 
     /** Without this the rename itself could still be waiting in memory when the power goes. */
     private fun forceRenames(f: File) {
+        val dir = f.absoluteFile.parentFile ?: return
         renamesForced = try {
-            FileChannel.open(f.absoluteFile.parentFile!!.toPath(), StandardOpenOption.READ).use { it.force(true) }
+            FileChannel.open(dir.toPath(), StandardOpenOption.READ).use { it.force(true) }
             true
         } catch (_: IOException) {
-            false
+            forceDirAndroid(dir)
         }
+    }
+
+    private fun forceDirAndroid(dir: File): Boolean = if (!dir.isDirectory) {
+        false
+    } else try {
+        val fd = android.system.Os.open(dir.path, android.system.OsConstants.O_RDONLY, 0)
+        try {
+            android.system.Os.fsync(fd)
+            true
+        } finally {
+            try { android.system.Os.close(fd) } catch (_: Throwable) { }
+        }
+    } catch (_: Throwable) {
+        false
     }
 
     private inline fun guarded(f: File, save: () -> Unit): Boolean = try {

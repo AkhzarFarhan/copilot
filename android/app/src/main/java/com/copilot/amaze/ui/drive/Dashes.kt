@@ -32,8 +32,9 @@ abstract class Dash(protected val d: Pieces) {
     open fun feed(s: Snapshot) {}
 }
 
-/** Gear and speed in the middle, the rev bar and battery beside them, 16 readings below: engine | economy and motion | heat. */
+/** Gear and speed in a unified center pod, rev bar and battery beside them, 3 grouped section columns below: engine | economy & motion | thermal. */
 class TelemetryDash(d: Pieces) : Dash(d) {
+    private val headers = arrayOf("ENGINE", "ECONOMY & MOTION", "THERMAL")
     private val columns = arrayOf(
         arrayOf(Sig.THROTTLE, Sig.LOAD, Sig.MAP, Sig.INTAKE, Sig.TRIM),
         arrayOf(Sig.ECONOMY, Sig.FLOW, Sig.AVERAGE, Sig.ACCEL, Sig.GRADE),
@@ -41,73 +42,86 @@ class TelemetryDash(d: Pieces) : Dash(d) {
     )
 
     override fun draw(c: Canvas, a: RectF, m: DriveModel, s: Snapshot) {
+        val p = Theme.p
         val g = 10 * u
-        val head = 104 * u
+        val head = 106 * u
         val cw = (a.width() - 2 * g) / 3
-        val rh = (a.height() - head - 5 * g) / 5
 
         r.set(a.left, a.top, a.left + cw, a.top + head)
         revBar(c, r, s)
         val mid = a.left + cw + g
-        r.set(mid, a.top, mid + (cw - g) * 0.51f, a.top + head)
-        gear(c, r, m)
-        r.set(r.right + g, a.top, mid + cw, a.top + head)
-        speed(c, r)
+        r.set(mid, a.top, mid + cw, a.top + head)
+        drivingPod(c, r, m)
         r.set(a.right - cw, a.top, a.right, a.top + head)
         d.battery(c, r)
 
+        val secTop = a.top + head + g
+        val secHeadH = 28 * u
+        val rh = (a.bottom - secTop - secHeadH) / 5
         for (col in 0 until 3) {
             val left = a.left + col * (cw + g)
+            r.set(left, secTop, left + cw, a.bottom)
+            d.card(c, r, radius = 16f)
+            // Subtle section header band
+            d.label(c, headers[col], left + 14 * u, secTop + 20 * u, p.ink2, cw - 28 * u)
+            d.line(c, left + 10 * u, secTop + secHeadH, left + cw - 10 * u, secTop + secHeadH, p.lineStrong)
             for (row in 0 until 5) {
-                val top = a.top + head + g + row * (rh + g)
+                val top = secTop + secHeadH + row * rh
                 if (row < columns[col].size) {
                     r.set(left, top, left + cw, top + rh)
-                    d.meter(c, r, columns[col][row])
+                    d.meterRow(c, r, columns[col][row], topDivider = row > 0)
                 } else {
-                    val half = (cw - g) / 2
+                    val half = cw / 2
                     r.set(left, top, left + half, top + rh)
-                    d.small(c, r, Sig.OUTSIDE)
-                    r.set(left + half + g, top, left + cw, top + rh)
-                    d.small(c, r, Sig.CABIN)
+                    d.smallCell(c, r, Sig.OUTSIDE, topDivider = true, leftDivider = false)
+                    r.set(left + half, top, left + cw, top + rh)
+                    d.smallCell(c, r, Sig.CABIN, topDivider = true, leftDivider = true)
                 }
             }
         }
     }
 
-    /** The digit keeps its place; beside it the word "GEAR" or the shift hint. */
-    private fun gear(c: Canvas, r: RectF, m: DriveModel) {
+    /** Center hero pod: prominent Gear + Shift cue on the left, bold Speed + km/h on the right, inside one highlighted card. */
+    private fun drivingPod(c: Canvas, r: RectF, m: DriveModel) {
         val p = Theme.p
-        d.card(c, r, radius = 14f)
-        d.type(Ui.num, if (m.gear == Fmt.gear(null)) 52f else 84f, if (m.gearKnown) p.ink else p.stale, Paint.Align.CENTER)
-        c.drawText(m.gear, r.left + r.width() * 0.31f, d.mid(r.centerY()), d.txt)
-        val x = r.left + r.width() * 0.73f
+        d.card(c, r, radius = 16f, borderDp = max(1.8f, p.border))
+        val split = r.left + r.width() * 0.48f
+        d.line(c, split, r.top + 16 * u, split, r.bottom - 16 * u, p.lineStrong)
+
+        // Gear half
+        val gearCx = (r.left + split) / 2f
         val h = m.shift
         if (h != null) {
-            d.shift(c, h, x, r.centerY(), 28f)
+            d.type(Ui.num, if (m.gear == Fmt.gear(null)) 48f else 74f, if (m.gearKnown) p.ink else p.stale, Paint.Align.CENTER)
+            c.drawText(m.gear, r.left + (split - r.left) * 0.30f, d.mid(r.centerY()), d.txt)
+            d.shift(c, h, r.left + (split - r.left) * 0.73f, r.centerY(), 25f)
         } else {
+            d.type(Ui.num, if (m.gear == Fmt.gear(null)) 52f else 82f, if (m.gearKnown) p.ink else p.stale, Paint.Align.CENTER)
+            c.drawText(m.gear, gearCx, d.mid(r.top + 45 * u), d.txt)
             d.type(Ui.medium, Brush.LABEL, p.ink3, Paint.Align.CENTER)
-            c.drawText("GEAR", x, d.mid(r.centerY()), d.txt)
+            c.drawText("GEAR", gearCx, r.bottom - 11 * u, d.txt)
         }
-    }
 
-    private fun speed(c: Canvas, r: RectF) {
-        val p = Theme.p
-        val s = d.signals[Sig.SPEED]
-        d.card(c, r, radius = 14f)
-        d.hit(r, Sig.SPEED)
-        d.type(Ui.num, 66f, if (s.known) p.ink else p.stale, Paint.Align.CENTER)
-        d.fit(s.text, r.width() - 14 * u)
-        c.drawText(s.text, r.centerX(), d.mid(r.top + 43 * u), d.txt)
+        // Speed half (tappable for 60 s speed history)
+        r2.set(split, r.top, r.right, r.bottom)
+        d.hit(r2, Sig.SPEED)
+        d.pressHighlight(c, r2, Sig.SPEED, 14f)
+        val sp = d.signals[Sig.SPEED]
+        val spCx = (split + r.right) / 2f
+        d.type(Ui.num, 74f, if (sp.known) p.ink else p.stale, Paint.Align.CENTER)
+        d.fit(sp.text, r2.width() - 16 * u)
+        c.drawText(sp.text, spCx, d.mid(r.top + 45 * u), d.txt)
         d.type(Ui.medium, 17f, p.ink3, Paint.Align.CENTER)
-        c.drawText("km/h", r.centerX(), r.bottom - 12 * u, d.txt)
+        c.drawText("km/h", spCx, r.bottom - 11 * u, d.txt)
     }
 
     /** 24 segments up to the next 1,000 above redline: amber from 80 % of redline, red past it. */
     private fun revBar(c: Canvas, r: RectF, s: Snapshot) {
         val p = Theme.p
         val slot = d.signals[Sig.RPM]
-        d.card(c, r, radius = 14f)
+        d.card(c, r, radius = 16f)
         d.hit(r, Sig.RPM)
+        d.pressHighlight(c, r, Sig.RPM, 16f)
         val pad = 14 * u
         val red = Sig.redline(s)
         val maxR = (ceil((red + 500) / 1000) * 1000).coerceAtLeast(7000.0)

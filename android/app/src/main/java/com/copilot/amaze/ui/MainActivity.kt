@@ -1,10 +1,14 @@
 package com.copilot.amaze.ui
 
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.Dialog
+import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.RectF
 import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.os.Bundle
@@ -19,18 +23,20 @@ import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.widget.FrameLayout
-import android.widget.GridLayout
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
 import com.copilot.amaze.core.Commands
-import com.copilot.amaze.core.Fmt
 import com.copilot.amaze.core.Snapshot
+import com.copilot.amaze.core.TripGrade
+import com.copilot.amaze.core.TripReport
+import com.copilot.amaze.core.TripRow
+import com.copilot.amaze.core.num
 import com.copilot.amaze.engine.Engine
 import com.copilot.amaze.engine.Hub
 import com.copilot.amaze.engine.Prefs
-import com.copilot.amaze.engine.Store
 import com.copilot.amaze.service.CopilotService
+import com.copilot.amaze.ui.drive.Brush
+import com.copilot.amaze.ui.drive.ReportCard
 import com.copilot.amaze.ui.screens.DiagScreen
 import com.copilot.amaze.ui.screens.HealthScreen
 import com.copilot.amaze.ui.screens.Host
@@ -41,10 +47,9 @@ import com.copilot.amaze.ui.screens.ToolsScreen
 import com.copilot.amaze.ui.screens.TripScreen
 import com.copilot.amaze.ui.widgets.ActionButton
 import com.copilot.amaze.ui.widgets.Chip
+import com.copilot.amaze.ui.widgets.Dialogs
 import com.copilot.amaze.ui.widgets.Kit
-import com.copilot.amaze.ui.widgets.Tile
 import java.io.File
-import java.util.Locale
 import kotlin.math.min
 
 /**
@@ -80,6 +85,9 @@ class MainActivity : Activity(), Host, DriveView.Actions {
     private var pendingLog: File? = null
     private var summaryDialog: Dialog? = null
     private var summaryRefresh: Runnable? = null
+    private var previewDimPct = 0
+    private var previewDimUntil = 0L
+    private val endPreviewDim = Runnable { applyDim() }
 
     private val refresh = object : Runnable {
         override fun run() {
@@ -141,10 +149,12 @@ class MainActivity : Activity(), Host, DriveView.Actions {
     }
 
     override fun onDestroy() {
+        main.removeCallbacks(endPreviewDim)
         summaryRefresh?.let { main.removeCallbacks(it) }
         summaryRefresh = null
         summaryDialog?.dismiss()
         summaryDialog = null
+        Dialogs.dismissActive()
         super.onDestroy()
     }
 
@@ -174,15 +184,16 @@ class MainActivity : Activity(), Host, DriveView.Actions {
 
     private fun build() {
         val p = Theme.p
+        val rhd = engine.prefs.driverRight
         builtWith = p
+        builtRhd = rhd
         window.decorView.setBackgroundColor(p.bg)
         root = FrameLayout(this).apply { setBackgroundColor(p.bg) }
         val shell = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         rail = RailView(this) { i ->
             onboarding = false
             show(i)
-        }
-        shell.addView(rail, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        }.apply { onRight = rhd }
 
         val right = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         area = right
@@ -209,7 +220,14 @@ class MainActivity : Activity(), Host, DriveView.Actions {
         banner = BannerView(this) { engine.dismissBanner() }.apply { visibility = View.GONE }
         body.addView(banner, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
         right.addView(body, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f).apply { topMargin = Ui.dp(16) })
-        shell.addView(right, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
+
+        if (rhd) {
+            shell.addView(right, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
+            shell.addView(rail, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        } else {
+            shell.addView(rail, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            shell.addView(right, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
+        }
         root.addView(shell, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
         snack = Kit.text(this, "", 18f, p.surface, Ui.medium, 3).apply {
@@ -220,7 +238,11 @@ class MainActivity : Activity(), Host, DriveView.Actions {
             gravity = Gravity.CENTER
         }
         root.addView(snack, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-            Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = Ui.dp(32); leftMargin = Ui.dp(120); rightMargin = Ui.dp(24) })
+            Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
+            bottomMargin = Ui.dp(32)
+            leftMargin = Ui.dp(if (rhd) 24 else 120)
+            rightMargin = Ui.dp(if (rhd) 120 else 24)
+        })
         setContentView(root)
         show(current)
     }
@@ -260,6 +282,7 @@ class MainActivity : Activity(), Host, DriveView.Actions {
             d.oledPage = oledPage
             d.style = engine.prefs.dashStyle
             d.favourites = engine.prefs.dashFavourites
+            d.driverRight = engine.prefs.driverRight
             drive = d
             content.addView(d, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
             titleView.text = ""
@@ -281,8 +304,12 @@ class MainActivity : Activity(), Host, DriveView.Actions {
     private fun update(force: Boolean = false) {
         val s = engine.snapshot()
         refreshTheme(s)
-        if (Theme.p !== builtWith) {
+        if (Theme.p !== builtWith || engine.prefs.driverRight != builtRhd) {
+            val reopenSummary = summaryDialog?.isShowing == true
+            summaryDialog?.dismiss()
+            Dialogs.dismissActive()
             build()
+            if (reopenSummary) openTripSummary()
             return
         }
         countStyle(s)
@@ -292,6 +319,8 @@ class MainActivity : Activity(), Host, DriveView.Actions {
         drive?.let {
             // A Settings pick shows at once, and a swipe on the dashboard is kept the same way
             it.style = engine.prefs.dashStyle
+            it.favourites = engine.prefs.dashFavourites
+            it.driverRight = engine.prefs.driverRight
             it.bind(s)
         }
         if (force || tick % 2 == 0) screen?.bind(s)
@@ -301,27 +330,46 @@ class MainActivity : Activity(), Host, DriveView.Actions {
         if (demoChip) engine.stopDemo() else { onboarding = false; show(5) }
     }
 
-    /** Theme or font changed in Settings: redraw everything in place. */
+    /** Theme, driver side, or font changed in Settings: redraw everything in place. */
     private fun onThemeSetting() {
         refreshTheme()
         build()
     }
 
-    /** The colours [build] used. The pill switches [Theme.p] too, so its change must not be missed here. */
+    /** The colours and handedness [build] used. The pill switches [Theme.p] too, so its change must not be missed here. */
     private var builtWith: com.copilot.amaze.ui.Palette? = null
+    private var builtRhd: Boolean = false
 
     private fun refreshTheme(s: Snapshot = engine.snapshot()) {
         Theme.refresh(this, engine.prefs, engine.clock.read(), s.t?.illOn)
         applyDim()
     }
 
+    override fun previewNightBrightness(pct: Int) {
+        main.removeCallbacks(endPreviewDim)
+        if (pct > 0) {
+            previewDimPct = pct
+            previewDimUntil = SystemClock.elapsedRealtime() + 2_500L
+            applyDim()
+            main.postDelayed(endPreviewDim, 2_600L)
+        } else {
+            previewDimUntil = 0L
+            applyDim()
+        }
+    }
+
     /**
      * The optional night dimming of Settings: this window's own brightness, only with the
-     * night colours. Some head units ignore it, so it is off unless chosen.
+     * night colours (or briefly when previewed in Settings).
      */
     private fun applyDim() {
+        val now = SystemClock.elapsedRealtime()
         val pct = engine.prefs.nightDim
-        val want = if (Theme.p.night && pct > 0) pct / 100f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        val want = when {
+            now < previewDimUntil && previewDimPct > 0 -> previewDimPct / 100f
+            Theme.p.night && pct > 0 -> pct / 100f
+            else -> WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        }
         val lp = window.attributes
         if (lp.screenBrightness != want) {
             lp.screenBrightness = want
@@ -629,85 +677,55 @@ class MainActivity : Activity(), Host, DriveView.Actions {
             window?.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
             window?.setDimAmount(0.50f)
         }
-        val card = Kit.card(this, padDp = 22)
+        val card = Kit.card(this, padDp = 18)
 
-        val header = Kit.row(this)
-        val titleCol = Kit.col(this)
-        val dlgTitle = Kit.title(this, "Trip Summary")
-        val dlgSub = Kit.caption(this, "")
-        titleCol.addView(dlgTitle)
-        titleCol.addView(dlgSub, Kit.lp(topDp = 2))
-        header.addView(titleCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        val syncChip = Chip(this)
-        header.addView(syncChip, Kit.lp(ViewGroup.LayoutParams.WRAP_CONTENT, startDp = 12))
-        card.addView(header)
+        val liveReport = LiveReportView(this)
+        card.addView(liveReport, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
-        val tileGap = Ui.dp(10)
-        val distanceT = Tile(this, "Distance", valueDp = 34f, heightDp = 100)
-        val averageT = Tile(this, "Average", valueDp = 34f, heightDp = 100)
-        val costT = Tile(this, "Fuel cost", valueDp = 34f, heightDp = 100)
-        val fuelT = Tile(this, "Fuel used", valueDp = 34f, heightDp = 100)
-        val durationT = Tile(this, "Duration", valueDp = 34f, heightDp = 100)
-        val idleT = Tile(this, "Idle time", valueDp = 34f, heightDp = 100)
-        val cutT = Tile(this, "Zero-fuel", valueDp = 34f, heightDp = 100)
-        val maxEctT = Tile(this, "Max coolant", valueDp = 34f, heightDp = 100)
-        val clutchT = Tile(this, "Clutch heat", valueDp = 34f, heightDp = 100)
-        val tiles = listOf(distanceT, averageT, costT, fuelT, durationT, idleT, cutT, maxEctT, clutchT)
-        val grid = GridLayout(this).apply { columnCount = 3; rowCount = 3 }
-        tiles.forEachIndexed { idx, tile ->
-            val col = idx % 3
-            val row = idx / 3
-            grid.addView(tile, GridLayout.LayoutParams().apply {
-                width = 0
-                height = ViewGroup.LayoutParams.WRAP_CONTENT
-                columnSpec = GridLayout.spec(col, 1f)
-                rowSpec = GridLayout.spec(row)
-                setMargins(
-                    if (col == 0) 0 else tileGap / 2,
-                    if (row == 0) 0 else tileGap,
-                    if (col == 2) 0 else tileGap / 2,
-                    0
-                )
-            })
-        }
-        card.addView(grid, Kit.lp(topDp = 16))
-
-        val emptyMsg = Kit.body(this, "No trip data recorded yet. Start driving to see live stats here.").apply {
+        val emptyBox = Kit.col(this).apply {
             visibility = View.GONE
-            setTextColor(p.ink3)
+            setPadding(Ui.dp(8), Ui.dp(18), Ui.dp(8), Ui.dp(18))
         }
-        card.addView(emptyMsg, Kit.lp(topDp = 12))
+        emptyBox.addView(Kit.title(this, "Trip Summary"))
+        emptyBox.addView(
+            Kit.body(this, "No trip data recorded yet. Start driving to see your live grade, fuel cost, mileage and smoothness here.").apply {
+                setTextColor(p.ink2)
+            },
+            Kit.lp(topDp = 10)
+        )
+        card.addView(emptyBox)
 
-        val smoothRow = Kit.row(this)
-        val lugChip = Chip(this)
-        val accelChip = Chip(this)
-        val brakeChip = Chip(this)
-        smoothRow.addView(lugChip)
-        smoothRow.addView(accelChip, Kit.lp(ViewGroup.LayoutParams.WRAP_CONTENT, startDp = 10))
-        smoothRow.addView(brakeChip, Kit.lp(ViewGroup.LayoutParams.WRAP_CONTENT, startDp = 10))
-        card.addView(smoothRow, Kit.lp(topDp = 14))
+        val divider = Kit.divider(this)
+        card.addView(divider, Kit.lp(topDp = 8))
 
-        val actions = Kit.row(this).apply { gravity = Gravity.END }
+        val actions = Kit.row(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        val syncChip = Chip(this)
+        actions.addView(syncChip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        actions.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+
         val pairBtn = ActionButton(this, "Pair phone", ActionButton.Style.SECONDARY, heightDp = 64).apply {
             onTap = { d.dismiss(); openPhoneSettings() }
         }
-        val tripBtn = ActionButton(this, "Trip tab & Fill-up", ActionButton.Style.SECONDARY, heightDp = 64).apply {
+        val tripBtn = ActionButton(this, "Trip & Fill-up", ActionButton.Style.SECONDARY, heightDp = 64).apply {
             onTap = { d.dismiss(); open(1) }
         }
         val closeBtn = ActionButton(this, "Close", ActionButton.Style.PRIMARY, heightDp = 64).apply {
             onTap = { d.dismiss() }
         }
-        actions.addView(pairBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        actions.addView(tripBtn, Kit.lp(ViewGroup.LayoutParams.WRAP_CONTENT, startDp = 12))
-        actions.addView(closeBtn, Kit.lp(ViewGroup.LayoutParams.WRAP_CONTENT, startDp = 12))
-        card.addView(actions, Kit.lp(topDp = 18))
+        actions.addView(pairBtn, Kit.lp(ViewGroup.LayoutParams.WRAP_CONTENT, startDp = 10))
+        actions.addView(tripBtn, Kit.lp(ViewGroup.LayoutParams.WRAP_CONTENT, startDp = 10))
+        actions.addView(closeBtn, Kit.lp(ViewGroup.LayoutParams.WRAP_CONTENT, startDp = 10))
+        card.addView(actions, Kit.lp(topDp = 10))
+
+        val historyBaseline = engine.store.trips(120)
 
         fun bindSummary() {
             val s = engine.snapshot()
             val t = s.t
             val tr = s.app.trip
-            val curKm = t?.tripKm ?: s.app.currentTrip?.km ?: 0.0
-            val curDur = tr.tripSeconds.takeIf { it > 0 } ?: (s.app.currentTrip?.durationS ?: 0.0)
+            val cur = s.app.currentTrip
+            val curKm = t?.tripKm ?: cur?.km ?: 0.0
+            val curDur = tr.tripSeconds.takeIf { it > 0 } ?: (cur?.durationS ?: 0.0)
             val hasCurrent = curKm >= 0.01 || curDur >= 5.0
             val lastSaved = s.app.lastDrive ?: s.app.tripHistory.firstOrNull()
 
@@ -720,65 +738,55 @@ class MainActivity : Activity(), Host, DriveView.Actions {
             pairBtn.visibility = if (s.app.phonePaired == 0) View.VISIBLE else View.GONE
 
             if (hasCurrent) {
-                Kit.setIfChanged(dlgTitle, "Current Trip Summary (So Far)")
-                val startWall = s.app.currentTrip?.startWallMs
-                Kit.setIfChanged(dlgSub, buildString {
-                    if (startWall != null && startWall > 0) append("Started ${Store.dateTime(startWall)} · ")
-                    append("Saved locally · syncs live to Ubiverse")
-                })
-                grid.visibility = View.VISIBLE
-                smoothRow.visibility = View.VISIBLE
-                emptyMsg.visibility = View.GONE
-
-                val km = t?.tripKm ?: s.app.currentTrip?.km
-                val litres = t?.tripL ?: s.app.currentTrip?.litres
-                val rs = t?.tripRs ?: s.app.currentTrip?.rupees
-                val idleS = t?.idleS ?: s.app.currentTrip?.idleS
-                val avg = s.tripAvgKml ?: s.app.currentTrip?.kml
-                val cutPct = if (tr.movingSeconds > 30) (tr.cutMovingSeconds / tr.movingSeconds * 100) else s.app.currentTrip?.cutPct
-                val maxEct = tr.maxCoolant ?: s.app.currentTrip?.maxCoolant ?: s.ect
-                val clutch = t?.clutchKj ?: s.app.currentTrip?.clutchKj
-
-                distanceT.set(Fmt.km(km), "km")
-                averageT.set(Fmt.one(avg), "km/L")
-                costT.set(Fmt.money(rs), "", if (km != null && km > 0.2 && rs != null) "${Fmt.RUPEE}${Fmt.one(rs / km)}/km" else "")
-                fuelT.set(if (litres == null) Fmt.DASH else String.format(Locale.US, "%.2f", litres), "L")
-                durationT.set(if (curDur > 0) Fmt.clock(curDur) else Fmt.DASH, "h:mm")
-                idleT.set(idleS?.let { Fmt.duration(it) } ?: Fmt.DASH, "", if (tr.idleLitres > 0) "${String.format(Locale.US, "%.2f", tr.idleLitres)} L" else "")
-                cutT.set(cutPct?.let { Fmt.int(it) } ?: Fmt.DASH, "%", t?.cutKm?.takeIf { it > 0 }?.let { "${Fmt.one(it)} km" } ?: "")
-                maxEctT.set(Fmt.celsius(maxEct), "°C", "", Levels.coolantMax(maxEct))
-                clutchT.set(Fmt.int(clutch), "kJ", if (km != null && km > 0.5 && clutch != null) "${Fmt.one(clutch / km)}/km" else "")
-
-                lugChip.set("Lugging ${tr.lugging}", if (tr.lugging > 0) Chip.Kind.WARN else Chip.Kind.GOOD)
-                accelChip.set("Harsh accel ${tr.harshAccel}", if (tr.harshAccel > 0) Chip.Kind.WARN else Chip.Kind.GOOD)
-                brakeChip.set("Harsh braking ${tr.harshBrake}", if (tr.harshBrake > 0) Chip.Kind.WARN else Chip.Kind.GOOD)
+                val startWall = cur?.startWallMs?.takeIf { it > 0 } ?: engine.clock.now()
+                val litres = t?.tripL ?: cur?.litres ?: 0.0
+                val rupees = t?.tripRs ?: cur?.rupees ?: 0.0
+                val idleS = t?.idleS ?: cur?.idleS ?: 0.0
+                val cutPct = if (tr.movingSeconds > 30) (tr.cutMovingSeconds / tr.movingSeconds * 100) else (cur?.cutPct ?: 0.0)
+                val clutchKj = t?.clutchKj ?: cur?.clutchKj ?: 0.0
+                val maxEct = tr.maxCoolant ?: cur?.maxCoolant ?: s.ect
+                val liveRow = TripRow(
+                    startWallMs = startWall,
+                    durationS = curDur,
+                    km = curKm,
+                    litres = litres,
+                    rupees = rupees,
+                    idleS = idleS,
+                    cutPct = cutPct,
+                    clutchKj = clutchKj,
+                    maxCoolant = maxEct,
+                    p1 = cur?.p1 ?: 0,
+                    p2 = cur?.p2 ?: 0,
+                    p3 = cur?.p3 ?: 0,
+                    totalKm = s.lifetime?.num("total_km") ?: cur?.totalKm,
+                    harshAccel = tr.harshAccel,
+                    harshBrake = tr.harshBrake,
+                    lugging = tr.lugging,
+                    idleLitres = tr.idleLitres,
+                    smooth = tr.smooth ?: cur?.smooth,
+                    peakBrakeG = tr.peakBrakeG ?: cur?.peakBrakeG,
+                    peakCornerG = tr.peakCornerG ?: cur?.peakCornerG,
+                    habitsKnown = true,
+                    tid = cur?.tid ?: "__live__"
+                )
+                val rep = TripGrade.report(liveRow, finished = false, historyBaseline)
+                liveReport.set(rep, "Current trip (so far)", "Live")
+                liveReport.visibility = View.VISIBLE
+                emptyBox.visibility = View.GONE
             } else if (lastSaved != null) {
-                Kit.setIfChanged(dlgTitle, "Last Saved Trip Summary")
-                Kit.setIfChanged(dlgSub, "${Store.dateTime(lastSaved.startWallMs)} · Saved before shutdown")
-                grid.visibility = View.VISIBLE
-                smoothRow.visibility = View.GONE
-                emptyMsg.visibility = View.GONE
-
-                distanceT.set(Fmt.km(lastSaved.km), "km")
-                averageT.set(Fmt.one(lastSaved.kml), "km/L")
-                costT.set(Fmt.money(lastSaved.rupees), "", if (lastSaved.km > 0.2) "${Fmt.RUPEE}${Fmt.one(lastSaved.rupees / lastSaved.km)}/km" else "")
-                fuelT.set(String.format(Locale.US, "%.2f", lastSaved.litres), "L")
-                durationT.set(Fmt.clock(lastSaved.durationS), "h:mm")
-                idleT.set(Fmt.duration(lastSaved.idleS))
-                cutT.set(Fmt.int(lastSaved.cutPct), "%")
-                maxEctT.set(Fmt.celsius(lastSaved.maxCoolant), "°C", "", Levels.coolantMax(lastSaved.maxCoolant))
-                clutchT.set(Fmt.int(lastSaved.clutchKj), "kJ", if (lastSaved.km > 0.5) "${Fmt.one(lastSaved.clutchKj / lastSaved.km)}/km" else "")
+                val before = historyBaseline.filter { it.startWallMs < lastSaved.startWallMs }
+                val rep = TripGrade.report(lastSaved, finished = true, before)
+                liveReport.set(rep, "Last saved trip", "Saved before shutdown")
+                liveReport.visibility = View.VISIBLE
+                emptyBox.visibility = View.GONE
             } else {
-                Kit.setIfChanged(dlgTitle, "Trip Summary")
-                Kit.setIfChanged(dlgSub, "Waiting for trip data")
-                grid.visibility = View.GONE
-                smoothRow.visibility = View.GONE
-                emptyMsg.visibility = View.VISIBLE
+                liveReport.visibility = View.GONE
+                emptyBox.visibility = View.VISIBLE
             }
         }
 
-        val scroll = ScrollView(this).apply { addView(card) }
-        d.setContentView(scroll)
+        d.setContentView(card)
+        d.setCanceledOnTouchOutside(true)
         bindSummary()
         val refresher = object : Runnable {
             override fun run() {
@@ -799,8 +807,39 @@ class MainActivity : Activity(), Host, DriveView.Actions {
         }
         d.show()
         val dm = resources.displayMetrics
-        d.window?.setLayout(min(Ui.dp(760), dm.widthPixels - Ui.dp(40)), ViewGroup.LayoutParams.WRAP_CONTENT)
+        d.window?.setLayout(min(Ui.dp(780), dm.widthPixels - Ui.dp(32)), ViewGroup.LayoutParams.WRAP_CONTENT)
         main.postDelayed(refresher, 1000)
+    }
+
+    /** Frameless [ReportCard] embedded inside the live Trip Summary modal so it fits on 1024x600 without scrolling. */
+    @SuppressLint("ViewConstructor")
+    private class LiveReportView(ctx: Context) : View(ctx) {
+        private val brush = Brush()
+        private val card = ReportCard(ctx, brush)
+        private val area = RectF()
+        private var report: TripReport? = null
+        private var title: String = ""
+        private var subtitleExtra: String? = null
+
+        fun set(rep: TripReport, titleText: String, extra: String?) {
+            report = rep
+            title = titleText
+            subtitleExtra = extra
+            invalidate()
+        }
+
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val w = MeasureSpec.getSize(widthMeasureSpec).coerceAtLeast(Ui.dp(400))
+            val h = min((w * 352f / 720f).toInt(), Ui.dp(356))
+            setMeasuredDimension(w, h)
+        }
+
+        override fun onDraw(c: Canvas) {
+            val rep = report ?: return
+            brush.u = min(width / 720f, height / 352f)
+            area.set(0f, 0f, width.toFloat(), height.toFloat())
+            card.draw(c, rep, area, title, showCloseHint = false, drawCard = false, subtitleExtra = subtitleExtra)
+        }
     }
 
     companion object {

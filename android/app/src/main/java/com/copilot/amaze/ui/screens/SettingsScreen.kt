@@ -86,6 +86,7 @@ class SettingsScreen(host: Host, private val onThemeChanged: () -> Unit) : Scree
     }
     private val list = SectionList(ctx) { open(it) }
     private val styleMarks = ArrayList<RadioMark>()
+    private val styleThumbs = ArrayList<StyleThumb>()
 
     /** Shows one section of the right pane. */
     fun open(i: Int) {
@@ -193,11 +194,12 @@ class SettingsScreen(host: Host, private val onThemeChanged: () -> Unit) : Scree
         colours.addView(Segmented(ctx, listOf("Slate blue", "Amber"), looks.indexOf(prefs.nightLook).coerceAtLeast(0)) { i ->
             prefs.setNightLook(looks[i]); restyle()
         }, Kit.lp(topDp = 8))
-        colours.addView(Kit.heading(ctx, "Dim the screen at night"), Kit.lp(topDp = 16))
-        colours.addView(Kit.caption(ctx, "Only while Co-Pilot is on the screen. Some head units ignore this."), Kit.lp(topDp = 4))
+        colours.addView(Kit.heading(ctx, "Night brightness"), Kit.lp(topDp = 16))
+        colours.addView(Kit.caption(ctx, "Lowers this window's brightness at night. Tapping previews it briefly."), Kit.lp(topDp = 4))
         val dims = listOf(0, 50, 30, 15)
-        colours.addView(Segmented(ctx, listOf("Off", "50 %", "30 %", "15 %"), dims.indexOf(prefs.nightDim).coerceAtLeast(0)) { i ->
+        colours.addView(Segmented(ctx, listOf("Normal", "50 %", "30 %", "15 %"), dims.indexOf(prefs.nightDim).coerceAtLeast(0)) { i ->
             prefs.setNightDim(dims[i])
+            host.previewNightBrightness(dims[i])
         }, Kit.lp(topDp = 8))
         add(DISPLAY, colours)
 
@@ -208,6 +210,12 @@ class SettingsScreen(host: Host, private val onThemeChanged: () -> Unit) : Scree
             if (i > 0) dash.addView(Kit.divider(ctx))
             dash.addView(styleRow(i))
         }
+        dash.addView(Kit.heading(ctx, "Driver side"), Kit.lp(topDp = 16))
+        dash.addView(Kit.caption(ctx, "Places the navigation rail and Trip Summary button on the side closest to the steering wheel."), Kit.lp(topDp = 4))
+        dash.addView(Segmented(ctx, listOf("Right (RHD)", "Left (LHD)"), if (prefs.driverRight) 0 else 1) { i ->
+            prefs.setDriverRight(i == 0)
+            restyle()
+        }, Kit.lp(topDp = 8))
         dash.addView(Kit.heading(ctx, "Centre panel"), Kit.lp(topDp = 16))
         dash.addView(Kit.caption(ctx, "In Classic, Cockpit and Calm: adapts to the drive, or always shows the economy."), Kit.lp(topDp = 4))
         dash.addView(Segmented(ctx, listOf("Adaptive", "Always economy"), if (prefs.alwaysEfficiency) 1 else 0) { i ->
@@ -477,22 +485,38 @@ class SettingsScreen(host: Host, private val onThemeChanged: () -> Unit) : Scree
         val mark = RadioMark(ctx).apply { checked = prefs.dashStyle == key }
         styleMarks += mark
         row.addView(mark)
+
+        val thumb = StyleThumb(ctx, key).apply { active = prefs.dashStyle == key }
+        styleThumbs += thumb
+        row.addView(thumb, LinearLayout.LayoutParams(Ui.dp(58), Ui.dp(38)).apply { leftMargin = Ui.dp(12) })
+
         val text = Kit.col(ctx)
         text.addView(Kit.text(ctx, DriveView.STYLE_LABELS[i], 20f, Theme.p.ink, Ui.medium))
         val used = (prefs.getLong(Prefs.styleTimeKey(key)) ?: 0L) / 1000.0
         text.addView(Kit.caption(ctx, DriveView.STYLE_NOTES[i] + if (used >= 60) " · driven ${Fmt.duration(used)}" else ""), Kit.lp(topDp = 2))
-        row.addView(text, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = Ui.dp(16) })
+        row.addView(text, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = Ui.dp(14) })
+
+        val sw = Toggle(ctx).apply { checked = prefs.dashFavourites.isEmpty() || key in prefs.dashFavourites }
         row.setOnClickListener {
             prefs.setDashStyle(key)
             styleMarks.forEachIndexed { k, m -> m.checked = k == i }
+            styleThumbs.forEachIndexed { k, t -> t.active = k == i }
+            if (prefs.dashFavourites.isNotEmpty() && key !in prefs.dashFavourites) {
+                val next = prefs.dashFavourites + key
+                prefs.setDashFavourites(if (next.size == DriveView.STYLES.size) emptySet() else next)
+                sw.checked = true
+            }
         }
-        val sw = Toggle(ctx).apply { checked = prefs.dashFavourites.isEmpty() || key in prefs.dashFavourites }
         // The whole right end of the row is the switch, not only its 36 dp
         val hold = FrameLayout(ctx).apply {
             isClickable = true
             addView(sw, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER_VERTICAL or Gravity.END))
             setOnClickListener {
                 val now = prefs.dashFavourites.ifEmpty { DriveView.STYLES.toSet() }
+                if (key == prefs.dashStyle && key in now) {
+                    host.toast("Choose another style first to remove the active one from swipe")
+                    return@setOnClickListener
+                }
                 val next = if (key in now) now - key else now + key
                 if (next.isEmpty()) {
                     host.toast("Keep at least one style in the swipe")
@@ -504,6 +528,128 @@ class SettingsScreen(host: Host, private val onThemeChanged: () -> Unit) : Scree
         }
         row.addView(hold, LinearLayout.LayoutParams(Ui.dp(96), Ui.dp(72)))
         return row
+    }
+
+    /** 58x38 dp miniature wireframe preview of each dashboard layout so styles are scannable visually. */
+    @SuppressLint("ViewConstructor")
+    private class StyleThumb(ctx: Context, private val key: String) : View(ctx) {
+        var active = false
+            set(v) { if (field != v) { field = v; invalidate() } }
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val r = RectF()
+
+        override fun onMeasure(w: Int, h: Int) = setMeasuredDimension(Ui.dp(58), Ui.dp(38))
+
+        override fun onDraw(c: Canvas) {
+            val p = Theme.p
+            val w = width.toFloat()
+            val h = height.toFloat()
+            val u = w / 58f
+            paint.style = Paint.Style.FILL
+            paint.color = p.surfaceSunken
+            r.set(0f, 0f, w, h)
+            c.drawRoundRect(r, 6 * u, 6 * u, paint)
+
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = (if (active) 1.6f else 1f) * u
+            paint.color = if (active) p.accent else p.lineStrong
+            r.set(0.8f * u, 0.8f * u, w - 0.8f * u, h - 0.8f * u)
+            c.drawRoundRect(r, 6 * u, 6 * u, paint)
+
+            val hi = if (active) p.accent else p.ink2
+            val lo = p.lineStrong
+            paint.style = Paint.Style.FILL
+            when (key) {
+                "telemetry" -> {
+                    // Top 3 header pods + 3 grouped vertical columns
+                    for (col in 0..2) {
+                        val x = (4 + col * 17) * u
+                        paint.color = if (col == 1) hi else lo
+                        r.set(x, 4 * u, x + 15 * u, 11 * u)
+                        c.drawRoundRect(r, 2 * u, 2 * u, paint)
+                        paint.color = lo
+                        r.set(x, 13 * u, x + 15 * u, 34 * u)
+                        c.drawRoundRect(r, 2 * u, 2 * u, paint)
+                    }
+                }
+                "cockpit" -> {
+                    // Center tach dial + side bars
+                    paint.color = lo
+                    r.set(4 * u, 6 * u, 15 * u, 32 * u)
+                    c.drawRoundRect(r, 2 * u, 2 * u, paint)
+                    r.set(43 * u, 6 * u, 54 * u, 32 * u)
+                    c.drawRoundRect(r, 2 * u, 2 * u, paint)
+                    paint.style = Paint.Style.STROKE
+                    paint.strokeWidth = 2.4f * u
+                    paint.color = hi
+                    c.drawCircle(29 * u, 19 * u, 11 * u, paint)
+                }
+                "sport" -> {
+                    // G-force target circle on left + 2x2 peak tiles on right
+                    paint.style = Paint.Style.STROKE
+                    paint.strokeWidth = 1.8f * u
+                    paint.color = hi
+                    c.drawCircle(16 * u, 19 * u, 10 * u, paint)
+                    paint.style = Paint.Style.FILL
+                    paint.color = hi
+                    c.drawCircle(18 * u, 17 * u, 2.5f * u, paint)
+                    paint.color = lo
+                    for (rr in 0..1) for (cc in 0..1) {
+                        val x = (30 + cc * 13) * u
+                        val y = (6 + rr * 14) * u
+                        r.set(x, y, x + 11 * u, y + 11 * u)
+                        c.drawRoundRect(r, 2 * u, 2 * u, paint)
+                    }
+                }
+                "cluster" -> {
+                    // 4x3 sparkline grid
+                    for (rr in 0..2) for (cc in 0..3) {
+                        val x = (4 + cc * 13) * u
+                        val y = (5 + rr * 10) * u
+                        paint.color = if (rr == 0 && cc == 1) hi else lo
+                        r.set(x, y, x + 11 * u, y + 8 * u)
+                        c.drawRoundRect(r, 1.8f * u, 1.8f * u, paint)
+                    }
+                }
+                "calm" -> {
+                    // Giant center speed bar, clean space around it
+                    paint.color = hi
+                    r.set(15 * u, 11 * u, 43 * u, 25 * u)
+                    c.drawRoundRect(r, 4 * u, 4 * u, paint)
+                    paint.color = lo
+                    r.set(21 * u, 28 * u, 37 * u, 31 * u)
+                    c.drawRoundRect(r, 1.5f * u, 1.5f * u, paint)
+                }
+                "eco" -> {
+                    // Economy arc on left + cost cards on right
+                    paint.style = Paint.Style.STROKE
+                    paint.strokeWidth = 2.4f * u
+                    paint.color = p.good
+                    r.set(6 * u, 9 * u, 26 * u, 29 * u)
+                    c.drawArc(r, 150f, 240f, false, paint)
+                    paint.style = Paint.Style.FILL
+                    paint.color = lo
+                    r.set(30 * u, 6 * u, 53 * u, 17 * u)
+                    c.drawRoundRect(r, 2 * u, 2 * u, paint)
+                    r.set(30 * u, 20 * u, 53 * u, 32 * u)
+                    c.drawRoundRect(r, 2 * u, 2 * u, paint)
+                }
+                else -> {
+                    // Classic: left gear block, adaptive center panel, 2x2 right tiles
+                    paint.color = hi
+                    r.set(4 * u, 6 * u, 17 * u, 32 * u)
+                    c.drawRoundRect(r, 2.5f * u, 2.5f * u, paint)
+                    paint.color = lo
+                    r.set(20 * u, 6 * u, 36 * u, 32 * u)
+                    c.drawRoundRect(r, 2.5f * u, 2.5f * u, paint)
+                    for (rr in 0..1) {
+                        val y = (6 + rr * 14) * u
+                        r.set(39 * u, y, 54 * u, y + 12 * u)
+                        c.drawRoundRect(r, 2 * u, 2 * u, paint)
+                    }
+                }
+            }
+        }
     }
 
     private fun cfgValue(s: Snapshot, key: String, thr: Boolean): Double? =

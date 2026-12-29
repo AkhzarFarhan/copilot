@@ -28,6 +28,8 @@ class Prefs(context: Context) {
     @Volatile var alwaysEfficiency: Boolean = sp.getBoolean("always_eff", false); private set
     /** Drive screen layout: one of DriveView.STYLES. */
     @Volatile var dashStyle: String = sp.getString("dash_style", "telemetry") ?: "telemetry"; private set
+    /** Right-hand drive layout (rail and primary buttons on the right, closer to the driver). */
+    @Volatile var driverRight: Boolean = sp.getBoolean("driver_right", defaultDriverRight()); private set
     @Volatile var onboarded: Boolean = sp.getBoolean("onboarded", false); private set
     @Volatile var lastLat: Double? = sp.getString("last_lat", null)?.toDoubleOrNull(); private set
     @Volatile var lastLon: Double? = sp.getString("last_lon", null)?.toDoubleOrNull(); private set
@@ -53,6 +55,7 @@ class Prefs(context: Context) {
     fun setDashFavourites(v: Set<String>) { dashFavourites = v; sp.edit().putString("dash_favs", v.joinToString(",")).apply() }
     fun setAlwaysEfficiency(v: Boolean) { alwaysEfficiency = v; sp.edit().putBoolean("always_eff", v).apply() }
     fun setDashStyle(v: String) { dashStyle = v; sp.edit().putString("dash_style", v).apply() }
+    fun setDriverRight(v: Boolean) { driverRight = v; sp.edit().putBoolean("driver_right", v).apply() }
     fun setOnboarded(v: Boolean) { onboarded = v; sp.edit().putBoolean("onboarded", v).apply() }
 
     fun setLastLocation(lat: Double, lon: Double) {
@@ -70,6 +73,13 @@ class Prefs(context: Context) {
     companion object {
         /** Milliseconds a dashboard style was on screen while driving. */
         fun styleTimeKey(style: String) = "style_ms_$style"
+
+        /** Right-hand drive countries (India, UK, Japan, Australia/NZ, SE Asia/Southern Africa). */
+        fun defaultDriverRight(tzId: String = java.util.TimeZone.getDefault().id): Boolean =
+            tzId == "Asia/Kolkata" || tzId == "Asia/Calcutta" || tzId == "Europe/London" ||
+                tzId == "Asia/Tokyo" || tzId == "Asia/Singapore" || tzId == "Asia/Bangkok" ||
+                tzId == "Asia/Jakarta" || tzId == "Asia/Kuala_Lumpur" || tzId == "Africa/Johannesburg" ||
+                tzId.startsWith("Australia/") || tzId == "Pacific/Auckland"
 
         private val SECRET = listOf("token", "secret", "password", "pin", "key", "last_lat", "last_lon", "welcome_name")
     }

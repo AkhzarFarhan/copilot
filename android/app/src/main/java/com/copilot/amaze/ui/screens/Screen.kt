@@ -37,6 +37,8 @@ interface Host {
     fun pickSounds(many: Boolean, done: (List<Pair<android.net.Uri, String>>) -> Unit)
     /** Opens the file picker for an ESP32 firmware `.bin` image. */
     fun pickFirmwareFile(onPicked: (name: String, bytes: ByteArray) -> Unit)
+    /** Briefly previews a night screen-brightness percentage even during daytime. */
+    fun previewNightBrightness(pct: Int) {}
     fun snapshot(): Snapshot
 }
 

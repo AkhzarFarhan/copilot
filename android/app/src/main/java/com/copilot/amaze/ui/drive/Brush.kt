@@ -101,11 +101,12 @@ open class Brush {
 
     // ---------------------------------------------------------------- shapes
 
-    fun card(c: Canvas, r: RectF, look: Look = Theme.p.look(Tone.NONE), radius: Float = RADIUS) {
+    fun card(c: Canvas, r: RectF, look: Look = Theme.p.look(Tone.NONE), radius: Float = RADIUS, borderDp: Float = -1f) {
         val rad = radius * u
         fill.color = look.fill
         c.drawRoundRect(r, rad, rad, fill)
-        val w = max(1f, Theme.p.border * u)
+        val want = if (borderDp > 0f) borderDp else if (look === Theme.p.warnCard) max(2.2f, Theme.p.border) else Theme.p.border
+        val w = max(1f, want * u)
         stroke.strokeWidth = w
         stroke.color = look.border
         tmp.set(r)
@@ -175,6 +176,13 @@ open class Brush {
         tmp.set(l, cy - h / 2, l + w, cy + h / 2)
         fill.color = look.fill
         c.drawRoundRect(tmp, h / 2, h / 2, fill)
+        if (look.border != look.fill) {
+            val bw = max(1f, 1.5f * u)
+            stroke.strokeWidth = bw
+            stroke.color = look.border
+            tmp.inset(bw / 2, bw / 2)
+            c.drawRoundRect(tmp, (h - bw) / 2, (h - bw) / 2, stroke)
+        }
         var tx = l + 16 * u
         if (ic != null) {
             Icons.draw(c, ic, tx + 9 * u, cy, 20 * u, look.ink)

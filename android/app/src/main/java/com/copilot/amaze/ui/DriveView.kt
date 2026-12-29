@@ -109,6 +109,9 @@ class DriveView(ctx: Context, private val actions: Actions) : View(ctx) {
 
     /** The styles a swipe goes through; empty = all. */
     var favourites: Set<String> = emptySet()
+    /** Right-hand drive: puts Summary on the far-right corner closest to the driver. */
+    var driverRight = false
+        set(v) { if (field != v) { field = v; invalidate() } }
     var oledPage = 0
         set(v) { if (field != v) { field = v; invalidate() } }
 
@@ -150,6 +153,7 @@ class DriveView(ctx: Context, private val actions: Actions) : View(ctx) {
         val s = snap ?: return
         val t0 = System.nanoTime()
         d.clearHits()
+        d.pressedSig = if (pressed == T_METER) downSig else null
         val e = m.empty
         if (e != null) {
             drawEmpty(c, e)
@@ -217,7 +221,7 @@ class DriveView(ctx: Context, private val actions: Actions) : View(ctx) {
 
     // ------------------------------------------------------------------ bottom bar
 
-    /** Connection light in words | trip so far | Summary | OLED page. The same on every style. */
+    /** Connection light in words | trip so far | Summary | OLED page. In RHD, Summary sits closest to the driver. */
     private fun drawBar(c: Canvas, m: DriveModel) {
         val p = Theme.p
         val g = GAP * u
@@ -250,18 +254,33 @@ class DriveView(ctx: Context, private val actions: Actions) : View(ctx) {
 
         // Buttons on the right
         var right = r.right
-        if (m.empty == null) {
-            oledR.set(right - 116 * u, r.top, right, r.bottom)
-            d.button(c, oledR, if (oledPage == 0) "OLED 2" else if (oledPage == 1) "OLED 3" else "OLED 1", pressed == T_OLED, primary = false, icon = Icon.CHEVRON, trailing = true, size = 17f)
-            right = oledR.left - g
+        val oledLabel = if (oledPage == 0) "OLED 2" else if (oledPage == 1) "OLED 3" else "OLED 1"
+        if (driverRight) {
+            summaryR.set(right - 144 * u, r.top, right, r.bottom)
+            d.button(c, summaryR, "Summary", pressed == T_SUMMARY, primary = m.empty == null, icon = Icon.TRIP)
+            right = summaryR.left - g
+            if (m.empty == null) {
+                oledR.set(right - 116 * u, r.top, right, r.bottom)
+                d.button(c, oledR, oledLabel, pressed == T_OLED, primary = false, icon = Icon.CHEVRON, trailing = true, size = 17f)
+                right = oledR.left - g
+            } else {
+                oledR.setEmpty()
+            }
         } else {
-            oledR.setEmpty()
+            if (m.empty == null) {
+                oledR.set(right - 116 * u, r.top, right, r.bottom)
+                d.button(c, oledR, oledLabel, pressed == T_OLED, primary = false, icon = Icon.CHEVRON, trailing = true, size = 17f)
+                right = oledR.left - g
+            } else {
+                oledR.setEmpty()
+            }
+            summaryR.set(right - 144 * u, r.top, right, r.bottom)
+            d.button(c, summaryR, "Summary", pressed == T_SUMMARY, primary = m.empty == null, icon = Icon.TRIP)
+            right = summaryR.left - g
         }
-        summaryR.set(right - 144 * u, r.top, right, r.bottom)
-        d.button(c, summaryR, "Summary", pressed == T_SUMMARY, primary = m.empty == null, icon = Icon.TRIP)
 
         // Trip line: the longest version that fits
-        tripR.set(statusR.right + g, r.top, summaryR.left - g, r.bottom)
+        tripR.set(statusR.right + g, r.top, right, r.bottom)
         d.type(Ui.medium, 20f, if (m.tripKnown) p.ink else p.ink3)
         val room = tripR.width() - 20 * u
         var s = m.trip[m.trip.size - 1]
@@ -284,7 +303,8 @@ class DriveView(ctx: Context, private val actions: Actions) : View(ctx) {
     }
 
     private fun drawZoom(c: Canvas, sig: Sig) {
-        if (SystemClock.uptimeMillis() >= zoomUntil) {
+        val now = SystemClock.uptimeMillis()
+        if (now >= zoomUntil) {
             zoom = null
             return
         }
@@ -292,7 +312,7 @@ class DriveView(ctx: Context, private val actions: Actions) : View(ctx) {
         d.fill.color = p.scrim
         c.drawRect(0f, 0f, width.toFloat(), height.toFloat(), d.fill)
         val w = min(area.width(), 760 * u)
-        val h = 400 * u
+        val h = 408 * u
         val cy = height / 2f
         pop.set(width / 2f - w / 2, cy - h / 2, width / 2f + w / 2, cy + h / 2)
         d.card(c, pop, radius = 24f)
@@ -301,16 +321,18 @@ class DriveView(ctx: Context, private val actions: Actions) : View(ctx) {
         val pad = 26 * u
         val l = pop.left + pad
         val r = pop.right - pad
-        val base = pop.top + 70 * u
+        val base = pop.top + 68 * u
         d.type(Ui.bold, 24f, p.ink)
-        c.drawText(sig.label, l, base - 18 * u, d.txt)
-        d.type(Ui.regular, 18f, p.ink3)
-        c.drawText("Last minute", l, base + 8 * u, d.txt)
-        d.value(c, slot.text, slot.unit, r, base, 60f, if (!slot.known) p.stale else p.text(slot.tone), p.ink3, w * 0.55f, right = true)
+        c.drawText(sig.label, l, base - 20 * u, d.txt)
+        val sub = if (tr.min.isNaN()) "Last minute" else
+            "Last minute  ·  Low ${sig.format(tr.min.toDouble())}  ·  High ${sig.format(tr.max.toDouble())}"
+        d.type(Ui.medium, 17f, p.ink2)
+        c.drawText(d.ellip(sub, w * 0.56f), l, base + 8 * u, d.txt)
+        d.value(c, slot.text, slot.unit, r, base, 60f, if (!slot.known) p.stale else p.text(slot.tone), p.ink3, w * 0.42f, right = true)
 
         // Chart: scaled to what happened, but never tighter than a quarter of the meter's range
-        val top = pop.top + 104 * u
-        val bottom = pop.bottom - 62 * u
+        val top = pop.top + 106 * u
+        val bottom = pop.bottom - 58 * u
         val axis = 74 * u
         if (tr.min.isNaN()) {
             d.type(Ui.regular, 20f, p.ink3, Paint.Align.CENTER)
@@ -338,14 +360,17 @@ class DriveView(ctx: Context, private val actions: Actions) : View(ctx) {
             d.type(Ui.medium, 17f, p.ink3, Paint.Align.RIGHT)
             c.drawText(sig.format((lo + (hi - lo) * k / 2).toDouble()), l + axis - 12 * u, d.mid(y), d.txt)
         }
-        d.trendPath(tr, l + axis, top, r, bottom, lo, hi)
-        d.drawTrendPath(c, p.mark(slot.tone), 4f)
+        d.drawZoomTrend(c, tr, l + axis, top, r, bottom, lo, hi, p.mark(slot.tone))
         d.type(Ui.regular, 17f, p.ink3)
-        c.drawText("60 s ago", l + axis, bottom + 26 * u, d.txt)
+        c.drawText("60 s ago", l + axis, bottom + 28 * u, d.txt)
+        d.txt.textAlign = Paint.Align.CENTER
+        c.drawText("30 s ago", (l + axis + r) / 2, bottom + 28 * u, d.txt)
         d.txt.textAlign = Paint.Align.RIGHT
-        c.drawText("now", r, bottom + 26 * u, d.txt)
-        d.type(Ui.medium, 18f, p.ink2, Paint.Align.CENTER)
-        c.drawText("Lowest ${sig.format(tr.min.toDouble())}   ·   Highest ${sig.format(tr.max.toDouble())}", (l + axis + r) / 2, bottom + 26 * u, d.txt)
+        c.drawText("now", r, bottom + 28 * u, d.txt)
+
+        // Subtle remaining-time hairline along the bottom inside edge
+        val rem = ((zoomUntil - now).toFloat() / ZOOM_MS).coerceIn(0f, 1f)
+        d.bar(c, l, pop.bottom - 14 * u, r - l, 3.5f * u, rem, p.accent)
     }
 
     // ------------------------------------------------------------------ short message at the top

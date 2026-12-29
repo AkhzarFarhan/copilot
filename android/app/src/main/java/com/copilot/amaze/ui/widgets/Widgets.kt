@@ -67,10 +67,11 @@ object Kit {
 
     fun col(ctx: Context): LinearLayout = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
 
-    fun lp(w: Int = LinearLayout.LayoutParams.MATCH_PARENT, h: Int = LinearLayout.LayoutParams.WRAP_CONTENT, weight: Float = 0f, topDp: Int = 0, startDp: Int = 0) =
+    fun lp(w: Int = LinearLayout.LayoutParams.MATCH_PARENT, h: Int = LinearLayout.LayoutParams.WRAP_CONTENT, weight: Float = 0f, topDp: Int = 0, startDp: Int = 0, bottomDp: Int = 0) =
         LinearLayout.LayoutParams(w, h, weight).apply {
             topMargin = Ui.dp(topDp)
             leftMargin = Ui.dp(startDp)
+            bottomMargin = Ui.dp(bottomDp)
         }
 
     fun divider(ctx: Context): View = View(ctx).apply {
@@ -381,6 +382,7 @@ class Chip(ctx: Context) : View(ctx) {
     private var label = ""
     private var kind = Kind.NEUTRAL
     private val bg = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val border = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Ui.medium; fontFeatureSettings = "tnum" }
     private val r = RectF()
 
@@ -404,6 +406,13 @@ class Chip(ctx: Context) : View(ctx) {
         r.set(0f, 0f, width.toFloat(), height.toFloat())
         bg.color = look.fill
         c.drawRoundRect(r, height / 2f, height / 2f, bg)
+        if (look.border != look.fill) {
+            val bw = maxOf(1f, Ui.dp(1.5f))
+            border.color = look.border
+            border.strokeWidth = bw
+            r.inset(bw / 2f, bw / 2f)
+            c.drawRoundRect(r, (height - bw) / 2f, (height - bw) / 2f, border)
+        }
         var x = Ui.dp(14f)
         icon(kind)?.let {
             Icons.draw(c, it, x + Ui.dp(8f), height / 2f, Ui.dp(18f), look.ink)
@@ -460,12 +469,13 @@ class Tile(ctx: Context, private val labelText: String, private val valueDp: Flo
         val look = p.look(tone)
         val warn = tone == Tone.WARN || tone == Tone.CRIT
         val quiet = if (warn) look.ink2 else p.ink3
-        val inset = Ui.dp(p.border) / 2
+        val bw = maxOf(1f, Ui.dp(if (tone == Tone.WARN) maxOf(2.2f, p.border) else p.border))
+        val inset = bw / 2f
         r.set(inset, inset, width - inset, height - inset)
         bg.color = look.fill
         c.drawRoundRect(r, Ui.dp(16f), Ui.dp(16f), bg)
         border.color = look.border
-        border.strokeWidth = maxOf(1f, Ui.dp(p.border))
+        border.strokeWidth = bw
         c.drawRoundRect(r, Ui.dp(16f), Ui.dp(16f), border)
         val pad = Ui.dp(16f)
         lab.textSize = Ui.dp(16f)

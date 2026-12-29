@@ -28,6 +28,8 @@ class Pieces(val signals: Signals) : Brush() {
     private val hitR = Array(32) { RectF() }
     private val hitS = arrayOfNulls<Sig>(32)
     private var hits = 0
+    /** Signal currently pressed down by the driver's finger, for tactile touch feedback. */
+    var pressedSig: Sig? = null
 
     fun clearHits() { hits = 0 }
 
@@ -41,6 +43,22 @@ class Pieces(val signals: Signals) : Brush() {
     fun hitAt(x: Float, y: Float): Sig? {
         for (i in 0 until hits) if (hitR[i].contains(x, y)) return hitS[i]
         return null
+    }
+
+    /** Subtle accent highlight while a finger holds a tappable meter or tile. */
+    fun pressHighlight(c: Canvas, r: RectF, sig: Sig, radius: Float = RADIUS) {
+        if (pressedSig != sig) return
+        val rad = radius * u
+        fill.color = Theme.p.accentTint
+        fill.alpha = 120
+        c.drawRoundRect(r, rad, rad, fill)
+        fill.alpha = 255
+        val bw = 2f * u
+        stroke.strokeWidth = bw
+        stroke.color = Theme.p.accent
+        tmp.set(r)
+        tmp.inset(bw / 2, bw / 2)
+        c.drawRoundRect(tmp, rad - bw / 2, rad - bw / 2, stroke)
     }
 
     // ---------------------------------------------------------------- colours of one reading
@@ -69,10 +87,31 @@ class Pieces(val signals: Signals) : Brush() {
         val look = Theme.p.look(s.tone)
         card(c, r, look, 14f)
         hit(r, sig)
+        pressHighlight(c, r, sig, 14f)
+        drawMeterBody(c, r, sig, s, look, valueSize)
+    }
+
+    /** A meter row inside a grouped section column: clean hairline divider when normal, full alert frame when warning. */
+    fun meterRow(c: Canvas, r: RectF, sig: Sig, topDivider: Boolean, valueSize: Float = 34f) {
+        val s = signals[sig]
+        val look = Theme.p.look(s.tone)
+        val plain = isPlain(s.tone)
+        if (!plain) {
+            tmp.set(r.left + 4 * u, r.top + 2 * u, r.right - 4 * u, r.bottom - 2 * u)
+            card(c, tmp, look, 11f)
+        } else if (topDivider) {
+            line(c, r.left + 14 * u, r.top, r.right - 14 * u, r.top, Theme.p.line)
+        }
+        hit(r, sig)
+        pressHighlight(c, r, sig, 11f)
+        drawMeterBody(c, r, sig, s, look, valueSize)
+    }
+
+    private fun drawMeterBody(c: Canvas, r: RectF, sig: Sig, s: Slot, look: Look, valueSize: Float) {
         val pad = 14 * u
         val barH = min(9 * u, r.height() * 0.13f)
-        val barTop = r.bottom - min(12 * u, r.height() * 0.17f) - barH
-        val base = barTop - min(11 * u, r.height() * 0.15f)
+        val barTop = r.bottom - min(11 * u, r.height() * 0.16f) - barH
+        val base = barTop - min(10 * u, r.height() * 0.14f)
         val big = min(valueSize, (base - r.top) / u * 1.05f)
         val vw = value(c, s.text, s.unit, r.right - pad, base, big, ink(s, look), unitInk(look), r.width() * 0.56f, right = true)
         toneLabel(c, sig.label, r.left + pad, base, s.tone, look, r.width() - 2 * pad - vw - 8 * u)
@@ -85,9 +124,29 @@ class Pieces(val signals: Signals) : Brush() {
         val look = Theme.p.look(s.tone)
         card(c, r, look, 14f)
         hit(r, sig)
+        pressHighlight(c, r, sig, 14f)
         val pad = 14 * u
         toneLabel(c, sig.label, r.left + pad, r.top + 11 * u + 12 * u, s.tone, look, r.width() - 2 * pad)
         value(c, s.text, s.unit, r.left + pad, r.bottom - 12 * u, min(34f, r.height() / u * 0.46f), ink(s, look), unitInk(look), r.width() - 2 * pad)
+    }
+
+    /** Half-width cell inside a grouped section column (OUTSIDE / CABIN). */
+    fun smallCell(c: Canvas, r: RectF, sig: Sig, topDivider: Boolean, leftDivider: Boolean) {
+        val s = signals[sig]
+        val look = Theme.p.look(s.tone)
+        val plain = isPlain(s.tone)
+        if (!plain) {
+            tmp.set(r.left + 3 * u, r.top + 2 * u, r.right - 3 * u, r.bottom - 3 * u)
+            card(c, tmp, look, 11f)
+        } else {
+            if (topDivider) line(c, r.left + (if (leftDivider) 6 else 14) * u, r.top, r.right - (if (leftDivider) 14 else 6) * u, r.top, Theme.p.line)
+            if (leftDivider) line(c, r.left, r.top + 8 * u, r.left, r.bottom - 10 * u, Theme.p.line)
+        }
+        hit(r, sig)
+        pressHighlight(c, r, sig, 11f)
+        val pad = 14 * u
+        toneLabel(c, sig.label, r.left + pad, r.top + 10 * u + 12 * u, s.tone, look, r.width() - 2 * pad)
+        value(c, s.text, s.unit, r.left + pad, r.bottom - 11 * u, min(34f, r.height() / u * 0.46f), ink(s, look), unitInk(look), r.width() - 2 * pad)
     }
 
     /** The bar of [s]: limits, the last minute's range, the value, and a tick where one is set. */
@@ -136,13 +195,14 @@ class Pieces(val signals: Signals) : Brush() {
     /** Label on top, value along the bottom. */
     fun tile(c: Canvas, r: RectF, sig: Sig, size: Float = 36f) {
         val s = signals[sig]
-        tile(c, r, sig.label, s.text, s.unit, s.tone, s.known, size)
+        tile(c, r, sig.label, s.text, s.unit, s.tone, s.known, size, sig)
         hit(r, sig)
     }
 
-    fun tile(c: Canvas, r: RectF, name: String, text: String, unit: String, tone: Tone, known: Boolean, size: Float = 36f) {
+    fun tile(c: Canvas, r: RectF, name: String, text: String, unit: String, tone: Tone, known: Boolean, size: Float = 36f, sig: Sig? = null) {
         val look = Theme.p.look(tone)
         card(c, r, look, 14f)
+        if (sig != null) pressHighlight(c, r, sig, 14f)
         val pad = 14 * u
         toneLabel(c, name, r.left + pad, r.top + 13 * u + 12 * u, tone, look, r.width() - 2 * pad)
         val color = if (!known) Theme.p.stale else if (isPlain(tone)) Theme.p.text(tone) else look.ink
@@ -155,6 +215,7 @@ class Pieces(val signals: Signals) : Brush() {
         val look = Theme.p.look(s.tone)
         card(c, r, look, 14f)
         hit(r, sig)
+        pressHighlight(c, r, sig, 14f)
         val pad = 16 * u
         val size = min(38f, r.height() / u * 0.6f)
         type(Ui.num, size, 0)
@@ -195,6 +256,11 @@ class Pieces(val signals: Signals) : Brush() {
         tmp.set(cx - w / 2 - 14 * u, cy - hh, cx + w / 2 + 14 * u, cy + hh)
         fill.color = look.fill
         c.drawRoundRect(tmp, hh, hh, fill)
+        if (look.border != look.fill) {
+            stroke.color = look.border
+            stroke.strokeWidth = 1.5f * u
+            c.drawRoundRect(tmp, hh, hh, stroke)
+        }
         Icons.draw(c, if (h.up) Icon.SHIFT_UP else Icon.SHIFT_DOWN, cx - w / 2 + icon / 2, cy, icon, look.ink)
         if (num.isNotEmpty()) {
             type(Ui.num, size, look.ink)
@@ -492,6 +558,7 @@ class Pieces(val signals: Signals) : Brush() {
         val look = Theme.p.look(s.tone)
         card(c, r, look, 14f)
         hit(r, sig)
+        pressHighlight(c, r, sig, 14f)
         val pad = 12 * u
         val lb = r.top + 11 * u + 12 * u
         toneLabel(c, sig.label, r.left + pad, lb, s.tone, look, r.width() - 2 * pad)
@@ -518,6 +585,60 @@ class Pieces(val signals: Signals) : Brush() {
         stroke.strokeJoin = Paint.Join.ROUND
         c.drawPath(path, stroke)
         stroke.strokeJoin = Paint.Join.MITER
+    }
+
+    private val areaPath = android.graphics.Path()
+
+    /** Full-detail 60 s chart: translucent area fill under each contiguous segment, 4 dp line, and a live dot at "now". */
+    fun drawZoomTrend(c: Canvas, tr: Trend, l: Float, t: Float, r: Float, b: Float, lo: Float, hi: Float, color: Int) {
+        val span = max(hi - lo, 0.001f)
+        path.reset()
+        areaPath.reset()
+        var pen = false
+        var segStartX = 0f
+        var lastX = Float.NaN
+        var lastY = Float.NaN
+        for (i in 0 until tr.count) {
+            val v = tr[i]
+            if (v.isNaN()) {
+                if (pen) {
+                    areaPath.lineTo(lastX, b)
+                    areaPath.lineTo(segStartX, b)
+                    areaPath.close()
+                }
+                pen = false
+                continue
+            }
+            val x = r - (tr.count - 1 - i).toFloat() / (tr.cap - 1) * (r - l)
+            val y = (b - (v - lo) / span * (b - t)).coerceIn(t, b)
+            if (pen) {
+                path.lineTo(x, y)
+                areaPath.lineTo(x, y)
+            } else {
+                path.moveTo(x, y)
+                areaPath.moveTo(x, y)
+                segStartX = x
+            }
+            lastX = x
+            lastY = y
+            pen = true
+        }
+        if (pen && !lastX.isNaN()) {
+            areaPath.lineTo(lastX, b)
+            areaPath.lineTo(segStartX, b)
+            areaPath.close()
+        }
+        fill.color = color
+        fill.alpha = 28
+        c.drawPath(areaPath, fill)
+        fill.alpha = 255
+        drawTrendPath(c, color, 4f)
+        if (!lastX.isNaN()) {
+            fill.color = Theme.p.surface
+            c.drawCircle(lastX, lastY, 8 * u, fill)
+            fill.color = color
+            c.drawCircle(lastX, lastY, 5.5f * u, fill)
+        }
     }
 
     fun trendPath(tr: Trend, l: Float, t: Float, r: Float, b: Float, lo: Float, hi: Float) {

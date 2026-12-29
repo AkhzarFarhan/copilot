@@ -22,6 +22,9 @@ class RailView(ctx: Context, private val onSelect: (Int) -> Unit) : View(ctx) {
         set(v) { if (field != v) { field = v; invalidate() } }
     var settingsBadge = false
         set(v) { if (field != v) { field = v; invalidate() } }
+    /** True when the rail sits on the right edge of the screen (right-hand-drive cabins). */
+    var onRight = false
+        set(v) { if (field != v) { field = v; invalidate() } }
     private val bg = Paint(Paint.ANTI_ALIAS_FLAG)
     private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Ui.medium; textAlign = Paint.Align.CENTER }
     private val r = RectF()
@@ -36,7 +39,9 @@ class RailView(ctx: Context, private val onSelect: (Int) -> Unit) : View(ctx) {
         val p = Theme.p
         c.drawColor(p.surface)
         bg.color = p.line
-        c.drawRect(width - maxOf(1f, Ui.dp(1f)), 0f, width.toFloat(), height.toFloat(), bg)
+        val lineW = maxOf(1f, Ui.dp(1f))
+        if (onRight) c.drawRect(0f, 0f, lineW, height.toFloat(), bg)
+        else c.drawRect(width - lineW, 0f, width.toFloat(), height.toFloat(), bg)
         val ih = itemH()
         val top = Ui.dp(8f)
         text.textSize = Ui.dp(16f)
@@ -47,6 +52,12 @@ class RailView(ctx: Context, private val onSelect: (Int) -> Unit) : View(ctx) {
                 r.set(Ui.dp(8f), y0 + Ui.dp(4f), width - Ui.dp(8f), y0 + ih - Ui.dp(4f))
                 bg.color = if (sel) p.accentTint else p.surfaceSunken
                 c.drawRoundRect(r, Ui.dp(16f), Ui.dp(16f), bg)
+            }
+            if (sel) {
+                bg.color = p.accent
+                val barW = Ui.dp(4f)
+                val barL = if (onRight) width - barW else 0f
+                c.drawRoundRect(barL, y0 + Ui.dp(18f), barL + barW, y0 + ih - Ui.dp(18f), barW / 2, barW / 2, bg)
             }
             val color = if (sel) p.accent else p.ink2
             val iconSize = minOf(Ui.dp(28f), ih * 0.36f)
